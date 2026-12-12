@@ -1,12 +1,10 @@
 # Kernel build inputs
 
-Third-party kernel sources are not kept in this repository. The build
-downloads them at configure time from pinned archives
-(`cmake/QvacGridDependencies.cmake`) and
-applies the patches in `patches/<project>/` that the Python-free build
-needs. This directory holds what describes the packages, plus the few
-first-party kernels (`csrc/`, `build/python_kernels/`). For how the build
-works end to end, see [`BUILD.md`](BUILD.md).
+Production builds read the [SGLang subset](../third_party/README.md) from
+`third_party/sglang`. CMake downloads and patches the remaining pinned
+archives at configure time (see `cmake/QvacGridDependencies.cmake`).
+This directory holds package definitions and first-party kernels
+(`csrc/`, `build/python_kernels/`). For build instructions, see [`BUILD.md`](BUILD.md).
 
 - `packages/<target>/<package>/`: the package templates. Each holds the
   package's `manifest.json` (every kernel file with its ABI and selection
@@ -63,12 +61,12 @@ source and license notices. Keep the existing implementation selectable by
 flag, and give the evidence and the decision in the pull request. The AOT
 and compile-sidecar boundaries apply to both implementations.
 
-## Source archives
+## Source inputs
 
-| Archive | Pin | Built into |
+| Source | Pin | Built into |
 |---|---|---|
-| [SGLang](https://github.com/sgl-project/sglang) | the commit in `QVAC_GRID_DEP_SGLANG_COMMIT` | `common_ops` (`python/sglang/kernels/aot`), every tvm-ffi module (`python/sglang/kernels/jit`), the FlashMLA registration (`python/sglang/kernels/aot/csrc/flashmla_extension.cc`), and the Triton/TileLang kernel package |
-| [FlashInfer](https://github.com/flashinfer-ai/flashinfer) | commit `bc29697b` | `common_ops` (`csrc/norm.cu`, `csrc/renorm.cu`, headers) |
+| [SGLang](https://github.com/sgl-project/sglang) | the commit in `QVAC_GRID_DEP_SGLANG_COMMIT`, per-file SHA-256 | Selected `common_ops`, TVM-FFI modules, n-gram corpus, all-reduce configuration and sidecar sources |
+| [FlashInfer](https://github.com/flashinfer-ai/flashinfer) | commit `bc29697b` | `common_ops` (`csrc/norm.cu`, headers) |
 | [sgl-project/FlashMLA](https://github.com/sgl-project/FlashMLA) | tag `v1.0.5`, commit `85b5264b` | `libqvac_grid_flashmla_sm90_aot.so` |
 | [CUTLASS](https://github.com/NVIDIA/cutlass) | commit `2c85f497` (FlashMLA's submodule) | the same library |
 | [CUTLASS](https://github.com/NVIDIA/cutlass) | release `v4.2.0` | `common_ops` |
@@ -92,7 +90,8 @@ against).
 
 ## Patches
 
-Patches apply in order with `patch -p1 --fuzz=0` right after download; a
+The vendor tool applies the SGLang patches during regeneration. For other
+archives, patches apply in order with `patch -p1 --fuzz=0` right after download; a
 patch that no longer applies fails the configure step, so a version bump
 surfaces every conflict. `cmake/QvacGridDependencies.cmake` names the patch
 list for SGLang and FA3; other projects apply every patch in their
@@ -123,7 +122,7 @@ production patch list: FA3 builds as the separate `sgl_fa3` library.
 ## Triton and TileLang kernels
 
 `tools/aot/extract_python_kernels.py` generates the standalone
-`qvac_grid_triton_kernels` package from the downloaded SGLang sources: each
+`qvac_grid_triton_kernels` package from the selected SGLang sources: each
 kernel listed in `specs/python_kernel_modules.json` is kept verbatim with the
 helpers, constants and imports it references. Values SGLang picks at import
 time from the environment or the local GPU are pinned by that spec's
@@ -139,7 +138,7 @@ Change the version (or commit) and SHA-256 in
 applies, and check each spec still matches the new sources. Then rebuild the
 packages and validate their outputs on the target GPU.
 
-`QVAC_GRID_DEP_SGLANG_COMMIT` is the only place the SGLang commit is written.
+After changing `QVAC_GRID_DEP_SGLANG_COMMIT`, [regenerate the subset](../third_party/README.md).
 The server's manifest check takes it from the build, and Python tools and
 tests read it with `tools/sglang_commit.py`. What changes with it is
 recorded data: `registry/models.json` (`tools/generate_model_registry.py`),

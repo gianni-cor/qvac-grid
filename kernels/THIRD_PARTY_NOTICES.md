@@ -13,9 +13,9 @@ runtime dependencies; audited AOT substitutions use package `installed_files`.
 
 The kernel binaries of the packages a build makes (`<build>/artifacts/`,
 from the templates in `kernels/packages/`; none is committed) are compiled from, or
-are, the third-party software below. Their sources are downloaded at build
-time (see `README.md`); where the Python-free build changes a source, the
-change is a patch in `patches/` that says what it changes. License texts are
+are, the third-party software below. The [SGLang subset](../third_party/README.md) is in the
+repository. Other archives are fetched at configure time. The vendor tool
+and `patches/` record the source changes. License texts are
 in `licenses/`. `LICENSE_INVENTORY.md` lists the licenses of every single
 `.so` and `.cubin` the templates list; `qvac_grid_refresh_packages`
 regenerates it with `tools/aot/license_inventory.py`, and the CTest test
@@ -32,7 +32,7 @@ the table here describes the source families without duplicating those counts.
 
 | Binaries (packages) | Built from | License | License text |
 |---|---|---|---|
-| `libsgl_kernel_common_ops_<arch>.so` | SGLang `python/sglang/kernels/aot`, FlashInfer `norm.cu`/`renorm.cu`, CUTLASS templates, LibTorch headers | Apache-2.0, Apache-2.0, BSD-3-Clause, BSD-3-Clause | `sglang.txt`, `sglang-kernel-THIRDPARTYNOTICES.txt`, `flashinfer.txt`, `flashinfer-NOTICE.txt`, `cutlass.txt`, `pytorch.txt` |
+| `libsgl_kernel_common_ops_<arch>.so` | SGLang `python/sglang/kernels/aot`, FlashInfer `norm.cu`, CUTLASS templates, LibTorch headers | Apache-2.0, Apache-2.0, BSD-3-Clause, BSD-3-Clause | `sglang.txt`, `sglang-kernel-THIRDPARTYNOTICES.txt`, `flashinfer.txt`, `flashinfer-NOTICE.txt`, `cutlass.txt`, `pytorch.txt` |
 | `libsgl_fa3_<arch>.so` (historical P: `libsgl_kernel_flash_ops_<arch>.so`) | sgl-flash-attn `4d03021a` (historical P: sgl-attn `141fa063`), SGLang registration, CUTLASS, LibTorch headers | BSD-3-Clause, Apache-2.0, BSD-3-Clause, BSD-3-Clause | `flash-attention.txt`, `sglang.txt`, `cutlass.txt`, `pytorch.txt` |
 | SGLang JIT tvm-ffi modules (including QSA indexer, hyperconnection, KV-cache store, per-token-group quantization, activation and speculative tree) | SGLang `python/sglang/kernels/jit`, Apache TVM FFI headers | Apache-2.0, Apache-2.0 | `sglang.txt`, `apache-tvm-ffi.txt`, `apache-tvm-ffi-NOTICE.txt` |
 | CPU NGRAM trie, suffix automaton and asynchronous corpus | SGLang `python/sglang/kernels/jit/csrc/ngram_corpus`, compiled directly without its FFI binding | Apache-2.0 | `sglang.txt` |
@@ -116,7 +116,7 @@ flash-attention; the others are:
 
 | Project | License | License text | Where |
 |---|---|---|---|
-| [llama.cpp](https://github.com/ggml-org/llama.cpp) | MIT | `llama.cpp.txt` | `common_ops`: `csrc/quantization/gguf/` |
+| [llama.cpp](https://github.com/ggml-org/llama.cpp) | MIT | `llama.cpp.txt` | Full upstream overrides only: `csrc/quantization/gguf/` |
 | [vLLM](https://github.com/vllm-project/vllm) | Apache-2.0 | `vllm.txt` | `common_ops`: `csrc/allreduce/`, `memory/weak_ref_tensor.cpp`; JIT `topk_v2`; Triton `causal_conv1d_triton` and its CUDA port `planar_causal_conv`, the v0.34.0 sparse-index logits upcast and the v0.35.0 hyperconnection up projection and gate mix (`hyperconnection_up_mix.py`) |
 | [causal-conv1d](https://github.com/Dao-AILab/causal-conv1d) | BSD-3-Clause | `causal-conv1d.txt` | `common_ops`: `csrc/mamba/`; Triton `causal_conv1d_triton` and its CUDA port `planar_causal_conv` |
 | [DeepEP](https://github.com/deepseek-ai/DeepEP) | MIT | `DeepEP.txt` | `common_ops`: `csrc/elementwise/utils.cuh`, `gemm/per_token_group_quant_8bit_v2.cu`; JIT `per_token_group_quant_8bit_v2` |

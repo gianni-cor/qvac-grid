@@ -26,9 +26,9 @@ installed compile sidecar reads them.
 | `ngram_corpus_sources.json` | `cmake/QvacGridNgramCorpus.cmake` (verified, then compiled into `qvac_grid_ngram_corpus`) | SHA-256 of the SGLang n-gram corpus C++ sources |
 | `targets/production.json` | `tools/aot/target_profile.py` | the profile that prepares specs and templates for the build's SGLang commit |
 
-sgl-kernel `common_ops`, FlashMLA and FA3 have a fixed source list in
-their CMake files and need no spec. Every source archive is downloaded and
-patched at configure time ([`kernels/README.md`](../README.md)).
+The production `common_ops` list lives in `third_party/sglang/common_ops.txt`.
+FlashMLA and FA3 use fixed source lists in their CMake files. The build
+verifies the SGLang subset and fetches the remaining source archives ([`kernels/README.md`](../README.md)).
 
 A FlashInfer recipe's identity digests its whole `flashinfer_jit_modules.json`
 entry, including `packages`: adding a package to a recipe changes the
@@ -132,7 +132,7 @@ them (`triton_kernels.specialization_from_key`) and compiles it with
 `triton.compile(ASTSource(...), target=GPUTarget(...))`, without a GPU (see
 [Runtime-compile packages](#runtime-compile-packages)). The Triton release
 is pinned in `compiler_releases.json` (`triton_version`); the sidecar
-compiles from the downloaded source tree and never imports it.
+compiles from the selected source tree and never imports it.
 
 ### Runtime-compile packages
 
@@ -146,7 +146,7 @@ records and sets `triton_runtime_compile` in every manifest.
 
 `cute_dsl_kernels.json` entries stay as references to the recipes and the
 pinned releases. A Triton kernel is named
-by its qualified module path in the downloaded source tree (the sidecar
+by its qualified module path in the selected source tree (the sidecar
 qualifies a bare name from `python_kernel_modules.json`); when a kernel
 moves to another module there, `python_kernel_modules.json` and the launch
 sites move with it. The extracted GDN `gdn_prefill_qkv_prepare_kernel`

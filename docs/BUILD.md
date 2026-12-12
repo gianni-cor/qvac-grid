@@ -64,7 +64,8 @@ are pinned in `cmake/QvacGridDependencies.cmake`.
 | LibTorch, NCCL, TVM-FFI, XGrammar, and the kernel compilers the run-time sidecar uses (Triton, TileLang, CuTe DSL, FlashInfer, DeepGEMM) | A Python 3.12 virtual environment installed from `docker/requirements-build.lock` |
 | XGrammar C++ headers | The xgrammar 0.2.7 source archive (the wheel ships only the library) |
 
-CMake downloads the pinned source archives at configure time. For offline
+CMake verifies the [SGLang subset](../third_party/README.md) in the repository
+and downloads the other pinned source archives at configure time. For offline
 builds, set `QVAC_GRID_DEP_MIRROR` to a mirror of the release archives, or
 point CMake's `FETCHCONTENT_SOURCE_DIR_<NAME>` (for example
 `FETCHCONTENT_SOURCE_DIR_BLAKE3`) at an extracted copy.

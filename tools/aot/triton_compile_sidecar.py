@@ -83,9 +83,9 @@ requesting device).
 
 Kernel definitions come from the qvac_grid_triton_kernels package that
 tools/aot/extract_python_kernels.py generates from the SGLang source the
-build downloaded; it is generated into the cache directory on first start
+build selected; it is generated into the cache directory on first start
 (in a temporary directory renamed into place, so concurrent sidecars never
-see a partial package). That source is never imported.
+see a partial package). The extractor parses those modules without importing them.
 
 Every cache entry is keyed by what produces it: the request, the target SM,
 the generated kernel package, the tool sources, the installed toolchain
@@ -381,7 +381,11 @@ def cute_source_fingerprints(spec: dict, sglang_root=None) -> dict[str, str]:
 def cute_upstream_source_fingerprints(spec: dict, root: Path) -> dict[str, str]:
     """Bind vendored CuTe kernels and their helpers to the external cache."""
     sources = {}
-    for pattern in spec.get("upstream_source_globs", []):
+    patterns = list(spec.get("upstream_source_globs", []))
+    if patterns and (root / "SHA256SUMS").is_file():
+        # Include the vendored FA4 namespace and CUDA capability adapter.
+        patterns.extend(("python/sglang/__init__.py", "python/sglang/kernels/arch/*.py"))
+    for pattern in patterns:
         matches = sorted(p for p in root.glob(pattern) if p.is_file())
         if not matches:
             raise RuntimeError("missing upstream CuTe DSL source: " + pattern)
@@ -807,7 +811,7 @@ def compile_flashinfer(request: dict, cache_dir: Path) -> dict:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--sglang-root", type=Path, required=True,
-                        help="the SGLang source tree the build downloaded")
+                        help="the selected SGLang source tree")
     parser.add_argument("--cache-dir", type=Path, required=True)
     parser.add_argument("--bundle-record-dir", type=Path)
     args = parser.parse_args()

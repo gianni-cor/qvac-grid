@@ -1,7 +1,6 @@
 # Builds the sgl-kernel "common_ops" operator library as a plain shared
 # library, without Python, from the SGLang release's kernels/aot sources and
-# FlashInfer's norm/renorm (both downloaded and patched by
-# cmake/QvacGridDependencies.cmake).
+# FlashInfer's normalization kernels.
 #
 # Operators register with the LibTorch dispatcher through
 # TORCH_LIBRARY_FRAGMENT static initializers; the C++ runtime opens the
@@ -38,47 +37,54 @@ else()
   message(FATAL_ERROR "sgl-kernel common_ops has no variant for sm_${QVAC_GRID_CUDA_ARCH}")
 endif()
 
-# Same source list as SGLang's own common_ops build target.
 set(K "${SGLANG_ROOT}/python/sglang/kernels/aot")
-set(QVAC_GRID_KERNEL_SOURCES
-  "${K}/csrc/allreduce/custom_all_reduce.cu"
-  "${K}/csrc/attention/merge_attn_states.cu"
-  "${K}/csrc/common_extension.cc"
-  "${K}/csrc/elementwise/activation.cu"
-  "${K}/csrc/elementwise/concat_mla.cu"
-  "${K}/csrc/elementwise/copy.cu"
-  "${K}/csrc/elementwise/dsv4_norm_rope.cu"
-  "${K}/csrc/elementwise/fused_add_rms_norm_kernel.cu"
-  "${K}/csrc/elementwise/pos_enc.cu"
-  "${K}/csrc/elementwise/topk.cu"
-  "${K}/csrc/expert_specialization/es_fp8_blockwise.cu"
-  "${K}/csrc/expert_specialization/es_sm100_mxfp8_blockscaled.cu"
-  "${K}/csrc/expert_specialization/es_sm100_mxfp8_blockscaled_group_quant.cu"
-  "${K}/csrc/gemm/fp8_gemm_kernel.cu"
-  "${K}/csrc/gemm/int8_gemm_kernel.cu"
-  "${K}/csrc/gemm/per_token_group_quant_8bit.cu"
-  "${K}/csrc/gemm/per_token_group_quant_8bit_v2.cu"
-  "${K}/csrc/gemm/per_token_quant_fp8.cu"
-  "${K}/csrc/grammar/apply_token_bitmask_inplace_cuda.cu"
-  "${K}/csrc/infllm_v2/max_pooling.cu"
-  "${K}/csrc/kvcacheio/transfer.cu"
-  "${K}/csrc/mamba/causal_conv1d.cu"
-  "${K}/csrc/memory/weak_ref_tensor.cpp"
-  "${K}/csrc/moe/cutlass_moe/w4a8/scaled_mm_entry.cu"
-  "${K}/csrc/moe/cutlass_moe/w4a8/w4a8_moe_data.cu"
-  "${K}/csrc/moe/cutlass_moe/w4a8/w4a8_grouped_mm_c3x.cu"
-  "${K}/csrc/moe/moe_align_kernel.cu"
-  "${K}/csrc/moe/fused_qknorm_rope_kernel.cu"
-  "${K}/csrc/moe/moe_sum.cu"
-  "${K}/csrc/moe/moe_sum_reduce.cu"
-  "${K}/csrc/moe/moe_topk_softmax_kernels.cu"
-  "${K}/csrc/moe/moe_topk_sigmoid_kernels.cu"
-  "${K}/csrc/moe/fp8_blockwise_moe_kernel.cu"
-  "${K}/csrc/moe/prepare_moe_input.cu"
-  "${K}/csrc/quantization/gguf/gguf_kernel.cu"
-  "${FI}/csrc/norm.cu"
-  "${FI}/csrc/renorm.cu"
-)
+if(EXISTS "${SGLANG_ROOT}/SHA256SUMS" AND EXISTS "${SGLANG_ROOT}/common_ops.txt")
+  # Generated together with the reduced common_extension.cc registration.
+  file(STRINGS "${SGLANG_ROOT}/common_ops.txt" QVAC_GRID_KERNEL_SOURCES)
+  list(TRANSFORM QVAC_GRID_KERNEL_SOURCES PREPEND "${K}/csrc/")
+  list(APPEND QVAC_GRID_KERNEL_SOURCES "${FI}/csrc/norm.cu")
+else()
+  # Full source overrides still have upstream's complete registration.
+  set(QVAC_GRID_KERNEL_SOURCES
+    "${K}/csrc/allreduce/custom_all_reduce.cu"
+    "${K}/csrc/attention/merge_attn_states.cu"
+    "${K}/csrc/common_extension.cc"
+    "${K}/csrc/elementwise/activation.cu"
+    "${K}/csrc/elementwise/concat_mla.cu"
+    "${K}/csrc/elementwise/copy.cu"
+    "${K}/csrc/elementwise/dsv4_norm_rope.cu"
+    "${K}/csrc/elementwise/fused_add_rms_norm_kernel.cu"
+    "${K}/csrc/elementwise/pos_enc.cu"
+    "${K}/csrc/elementwise/topk.cu"
+    "${K}/csrc/expert_specialization/es_fp8_blockwise.cu"
+    "${K}/csrc/expert_specialization/es_sm100_mxfp8_blockscaled.cu"
+    "${K}/csrc/expert_specialization/es_sm100_mxfp8_blockscaled_group_quant.cu"
+    "${K}/csrc/gemm/fp8_gemm_kernel.cu"
+    "${K}/csrc/gemm/int8_gemm_kernel.cu"
+    "${K}/csrc/gemm/per_token_group_quant_8bit.cu"
+    "${K}/csrc/gemm/per_token_group_quant_8bit_v2.cu"
+    "${K}/csrc/gemm/per_token_quant_fp8.cu"
+    "${K}/csrc/grammar/apply_token_bitmask_inplace_cuda.cu"
+    "${K}/csrc/infllm_v2/max_pooling.cu"
+    "${K}/csrc/kvcacheio/transfer.cu"
+    "${K}/csrc/mamba/causal_conv1d.cu"
+    "${K}/csrc/memory/weak_ref_tensor.cpp"
+    "${K}/csrc/moe/cutlass_moe/w4a8/scaled_mm_entry.cu"
+    "${K}/csrc/moe/cutlass_moe/w4a8/w4a8_moe_data.cu"
+    "${K}/csrc/moe/cutlass_moe/w4a8/w4a8_grouped_mm_c3x.cu"
+    "${K}/csrc/moe/moe_align_kernel.cu"
+    "${K}/csrc/moe/fused_qknorm_rope_kernel.cu"
+    "${K}/csrc/moe/moe_sum.cu"
+    "${K}/csrc/moe/moe_sum_reduce.cu"
+    "${K}/csrc/moe/moe_topk_softmax_kernels.cu"
+    "${K}/csrc/moe/moe_topk_sigmoid_kernels.cu"
+    "${K}/csrc/moe/fp8_blockwise_moe_kernel.cu"
+    "${K}/csrc/moe/prepare_moe_input.cu"
+    "${K}/csrc/quantization/gguf/gguf_kernel.cu"
+    "${FI}/csrc/norm.cu"
+    "${FI}/csrc/renorm.cu"
+  )
+endif()
 
 # Toolchain. Torch must not probe a GPU or inject its own gencodes.
 set(CMAKE_CUDA_ARCHITECTURES OFF)

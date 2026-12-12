@@ -1,3 +1,6 @@
 # Fuzz corpus inputs contain control bytes and HTTP CRLF framing.
 # Preserve their exact bytes in checkouts and patches.
 tests/fuzz/corpus/** binary
+
+# Preserve the byte hashes of upstream kernel sources.
+third_party/sglang/** -text

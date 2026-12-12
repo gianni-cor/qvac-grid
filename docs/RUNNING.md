@@ -35,16 +35,18 @@ provide the following.
 | Flag | Environment variable | Default |
 |---|---|---|
 | `--triton-compile-python PATH` | `QVAC_GRID_TRITON_COMPILE_PYTHON` | The build's Python interpreter |
-| `--triton-compile-sglang-source DIR` | `QVAC_GRID_TRITON_COMPILE_SGLANG_SOURCE` | The build's fetched SGLang source tree |
+| `--triton-compile-sglang-source DIR` | `QVAC_GRID_TRITON_COMPILE_SGLANG_SOURCE` | The build's selected tree, normally `third_party/sglang` |
 | `--triton-compile-cache-dir DIR` | `QVAC_GRID_TRITON_COMPILE_CACHE_DIR` | `$XDG_CACHE_HOME/qvac-grid/triton-compile`, else `~/.cache/qvac-grid/triton-compile` |
 | | `QVAC_GRID_TRITON_COMPILE_SCRIPT` | `tools/aot/triton_compile_sidecar.py` in the source tree |
 | | `QVAC_GRID_TRITON_COMPILE_TIMEOUT_SECONDS` | 1800: the longest wait for one sidecar reply |
 
 Flags override environment variables, which override build defaults.
 Keep the writable cache outside the package on persistent storage.
-The build's SGLang checkout includes the [required patches](../patches/sglang).
-If you move it, point the sidecar at an equally patched tree. Source
-changes invalidate the corresponding cache entries.
+
+The default source tree in `third_party/sglang` includes the
+[required patches](../patches/sglang). If you move it, point
+`--triton-compile-sglang-source` to its new location. Full checkouts
+need the same patches. Source changes invalidate the corresponding cache entries.
 
 ### DeepGEMM pre-compile
 

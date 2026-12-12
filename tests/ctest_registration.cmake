@@ -640,6 +640,9 @@ if(Python3_FOUND)
       --check-native $<TARGET_FILE:qvac_grid_kv_cache_configurator_smoke>)
   set_tests_properties(qvac_grid_kv_cache_configurator_differential PROPERTIES
     LABELS "cpu;reference" TIMEOUT 60)
+  add_test(NAME qvac_grid_vendor_sglang
+    COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/kernels/vendor_sglang_test.py")
+  set_tests_properties(qvac_grid_vendor_sglang PROPERTIES LABELS "cpu;build" TIMEOUT 120)
   # Package builds from kernels/packages templates (tools/aot/build_package.py)
   # and the template refresh, on a synthetic template and fake build outputs.
   add_test(NAME qvac_grid_build_package_tool

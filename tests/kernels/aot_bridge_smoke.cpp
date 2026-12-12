@@ -1,4 +1,5 @@
 #include <ATen/ATen.h>
+#include <ATen/core/dispatch/Dispatcher.h>
 #include <c10/core/Device.h>
 #include <c10/core/ScalarType.h>
 #include <c10/util/Exception.h>
@@ -36,6 +37,15 @@ int main(int argc, char** argv) {
     }
 
     qvac_grid::AotOps qvac_grid_ops(argv[1]);
+    // MHAOps resolves these by layout, outside the package's static entry points.
+    for (const char* name : {"sgl_kernel::transfer_kv_per_layer",
+                             "sgl_kernel::transfer_kv_per_layer_pf_lf",
+                             "sgl_kernel::transfer_kv_per_layer_ph_lf",
+                             "sgl_kernel::transfer_kv_all_layer",
+                             "sgl_kernel::transfer_kv_all_layer_lf_pf",
+                             "sgl_kernel::transfer_kv_all_layer_lf_ph"}) {
+      (void)c10::Dispatcher::singleton().findSchemaOrThrow(name, "");
+    }
 
     if (!torch::cuda::is_available()) {
       std::cerr << "CUDA is not available through LibTorch\n";

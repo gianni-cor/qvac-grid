@@ -8,6 +8,9 @@ third-party components are governed by the licenses listed below.
 Portions of QVAC Grid are ported from or derived from SGLang (Apache-2.0):
 https://github.com/sgl-project/sglang. The build compiles SGLang kernel
 sources at the commit set in cmake/QvacGridDependencies.cmake.
+The selected sources in third_party/sglang include QVAC Grid modifications
+to registration, bindings and kernel extraction. Source inventory and
+attribution are described in third_party/README.md.
 See kernels/licenses/sglang.txt.
 
 The V4.1 CPU image resampler follows Pillow 13.0.0's bicubic algorithm.

@@ -7,7 +7,7 @@ model needs, with the parameters the server derived from the model and the
 device, on that device. kernels/specs/cute_dsl_kernels.json fixes, per
 recipe, the releases it compiles with. Recipes compile kernels shipped by
 those releases (flashinfer_python, flash-attn-4, nvidia-cutlass-dsl, and
-the CuTe DSL kernel files of the downloaded SGLang release), export them
+the CuTe DSL kernel files of the pinned SGLang subset), export them
 with export_to_c and link a TVM-FFI shared library. The serving process
 never imports these modules. The compile subprocess loads kernel files from
 QVAC_GRID_SGLANG_SOURCE_DIR; vendored FA4 keeps its own kernel namespace and

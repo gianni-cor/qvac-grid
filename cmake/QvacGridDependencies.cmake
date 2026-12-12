@@ -1,10 +1,8 @@
 # Every external build input of the AOT kernels, with its pin.
 #
-# Kernel sources are downloaded at build time and patched only where the
-# Python-free build needs it, plus the QSA correctness
-# patch (patches/<project>/*.patch). Each input can be
-# bumped on its own: change its version (or commit) and archive SHA-256,
-# rebuild, and re-validate. The SHA-256 guards the integrity of the download.
+# The production SGLang subset is vendored. Other kernel sources come from
+# pinned archives. For SGLang, regenerate third_party/sglang after changing
+# the pin, patches or selected sources. See third_party/README.md.
 #
 # Python packages (torch, tvm-ffi, NCCL and XGrammar for the build; Triton,
 # TileLang, CuTe DSL, FlashInfer and DeepGEMM for the run-time compile
@@ -15,7 +13,7 @@
 # SGLang: sgl-kernel AOT sources (common_ops), JIT
 # kernel sources (tvm-ffi modules), and Triton/TileLang kernel definitions.
 # Pinned by commit (an exception to release pinning: no SGLang release
-# contains this revision). This is the only place the commit is written:
+# contains this revision). This is the authoritative pin.
 # CMake, the runtime manifest check, tools and tests read it from here.
 set(QVAC_GRID_DEP_SGLANG_COMMIT "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d")
 set(QVAC_GRID_DEP_SGLANG_SHA256
@@ -202,10 +200,60 @@ function(qvac_grid_fetch_source NAME PIN SHA256 URL OUT_VAR)
   set(${OUT_VAR} "${${NAME}_SOURCE_DIR}" PARENT_SCOPE)
 endfunction()
 
+# Verify once per configure. Also track the inventory for incremental builds.
+function(qvac_grid_verify_sglang root)
+  get_property(verified GLOBAL PROPERTY QVAC_GRID_VERIFIED_SGLANG)
+  if(verified STREQUAL root)
+    return()
+  endif()
+  set(manifest "${root}/SHA256SUMS")
+  file(STRINGS "${manifest}" lines)
+  list(POP_FRONT lines revision)
+  if(NOT revision STREQUAL "# sgl-project/sglang ${QVAC_GRID_DEP_SGLANG_COMMIT}")
+    message(FATAL_ERROR "SGLang pin changed. Regenerate the subset with tools/aot/vendor_sglang.py")
+  endif()
+  set(inputs "${manifest}")
+  foreach(line IN LISTS lines)
+    if(NOT line MATCHES "^([0-9a-f]+)  ([a-zA-Z0-9_./+-]+)$")
+      message(FATAL_ERROR "Invalid SGLang inventory line: ${line}")
+    endif()
+    set(path "${root}/${CMAKE_MATCH_2}")
+    file(SHA256 "${path}" actual)
+    if(NOT actual STREQUAL CMAKE_MATCH_1)
+      message(FATAL_ERROR "Vendored SGLang hash mismatch: ${path}")
+    endif()
+    list(APPEND inputs "${path}")
+  endforeach()
+  if(NOT CMAKE_SCRIPT_MODE_FILE)
+    file(GLOB_RECURSE inventory CONFIGURE_DEPENDS LIST_DIRECTORIES false "${root}/*")
+    list(FILTER inventory EXCLUDE REGEX "/__pycache__/")
+    list(SORT inputs)
+    list(SORT inventory)
+    if(NOT "${inputs}" STREQUAL "${inventory}")
+      message(FATAL_ERROR "SGLang files differ from the inventory in ${manifest}")
+    endif()
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${inputs})
+  endif()
+  set_property(GLOBAL PROPERTY QVAC_GRID_VERIFIED_SGLANG "${root}")
+endfunction()
+
 function(qvac_grid_fetch_sglang OUT_VAR)
-  qvac_grid_fetch_source(sglang "${QVAC_GRID_DEP_SGLANG_COMMIT}" "${QVAC_GRID_DEP_SGLANG_SHA256}"
-    "https://github.com/sgl-project/sglang/archive/${QVAC_GRID_DEP_SGLANG_COMMIT}.tar.gz"
-    root)
+  get_filename_component(vendor "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../third_party/sglang" ABSOLUTE)
+  if(QVAC_GRID_SOURCE_DIR_sglang)
+    # A parent build passes its already prepared source to the AOT sub-builds.
+    set(root "${QVAC_GRID_SOURCE_DIR_sglang}")
+  elseif(FETCHCONTENT_SOURCE_DIR_SGLANG STREQUAL vendor)
+    set(root "${vendor}")
+  elseif(FETCHCONTENT_SOURCE_DIR_SGLANG OR QVAC_GRID_DEPENDENCY_PROFILE)
+    # Preserve the explicit full-tree path for upstream experiments.
+    qvac_grid_fetch_source(sglang "${QVAC_GRID_DEP_SGLANG_COMMIT}" "${QVAC_GRID_DEP_SGLANG_SHA256}"
+      "https://github.com/sgl-project/sglang/archive/${QVAC_GRID_DEP_SGLANG_COMMIT}.tar.gz" root)
+  else()
+    set(root "${vendor}")
+  endif()
+  if(root STREQUAL vendor)
+    qvac_grid_verify_sglang("${root}")
+  endif()
   set(${OUT_VAR} "${root}" PARENT_SCOPE)
 endfunction()
 
