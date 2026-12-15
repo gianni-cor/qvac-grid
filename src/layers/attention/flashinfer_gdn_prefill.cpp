@@ -201,7 +201,7 @@ FlashInferGDNPrefill::FlashInferGDNPrefill(
     throw std::runtime_error("could not query the multiprocessor count");
   }
 #ifdef QVAC_GRID_NATIVE_CUDA
-  if (key_heads_ > 0 && value_heads_ > key_heads_ && value_heads_ % key_heads_ == 0) return;
+  if (native_cuda::supports_gdn_prefill(key_heads_, value_heads_)) return;
 #endif
   // CuTe DSL modules, compiled at run time for this layer's head layout.
   // They link NVIDIA's CuTe DSL runtime, which PackageKernels loads first.
@@ -323,7 +323,7 @@ at::Tensor FlashInferGDNPrefill::forward_packed(
         .fill_(cu_values[index]);
   }
 #ifdef QVAC_GRID_NATIVE_CUDA
-  if (key_heads_ > 0 && value_heads_ > key_heads_ && value_heads_ % key_heads_ == 0) {
+  if (native_cuda::supports_gdn_prefill(key_heads_, value_heads_)) {
     if (checkpoints) check_state_checkpoints(*checkpoints, batch, value_heads_, device_);
     auto maps = flashinfer_cache_buffer("gdn_prefill_tensormaps",
         static_cast<std::int64_t>(multiprocessor_count_) * 128, device_);

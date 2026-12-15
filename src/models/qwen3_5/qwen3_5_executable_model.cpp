@@ -2,6 +2,9 @@
 #include "qvac_grid/managers/overlap_utils.h"
 #include "qvac_grid/observability/cuda_memory_usage.h"
 #include "qvac_grid/kernels/batch_invariant_ops.h"
+#ifdef QVAC_GRID_NATIVE_CUDA
+#include "qvac_grid/kernels/native_gdn.h"
+#endif
 #include "qvac_grid/layers/attention/attention_registry.h"
 #include "qvac_grid/layers/attention/flashattention_backend.h"
 #include "qvac_grid/utils/host_tensor.h"
@@ -158,6 +161,14 @@ void Qwen3_5ExecutableModel::load_weights() {
           : GDNPrefillDomain::StateDtype::Other;
 #ifdef QVAC_GRID_ENABLE_FLASHINFER_GDN_AOT
   domain.flashinfer_available = kernels_.runtime_compile_enabled();
+#ifdef QVAC_GRID_NATIVE_CUDA
+  // The linked SM90 prefill kernel is available even without a runtime compiler.
+  if (!domain.flashinfer_available && domain.device_major == 9) {
+    const auto local = text_config.rank_config(context_.parallel.tp_size);
+    domain.flashinfer_available = native_cuda::supports_gdn_prefill(
+        local.linear_num_key_heads, local.linear_num_value_heads);
+  }
+#endif
 #endif
   linear_backends_ = resolve_linear_attn_backends(options_.linear_attention,
       flashinfer_gdn_prefill_default(options_.linear_attention, domain));

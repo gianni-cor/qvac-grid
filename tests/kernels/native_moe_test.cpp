@@ -1,4 +1,6 @@
+#include "qvac_grid/kernels/native_gdn.h"
 #include "qvac_grid/kernels/native_moe.h"
+#include "qvac_grid/layers/attention/linear_attn_backend.h"
 #include "qvac_grid/kernels/topk_ops.h"
 #include "qvac_grid/kernels/tvm_ffi_call.h"
 #include "qvac_grid/layers/quantization/nvfp4_marlin.h"
@@ -10,6 +12,24 @@
 #include "qvac_grid/model_loader/kernel_manifest.h"
 namespace {
 using namespace qvac_grid::native_moe;
+void check_linked_gdn_prefill() {
+  using qvac_grid::native_cuda::supports_gdn_prefill;
+  static_assert(!supports_gdn_prefill(0, 32));
+  static_assert(!supports_gdn_prefill(8, 16));
+  static_assert(!supports_gdn_prefill(32, 32));
+  static_assert(!supports_gdn_prefill(12, 32));
+  qvac_grid::GDNPrefillDomain domain;
+  domain.device_major = 9;
+  domain.key_dim = domain.value_dim = 128;
+  domain.chunk_size = 4096;
+  domain.state_dtype = qvac_grid::GDNPrefillDomain::StateDtype::Float32;
+  domain.flashinfer_available = supports_gdn_prefill(16, 32);
+  qvac_grid::LinearAttnBackendOptions options;
+  TORCH_CHECK(flashinfer_gdn_prefill_default(options, domain) == "flashinfer");
+  options.prefill = "triton";
+  TORCH_CHECK(flashinfer_gdn_prefill_default(options, domain).empty());
+}
+
 void compare(const char* label, const Tensor& actual, const Tensor& ref, double tolerance = 0) {
   const auto error = (actual.to(at::kFloat) - ref.to(at::kFloat)).abs().max().item<float>();
   std::cout << label << " max_abs=" << error << std::endl;
@@ -18,6 +38,7 @@ void compare(const char* label, const Tensor& actual, const Tensor& ref, double 
 }  // namespace
 
 int main(int argc, char** argv) try {
+  check_linked_gdn_prefill();
   using namespace qvac_grid::native_moe;
   at::manual_seed(7);
   const auto f = at::TensorOptions().device(at::kCUDA).dtype(at::kFloat);

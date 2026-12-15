@@ -4,6 +4,12 @@
 #include <cstdint>
 
 namespace qvac_grid::native_cuda {
+// The linked SM90 kernel uses grouped value heads and the HMMA fixup.
+constexpr bool supports_gdn_prefill(std::int64_t key_heads, std::int64_t value_heads) {
+  return key_heads > 0 && value_heads > 16 && value_heads > key_heads &&
+         value_heads % key_heads == 0;
+}
+
 // Packed [token, head, 128] BF16 inputs and output, FP32 [batch, head, V, K] states.
 struct GdnPrefill {
   void* output;
