@@ -35,6 +35,9 @@ Glm5NextMoE::Glm5NextMoE(ModelWeights& weights, const Glm5NextConfig& config,
               config.text_config().object().at("router_fp32").boolean() ? at::kFloat : at::kBFloat16,
           device, kernels) {
   config.validate_tensor_parallel_size(tp);
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  grouped_humming_ = backend == "humming" && ep_size > 1;
+#endif
   // The model retains the loader-mapped configuration for every layer.
   const auto* nvfp4 = dynamic_cast<const ModelOptFp4Config*>(quant);
   const bool fp8 = dynamic_cast<const Fp8Config*>(quant) != nullptr;
@@ -263,7 +266,9 @@ at::Tensor Glm5NextMoE::forward_normal_dual_stream(const at::Tensor& x,
   auto topk = topk_->forward_output(x, gate_.forward(x), live);
   // SGLANG_MOE_DEFERRED_FINALIZE_MAX_TOKENS default.
   constexpr int64_t kDeferredFinalizeMaxTokens = 192;
-  const bool deferred = std::holds_alternative<BypassedTopKOutput>(topk) &&
+  // Grouped Humming consumes a route map. Combine routed and shared
+  // rows after the stream join, keeping the routed BF16 rounding point.
+  const bool deferred = (grouped_humming_ || std::holds_alternative<BypassedTopKOutput>(topk)) &&
       experts_->supports_deferred_finalize() && x.size(0) <= kDeferredFinalizeMaxTokens;
   DeferredFinalizeOutput unfinalized;
   at::Tensor routed;

@@ -42,6 +42,7 @@ class Glm5NextMoE {
  private:
   at::Tensor forward_normal_dual_stream(const at::Tensor&, std::optional<int64_t> live);
   std::optional<c10::cuda::CUDAStream> alt_stream_;
+  bool grouped_humming_ = false;
   MoEGate gate_;
   std::unique_ptr<AutotuneTable> tuning_;
   std::unique_ptr<DenseGatedMlp> shared_experts_;

@@ -1,3 +1,4 @@
+#include "qvac_grid/kernels/native_cuda.h"
 #include "qvac_grid/kernels/package_kernels.h"
 #include "qvac_grid/layers/attention/gdn_kernel_dispatcher.h"
 #include "qvac_grid/layers/attention/gated_delta_layer.h"
@@ -195,9 +196,23 @@ at::Tensor GatedDeltaLayer::gated_norm(const at::Tensor& core, const at::Tensor&
   if (!out.defined()) out = at::empty_like(x);
   if (M == 0) return out;
   if (!rstd.defined()) rstd = at::empty({M}, x.options().dtype(at::kFloat));
-  const bool z_3d = z.dim() == 3;
   if (rows_per_block == 0) rows_per_block =
       std::min<std::int64_t>(next_power_of_2(cdiv(M, 2 * sm_count_)), 4);
+  const bool z_3d = z.dim() == 3;
+#ifdef QVAC_GRID_NATIVE_CUDA
+  if (N == 128 && x.scalar_type() == at::kBFloat16 && z.scalar_type() == at::kBFloat16 &&
+      norm_weight_.scalar_type() == at::kBFloat16 && (config_.activation == "swish" ||
+      config_.activation == "silu") && z.stride(-1) == 1 && x.stride(-1) == 1 &&
+      out.stride(-1) == 1 && x.stride(0) % 8 == 0 && out.stride(0) % 8 == 0 &&
+      z.stride(0) % 8 == 0 && (!z_3d || z.stride(1) % 8 == 0) &&
+      (reinterpret_cast<std::uintptr_t>(x.data_ptr()) |
+       reinterpret_cast<std::uintptr_t>(out.data_ptr()) |
+       reinterpret_cast<std::uintptr_t>(norm_weight_.data_ptr()) |
+       reinterpret_cast<std::uintptr_t>(z.data_ptr())) % 16 == 0) {
+    native_cuda::gated_norm(x, out, norm_weight_, z, rstd, config_.rms_norm_eps, rows_per_block);
+    return out;
+  }
+#endif
   const std::int64_t block_n = next_power_of_2(N);
   TritonLaunchArgs args;
   args.pointer(x).pointer(out).pointer(norm_weight_).none().pointer(z).none().pointer(rstd)

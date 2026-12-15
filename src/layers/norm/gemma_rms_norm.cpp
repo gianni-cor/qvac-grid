@@ -1,3 +1,4 @@
+#include "qvac_grid/kernels/native_cuda.h"
 #include "qvac_grid/layers/norm/gemma_rms_norm.h"
 
 #include "qvac_grid/kernels/tvm_ffi_call.h"
@@ -15,6 +16,10 @@ namespace {
 // support it (SM 9.0 and newer), the device's SM.
 TVMFFISafeCallType norm_function(const PackageKernels& kernels, const std::string& kind,
                                  std::int64_t hidden, const at::Device& device) {
+#ifdef QVAC_GRID_NATIVE_CUDA
+  // This BF16 width range uses a 64-thread reduction in FlashInfer.
+  if (hidden > 3072 && hidden <= 6144 && hidden % 8 == 0) return nullptr;
+#endif
   // The driver attributes, not LibTorch's cudaDeviceProp (whose layout
   // follows LibTorch's CUDA build, not the headers this file is compiled with).
   int major = 0, minor = 0;
@@ -75,6 +80,12 @@ at::Tensor GemmaRmsNorm::forward(const at::Tensor& x) const {
   if (x.dim() != 2 || !x.is_contiguous() || x.scalar_type() != at::kBFloat16)
     throw std::invalid_argument("GemmaRmsNorm expects a contiguous bf16 [M, H] input");
   at::Tensor out = at::empty_like(x);
+#ifdef QVAC_GRID_NATIVE_CUDA
+  if (!rmsnorm_) {
+    native_cuda::gemma(x, weight_, out, eps_, nullptr);
+    return out;
+  }
+#endif
   tvm_ffi_call(rmsnorm_, x.device(), x, weight_, out, static_cast<std::int64_t>(x.size(0)),
                eps_);
   return out;
@@ -91,6 +102,12 @@ const at::Tensor& GemmaRmsNorm::gemma_weight() const {
 void GemmaRmsNorm::forward_residual(at::Tensor& x, at::Tensor& residual) const {
   if (x.sizes() != residual.sizes() || !x.is_contiguous() || !residual.is_contiguous())
     throw std::invalid_argument("GemmaRmsNorm residual mismatch");
+#ifdef QVAC_GRID_NATIVE_CUDA
+  if (!fused_add_rmsnorm_) {
+    native_cuda::gemma(x, weight_, x, eps_, &residual);
+    return;
+  }
+#endif
   tvm_ffi_call(fused_add_rmsnorm_, x.device(), x, residual, weight_,
                static_cast<std::int64_t>(x.size(0)), eps_);
 }

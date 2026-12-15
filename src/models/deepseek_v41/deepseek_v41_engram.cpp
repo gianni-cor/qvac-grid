@@ -1,3 +1,4 @@
+#include "qvac_grid/kernels/native_moe.h"
 #include "qvac_grid/models/deepseek_v41/deepseek_v41_engram.h"
 #include <c10/cuda/CUDAGuard.h>
 #include <c10/cuda/CUDAStream.h>
@@ -35,6 +36,10 @@ at::Tensor deepseek_v41_engram_gather(
   if (!ids.numel()) return output;
   at::Tensor destinations=ids;
   if (sort_ids) std::tie(ids,destinations)=at::sort(ids);
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  native_moe::engram_gather(weight,scales,ids,sort_ids?destinations:at::Tensor{},output,row_start);
+  return output;
+#endif
   require_triton_call_abi(kernels,"_engram_gather_kernel","rows_mxfp4_v1");
   TritonLaunchArgs args;
   args.integer(reinterpret_cast<std::int64_t>(weight.data_ptr()))
@@ -77,6 +82,10 @@ at::Tensor deepseek_v41_engram_gate(
   c10::cuda::CUDAGuard guard(residual.device());
   auto out=at::empty_like(residual);
   if (!t) return out;
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  native_moe::engram_gate(residual,kv,q_weight,k_weight,input_ids,out,eps,clamp_value,image_token_id.value_or(-1));
+  return out;
+#endif
   std::int64_t block=1;
   while (block<dim) block*=2;
   TritonLaunchArgs args;
@@ -153,6 +162,12 @@ std::pair<at::Tensor,at::Tensor> DeepseekV41EngramHistory::hash(
   auto out=at::empty({total,layers,(n-1)*heads},history_.options().dtype(at::kLong));
   auto tokens=is_extend ? at::empty({total,n},history_.options()) : out;
   if (!total) return {out,tokens};
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  native_moe::engram_hash(ids,positions,slots,starts,out_cache_loc,predecessors.defined()?predecessors:history_,
+                          token_map_,multipliers_,primes_,offsets_,out,is_extend?tokens:at::Tensor{},
+                          num_real,pad_id_,predecessors.defined());
+  return {out,tokens};
+#endif
   const auto bs=is_extend ? slots.numel() : 0;
   std::int64_t bits=0;
   for (auto value=bs;value;value>>=1) ++bits;
@@ -187,6 +202,10 @@ void DeepseekV41EngramHistory::commit_verified(const VerifyHistory& v,const at::
      (lengths.scalar_type()!=at::kInt && lengths.scalar_type()!=at::kLong) || !lengths.is_contiguous())
     throw std::invalid_argument("invalid DSpark Engram commit lengths");
   if(!v.slots.numel())return;
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  native_moe::engram_commit(history_,v.tokens,v.slots,v.starts,lengths,v.locations);
+  return;
+#endif
   TritonLaunchArgs args;
   args.pointer(history_).pointer(v.tokens).pointer(v.slots).pointer(v.starts).pointer(lengths)
       .pointer(v.locations).integer(v.tokens.size(0)).constexpr_int(multipliers_.size(1)).constexpr_bool(true);
@@ -204,6 +223,10 @@ at::Tensor DeepseekV41EngramHistory::extend(const at::Tensor& ids,const at::Tens
   auto [out,tokens]=hash(ids,positions,slots,starts,locations,num_real,true,predecessors);
   if (ids.numel() && slots.numel()) {
     c10::cuda::CUDAGuard guard(ids.device());
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+    native_moe::engram_commit(history_,tokens,slots,starts,lengths,locations);
+    return out;
+#endif
     TritonLaunchArgs args;
     args.pointer(history_).pointer(tokens).pointer(slots).pointer(starts).pointer(lengths)
         .pointer(locations).integer(ids.numel()).constexpr_int(multipliers_.size(1)).constexpr_bool(true);

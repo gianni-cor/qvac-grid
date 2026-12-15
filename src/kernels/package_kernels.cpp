@@ -2,12 +2,16 @@
 
 #include "qvac_grid/kernels/cute_dsl_runtime.h"
 #include "qvac_grid/kernels/deep_gemm_aot.h"
+#ifdef QVAC_GRID_NATIVE_HUMMING
+#include "qvac_grid/layers/moe/native_humming.h"
+#endif
 
 #include <c10/cuda/CUDAStream.h>
 #include <c10/cuda/CUDAGuard.h>
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <type_traits>
 #include <cstring>
 #include <fstream>
 #include <iostream>
@@ -15,6 +19,20 @@
 #include <stdexcept>
 
 namespace qvac_grid {
+
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+namespace native_cuda {
+const void* deep_gemm_symbol(std::string_view key);
+}
+extern "C" {
+std::remove_pointer_t<TVMFFISafeCallType> __tvm_ffi_radix_topk;
+std::remove_pointer_t<TVMFFISafeCallType> __tvm_ffi_radix_topk_page_table_transform;
+std::remove_pointer_t<TVMFFISafeCallType> __tvm_ffi_radix_topk_ragged_transform;
+std::remove_pointer_t<TVMFFISafeCallType> __tvm_ffi_can_implement_filtered_topk;
+std::remove_pointer_t<TVMFFISafeCallType> __tvm_ffi_plan;
+std::remove_pointer_t<TVMFFISafeCallType> __tvm_ffi_run;
+}
+#endif
 
 struct PackageKernels::InductorPlan {
   json::Value description;
@@ -52,6 +70,7 @@ PackageKernels::PackageKernels(std::shared_ptr<const AotKernelPackage> package,
           "run time only (manifest triton_runtime_compile). Use a current package");
   compile_device_.index = device_index_;
   compile_device_.multiprocessors = properties.multiProcessorCount;
+#ifndef QVAC_GRID_NATIVE_MOE_CUDA
   // The sidecar takes its settings from TritonCompileOptions::defaults()
   // (the server's --triton-compile-* flags reach it through the environment)
   // and starts on the first compile.
@@ -67,6 +86,7 @@ PackageKernels::PackageKernels(std::shared_ptr<const AotKernelPackage> package,
       throw std::runtime_error("--triton-compile-cache-dir must be outside the kernel artifact package");
     compiler_ = std::make_shared<TritonCompileSidecar>(std::move(options));
   }
+#endif
 }
 
 PackageKernels::~PackageKernels() = default;
@@ -104,6 +124,9 @@ DeepGemmAot& PackageKernels::deep_gemm() const {
 }
 
 TritonCompileSidecar& PackageKernels::compiler(const std::string& what) const {
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  throw std::runtime_error("Native CUDA implementation missing for " + what);
+#endif
   if (!compiler_)
     throw std::runtime_error("AOT package " + package_->manifest().manifest_id() +
                              " does not declare triton_runtime_compile, so it cannot serve " +
@@ -186,6 +209,19 @@ TVMFFISafeCallType PackageKernels::tvm_function(std::string_view operation,
     if (recipe->abi_kind != "tvm_ffi_safe_call" ||
         std::find(recipe->entrypoints.begin(), recipe->entrypoints.end(), symbol) == recipe->entrypoints.end())
       throw std::runtime_error("FlashInfer recipe does not export " + symbol);
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+    if (operation == "topk") {
+      if (entrypoint == "radix_topk") return &__tvm_ffi_radix_topk;
+      if (entrypoint == "radix_topk_page_table_transform")
+        return &__tvm_ffi_radix_topk_page_table_transform;
+      if (entrypoint == "radix_topk_ragged_transform") return &__tvm_ffi_radix_topk_ragged_transform;
+      if (entrypoint == "can_implement_filtered_topk") return &__tvm_ffi_can_implement_filtered_topk;
+    }
+    if (operation == "batch_mla_bf16_e4m3_nope_hd512") {
+      if (entrypoint == "plan") return &__tvm_ffi_plan;
+      if (entrypoint == "run") return &__tvm_ffi_run;
+    }
+#endif
     {
       std::lock_guard lock(mutex_);
       const auto found = libraries_.find(operation);
@@ -408,6 +444,18 @@ const TritonCubin& PackageKernels::tilelang_cubin(const std::string& entry_json)
 TritonCubin& PackageKernels::deep_gemm_cubin(const std::string& entry_json,
                                              std::uint32_t threads_per_block,
                                              std::uint32_t cluster_size) const {
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  if (const auto* symbol = native_cuda::deep_gemm_symbol(entry_json)) {
+    std::lock_guard lock(compile_mutex_);
+    auto& linked = deep_gemm_cubins_[entry_json];
+    if (!linked) {
+      require_not_capturing(current_stream(), "DeepGEMM CUDA C++ " + entry_json);
+      linked = std::make_unique<TritonCubin>(symbol, threads_per_block, device_index_,
+                                             /*launch_pdl=*/true, cluster_size);
+    }
+    return *linked;
+  }
+#endif
   const std::string what = "DeepGEMM kernel " + entry_json;
   TritonCompileSidecar& sidecar = compiler(what);
   std::lock_guard lock(compile_mutex_);
@@ -430,14 +478,22 @@ TritonCubin& PackageKernels::deep_gemm_cubin(const std::string& entry_json,
 
 const json::Value& PackageKernels::humming_plan(const std::string& entry_json) const {
   const std::string what = "humming MoE GEMM " + entry_json;
+#ifndef QVAC_GRID_NATIVE_HUMMING
   TritonCompileSidecar& sidecar = compiler(what);
+#endif
   std::lock_guard lock(compile_mutex_);
   if (const auto found = humming_plans_.find(entry_json); found != humming_plans_.end())
     return found->second;
   require_not_capturing(current_stream(), what);
+#ifdef QVAC_GRID_NATIVE_HUMMING
+  json::Value plan = humming::native_plan(entry_json, compile_device_.multiprocessors);
+  std::cerr << "humming native SM90a: " << entry_json << " -> "
+            << plan.at("intervals").array().size() << " linked intervals\n";
+#else
   json::Value plan = sidecar.compile_humming(entry_json, compile_device_);
   std::cerr << "humming runtime compile: " << entry_json << " -> "
             << plan.at("intervals").array().size() << " interval kernels\n";
+#endif
   return humming_plans_.emplace(entry_json, std::move(plan)).first->second;
 }
 

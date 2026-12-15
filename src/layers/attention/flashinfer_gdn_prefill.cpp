@@ -1,6 +1,11 @@
 #include "qvac_grid/layers/attention/flashinfer_gdn_prefill.h"
 #include "qvac_grid/layers/attention/flashinfer_workspace.h"
 
+#ifdef QVAC_GRID_NATIVE_CUDA
+#include "qvac_grid/kernels/native_gdn.h"
+#include "qvac_grid/kernels/native_context.h"
+#endif
+
 #include <c10/cuda/CUDAStream.h>
 #include <cuda_runtime_api.h>
 #include <dlpack/dlpack.h>
@@ -195,6 +200,9 @@ FlashInferGDNPrefill::FlashInferGDNPrefill(
           device_.index()) != cudaSuccess) {
     throw std::runtime_error("could not query the multiprocessor count");
   }
+#ifdef QVAC_GRID_NATIVE_CUDA
+  if (key_heads_ > 0 && value_heads_ > key_heads_ && value_heads_ % key_heads_ == 0) return;
+#endif
   // CuTe DSL modules, compiled at run time for this layer's head layout.
   // They link NVIDIA's CuTe DSL runtime, which PackageKernels loads first.
   const std::string cp_entry =
@@ -314,6 +322,79 @@ at::Tensor FlashInferGDNPrefill::forward_packed(
     cu_seqlens.select(0, static_cast<std::int64_t>(index))
         .fill_(cu_values[index]);
   }
+#ifdef QVAC_GRID_NATIVE_CUDA
+  if (key_heads_ > 0 && value_heads_ > key_heads_ && value_heads_ % key_heads_ == 0) {
+    if (checkpoints) check_state_checkpoints(*checkpoints, batch, value_heads_, device_);
+    auto maps = flashinfer_cache_buffer("gdn_prefill_tensormaps",
+        static_cast<std::int64_t>(multiprocessor_count_) * 128, device_);
+    auto native_output = at::empty_like(value);
+    const auto stream = c10::cuda::getCurrentCUDAStream(device_.index()).stream();
+    native_cuda::GdnPrefill args{
+        native_output.data_ptr(), final_state.data_ptr<float>(), query.data_ptr(),
+        key.data_ptr(), value.data_ptr(), initial_state.data_ptr<float>(),
+        alpha.data_ptr<float>(), beta.data_ptr<float>(), cu_seqlens.data_ptr<std::int64_t>(),
+        maps.data_ptr<std::uint8_t>(), static_cast<int>(batch), static_cast<int>(key_heads_),
+        static_cast<int>(value_heads_), tokens, multiprocessor_count_,
+        checkpoints ? checkpoints->states.data_ptr<float>() : nullptr,
+        checkpoints ? checkpoints->cu_starts.data_ptr<std::int64_t>() : nullptr,
+        checkpoints ? static_cast<int>(checkpoints->every_n_tokens) : 0,
+        uses_context_parallel(batch)};
+    const auto length = args.context_parallel
+        ? choose_cp_chunk_len(tokens, batch, value_heads_, multiprocessor_count_, 2)
+        : tokens;
+    const auto longest = *std::max_element(sequence_lens.begin(), sequence_lens.end());
+    if (longest <= length) {
+      native_cuda::gdn_prefill(stream, args);
+      return native_output;
+    }
+    // One GDN sequence per context chunk. Only chunks with a successor
+    // need a transfer. The last output state of each request goes back
+    // to the original batch slot.
+    std::int64_t chunks = 0;
+    for (auto count : sequence_lens) chunks += ceiling_divide(count, length);
+    const auto i64 = cu_seqlens.options();
+    auto offsets = at::empty({chunks + 1}, i64);
+    auto first = at::empty({batch + 1}, i64);
+    auto ckpt = checkpoints ? at::empty({chunks + 1}, i64) : at::Tensor();
+    auto blocks = checkpoints ? at::empty({chunks}, i64) : at::Tensor();
+    std::int64_t pos = 0;
+    for (std::int64_t b = 0; b < batch; ++b) {
+      first[b].fill_(pos);
+      for (std::int64_t t = 0; t < sequence_lens[b]; t += length, ++pos) {
+        offsets[pos].fill_(cu_values[b] + t);
+        if (checkpoints) {
+          ckpt[pos].copy_(checkpoints->cu_starts[b] + t / checkpoints->every_n_tokens);
+          blocks[pos].fill_(t / kTile);
+        }
+      }
+    }
+    offsets[chunks].fill_(tokens);
+    first[batch].fill_(chunks);
+    if (checkpoints) ckpt[chunks].copy_(checkpoints->cu_starts[batch]);
+    const std::vector<std::int64_t> shape{chunks, value_heads_, kHeadDim, kHeadDim};
+    auto m = cp_workspace("gdn_cp_sm90_local_transfer", shape, initial_state.options());
+    auto n = cp_workspace("gdn_cp_sm90_local_state", shape, initial_state.options());
+    auto fixed = cp_workspace("gdn_cp_sm90_fixed_state", shape, initial_state.options());
+    auto transformed = cp_workspace("gdn_cp_transformed",
+        {chunks, value_heads_, length, kHeadDim}, query.options());
+    native_cuda::prepare_context(stream, {
+        args.k, args.v, args.alpha, args.beta, args.initial, offsets.data_ptr<std::int64_t>(),
+        first.data_ptr<std::int64_t>(), transformed.data_ptr(), m.data_ptr<float>(),
+        n.data_ptr<float>(), fixed.data_ptr<float>(), args.batch, args.heads, args.values,
+        static_cast<int>(chunks), static_cast<int>(length)});
+    args.initial = fixed.data_ptr<float>();
+    args.state = n.data_ptr<float>();
+    args.batch = static_cast<int>(chunks);
+    args.offsets = offsets.data_ptr<std::int64_t>();
+    if (checkpoints) {
+      args.checkpoint_starts = ckpt.data_ptr<std::int64_t>();
+      args.checkpoint_blocks = blocks.data_ptr<std::int64_t>();
+    }
+    native_cuda::gdn_prefill(stream, args);
+    at::index_select_out(final_state, n, 0, first.narrow(0, 1, batch) - 1);
+    return native_output;
+  }
+#endif
   if (!uses_context_parallel(batch)) {
     return forward_non_cp(query, key, value, alpha, beta, initial_state, cu_seqlens,
                           batch, final_state, checkpoints);

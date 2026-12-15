@@ -62,7 +62,7 @@ class Mxfp4HummingMoEMethod final : public FusedMoEMethodBase {
   [[nodiscard]] Alignment align(const at::Tensor& topk_ids, std::int64_t block_size) const;
   at::Tensor indexed_forward(const at::Tensor& hidden, const at::Tensor& weights,
                              const at::Tensor& ids) const;
-  void activation(const at::Tensor& gate_up, at::Tensor& output) const;
+  void activation(const at::Tensor& gate_up, at::Tensor& output, const at::Tensor& live_rows = {}) const;
   void fused_mul_sum(const at::Tensor& down, const at::Tensor& topk_weights,
                      const at::Tensor& topk_ids, at::Tensor& output) const;
   [[nodiscard]] std::string plan_entry(const char* sublayer, std::int64_t shape_n,

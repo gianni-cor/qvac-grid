@@ -22,6 +22,9 @@ class TritonCubin final {
       bool launch_pdl = false,
       bool append_triton_scratch = true,
       std::uint32_t cluster_size = 1);
+  // Bind an existing CUDA C++ device entry point from the linked binary.
+  TritonCubin(const void* symbol, std::uint32_t threads_per_block, int device_index,
+              bool launch_pdl, std::uint32_t cluster_size);
   ~TritonCubin();
 
   TritonCubin(const TritonCubin&) = delete;

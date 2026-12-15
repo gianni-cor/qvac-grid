@@ -738,21 +738,38 @@ HummingGemm::HummingGemm(const json::Value& plan, int device) : device_(device) 
   if (cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device_) != cudaSuccess)
     fail("cudaDeviceGetAttribute(multiprocessors)");
   device_sms_ = sms;
+#ifdef QVAC_GRID_NATIVE_HUMMING
+  const auto linked = [](const void* symbol) {
+    check(symbol != nullptr, "missing native Humming specialization");
+    cudaFunction_t function{};
+    const auto status = cudaGetFuncBySymbol(&function, symbol);
+    check(status == cudaSuccess, "cudaGetFuncBySymbol(Humming): ", cudaGetErrorString(status));
+    return reinterpret_cast<CUfunction>(function);
+  };
+#endif
   for (const auto& interval : plan.at("intervals").array()) {
     Kernel kernel;
     kernel.min = interval.at("min").integer();
     kernel.max = interval.at("max").integer();
     kernel.num_sms = interval.at("num_sms").integer();
+#ifdef QVAC_GRID_NATIVE_HUMMING
+    const auto native = native_kernel(interval.at("native_index").integer());
+    kernel.data = native.data;
+    kernel.function = linked(native.symbol);
+    check(kernel.data.num_experts == plan.at("num_experts").integer() &&
+              kernel.data.weight_scale_group_size == group_size_, "native Humming layout mismatch");
+#else
     kernel.cubin = interval.at("cubin").string();
     const CubinMetadata metadata = read_cubin_metadata(kernel.cubin);
     kernel.symbol = metadata.kernel_names.front();
     check(kernel.symbol == interval.at("symbol").string(), kernel.cubin, ": kernel ", kernel.symbol,
           " differs from the plan's ", interval.at("symbol").string());
     kernel.data = metadata.data;
+    load(device_, kernel.cubin, kernel.symbol, kernel.module, kernel.function);
+#endif
     check(std::int64_t(kernel.data.problem_shape_n) == shape_n_ &&
               std::int64_t(kernel.data.problem_shape_k) == shape_k_,
           kernel.cubin, " was compiled for another shape");
-    load(device_, kernel.cubin, kernel.symbol, kernel.module, kernel.function);
     check_curesult(cuFuncSetAttribute(kernel.function, CU_FUNC_ATTRIBUTE_MAX_DYNAMIC_SHARED_SIZE_BYTES,
                                       int(kernel.data.smem_size)),
                    "cuFuncSetAttribute");
@@ -766,17 +783,32 @@ HummingGemm::HummingGemm(const json::Value& plan, int device) : device_(device) 
       QuantKernel k{};
       k.threads=interval.at("threads").integer();k.tokens=interval.at("tokens").integer();
       k.cols=interval.at("cols").integer();k.tile=interval.at("tile").boolean();k.separate=interval.at("separate").boolean();
+#ifdef QVAC_GRID_NATIVE_HUMMING
+      check(k.tile && k.tokens == 1, "unsupported native Humming input partition");
+      k.fn = linked(native_quant(plan.at("sublayer").string() == "w13" &&
+                                 plan.at("gemm_type").string() == "grouped_contiguous",
+                                 shape_k_, k.cols, k.threads, k.separate));
+#else
       load(device_,interval.at("cubin").string(),interval.at("symbol").string(),k.module,k.fn);
+#endif
       quant_bounds_.push_back(interval.at("lo").integer());
       quant_bounds_.push_back(interval.at("hi").integer());
       quant_.push_back(k);
     }
+#ifdef QVAC_GRID_NATIVE_HUMMING
+    process_function_ = linked(native_process_mxfp4());
+#else
     const auto& process = plan.at("process_mxfp4");
     load(device_,process.at("cubin").string(),process.at("symbol").string(),process_module_,process_function_);
+#endif
   }
   const auto& repack = plan.at("repack");
   interleave_mode_ = repack.at("interleave_mode").integer();
+#ifdef QVAC_GRID_NATIVE_HUMMING
+  repack_function_ = linked(native_repack(activation_bits_));
+#else
   load(device_, repack.at("cubin").string(), repack.at("symbol").string(), repack_module_, repack_function_);
+#endif
 }
 
 HummingGemm::~HummingGemm() = default;

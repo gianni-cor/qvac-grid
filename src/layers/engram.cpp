@@ -1,3 +1,4 @@
+#include "qvac_grid/kernels/native_moe.h"
 #include "qvac_grid/layers/engram.h"
 #include "qvac_grid/kernels/triton_call_abi.h"
 #include "qvac_grid/distributed/nccl_group.h"
@@ -54,6 +55,10 @@ at::Tensor engram_rows_to_token_major(const PackageKernels& kernels,const at::Te
   const auto n=received.size(0)/world,chunk=received.size(1);
   auto out=at::empty({n,world*chunk},received.options());
   if(!n || !chunk)return out;
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  out.view({n,world,chunk}).copy_(received.view({world,n,chunk}).transpose(0,1));
+  return out;
+#endif
   TritonLaunchArgs args;
   args.pointer(received).pointer(out).integer(n).constexpr_int(world).constexpr_int(chunk)
       .constexpr_int(std::min<std::int64_t>(1024,std::bit_ceil(static_cast<std::uint64_t>(chunk))));
@@ -234,6 +239,10 @@ at::Tensor EngramEmbedding::owned_rows(const PackageKernels& kernels,const at::T
   auto flat=ids.reshape({-1}),destinations=flat;
   const bool sort=config_.placement=="cpu";
   if(sort)std::tie(flat,destinations)=at::sort(flat);
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  native_moe::engram_gather(weight,scale,flat,sort?destinations:at::Tensor{},out,start_);
+  return out;
+#endif
   require_triton_call_abi(kernels,"_engram_gather_kernel","rows_mxfp4_v1");
   args.integer(reinterpret_cast<std::int64_t>(weight.data_ptr())).integer(reinterpret_cast<std::int64_t>(scale.data_ptr()))
       .pointer(flat).pointer(destinations).pointer(out).integer(start_).integer(start_+rows_)

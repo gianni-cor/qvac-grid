@@ -252,9 +252,13 @@ void Qwen3_5Model::configure_collectives(const AotKernelPackage& package,
       const auto preflight = flashinfer_workspace_preflight(
           process_rank ? tp_group_->devices() : devices, kFuseAllreduceMaxBatchSize,
           config_.hidden_size, 2);
-      if (all_ranks(preflight.proceed))
+      if (all_ranks(preflight.proceed)) {
+#ifdef QVAC_GRID_NATIVE_CUDA
+        flashinfer_module = "builtin:trtllm_comm";
+#else
         flashinfer_module = kernels_.flashinfer_module("trtllm_comm").path;
-      else
+#endif
+      } else
         std::cerr << "Qwen3.5 collective: FlashInfer workspace preflight probe failed ("
                   << (preflight.proceed ? std::string("on another rank") : preflight.reason)
                   << "). Skipping allreduce fusion.\n";

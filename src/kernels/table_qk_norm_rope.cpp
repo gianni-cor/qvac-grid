@@ -1,3 +1,6 @@
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+#include "qvac_grid/kernels/native_moe.h"
+#endif
 #include "qvac_grid/kernels/table_qk_norm_rope.h"
 #include "qvac_grid/kernels/package_kernels.h"
 
@@ -36,6 +39,10 @@ void table_qk_norm_rope_(const PackageKernels& kernels, at::Tensor qkv,
   }
   if (qkv.size(0) == 0) return;
   const c10::cuda::CUDAGuard guard(qkv.device());
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  native_moe::table_rope(qkv, q_weight, k_weight, table, positions, axis_map,
+                         num_q_heads, num_k_heads, head_dim, eps, match_cuda);
+#else
   const auto heads = num_q_heads + num_k_heads;
   const auto heads_per_program = match_cuda && qkv.size(0) * heads > 1024 ? 8 : 1;
   const auto warps = match_cuda && heads_per_program == 1 ? 1 : 4;
@@ -52,5 +59,6 @@ void table_qk_norm_rope_(const PackageKernels& kernels, at::Tensor qkv,
       {static_cast<std::uint32_t>(qkv.size(0)),
        static_cast<std::uint32_t>((heads + heads_per_program - 1) / heads_per_program), 1},
       reinterpret_cast<CUstream>(c10::cuda::getCurrentCUDAStream(qkv.get_device()).stream()));
+#endif
 }
 }  // namespace qvac_grid

@@ -1,3 +1,6 @@
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+#include "qvac_grid/kernels/native_moe.h"
+#endif
 #include "qvac_grid/layers/moe/marlin_runner.h"
 #include "qvac_grid/layers/moe/packed_expert_sum.h"
 #include "qvac_grid/kernels/package_kernels.h"
@@ -112,10 +115,14 @@ MarlinMoeKernels make_marlin_moe_kernels(const PackageKernels& package) {
       throw std::invalid_argument(
           "inactive-prefix counts need an aligned int32[2] count and at most 8191 experts");
     if (ids.numel() <= small_align_limit && n > small_align_limit) {
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+      native_moe::align_small(ids, sorted, experts, count, block);
+#else
       auto args = small_align_args(ids, sorted, experts, count, n, block, pdl);
       const auto stream = c10::cuda::getCurrentCUDAStream(ids.get_device());
       package.launch_triton(small_align_kernel, args, align_options,
           {1, 1, 1}, reinterpret_cast<CUstream>(stream.stream()));
+#endif
     } else {
       tvm_ffi_call(align, ids.device(), ids, n, block, sorted, experts, count, cumsum, pad);
     }
@@ -168,6 +175,7 @@ MarlinMoeKernels make_marlin_moe_kernels(const PackageKernels& package) {
   ops.prepare_packed_prefill = [&package, pdl, align_options](const MoeRunnerConfig& config) {
     prepare_packed_expert_sum(package, config.hidden_size, config.top_k,
                               std::numeric_limits<std::int32_t>::max());
+#ifndef QVAC_GRID_NATIVE_MOE_CUDA
     const auto n = config.num_local_experts + 1;
     if (n <= small_align_limit) return;
 
@@ -183,6 +191,7 @@ MarlinMoeKernels make_marlin_moe_kernels(const PackageKernels& package) {
       }
     }
     for (const auto& key : keys) package.prepare_triton(small_align_kernel, key);
+#endif
   };
   ops.packed_sum = [&package](const auto& down, const auto& map, const auto& ids,
                               double scale, const auto& output) {

@@ -1,3 +1,6 @@
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+#include "qvac_grid/kernels/native_moe.h"
+#endif
 #include "qvac_grid/layers/attention/dsa_indexer_kernels.h"
 #include "qvac_grid/kernels/topk_ops.h"
 #include "qvac_grid/kernels/package_kernels.h"
@@ -53,6 +56,9 @@ std::pair<at::Tensor, at::Tensor> dsa_indexer_act_quant(const PackageKernels& ke
   auto scales = at::empty(shape, x.options().dtype(at::kFloat));
   const auto n = x.size(-1), m = x.numel() / n;
   if (m) {
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+    native_moe::quantize(x, y, scales, block, round_scale);
+#else
     TritonLaunchArgs args;
     args.pointer(x).pointer(y).pointer(scales).integer(m).integer(n)
         .constexpr_int(block).constexpr_bool(round_scale).constexpr_int(32).constexpr_int(block);
@@ -61,6 +67,7 @@ std::pair<at::Tensor, at::Tensor> dsa_indexer_act_quant(const PackageKernels& ke
                     : "{'num_stages': 2, 'debug': False, 'instrumentation_mode': ''}",
         {static_cast<std::uint32_t>((m + 31) / 32), static_cast<std::uint32_t>(n / block), 1},
         reinterpret_cast<CUstream>(c10::cuda::getCurrentCUDAStream(x.get_device()).stream()));
+#endif
   }
   return {y, scales};
 }

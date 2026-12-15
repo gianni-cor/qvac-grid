@@ -1,3 +1,4 @@
+#include "qvac_grid/kernels/native_moe.h"
 #include "qvac_grid/models/deepseek_v41/deepseek_v41_paged_indexer.h"
 #include "qvac_grid/kernels/tvm_ffi_bridge.h"
 #include <c10/cuda/CUDAGuard.h>
@@ -68,6 +69,10 @@ at::Tensor DeepseekV41PagedIndexer::upcast_scores(const at::Tensor& logits,
   c10::cuda::CUDAGuard guard(logits.device());
   auto out = at::empty_strided(logits.sizes(), logits.strides(), logits.options().dtype(at::kFloat));
   if (!rows || !width) return out;
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  native_moe::index_upcast(logits,lengths,keep,out);
+  return out;
+#endif
   constexpr std::int64_t block = 1024;
   const auto splits = std::min((width + block - 1) / block, std::max<std::int64_t>(1, 1024 / rows));
   TritonLaunchArgs args;
@@ -117,6 +122,10 @@ void DeepseekV41PagedIndexer::finish(const at::Tensor& idx,const at::Tensor& sco
   if(scores.size(1)>table.size(1)/ratio) throw std::invalid_argument("V4.1 top-k capacity exceeds request table");
   if(!pages.size(0)) return;
   c10::cuda::CUDAGuard guard(scores.device());
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  native_moe::index_finish(idx,scores,lens,req,table,pages,raw,ratio,mask);
+  return;
+#endif
   TritonLaunchArgs a;
   a.pointer(idx).pointer(scores).pointer(lens).pointer(req).pointer(table).pointer(pages);
   if(raw.defined()) a.pointer(raw); else a.none();

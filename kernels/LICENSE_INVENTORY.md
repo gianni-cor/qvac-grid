@@ -57,9 +57,9 @@ Optional prebuilt cache bundles carry a separate inventory generated with
 | sm90/deepseek_v4_tp4 | sgl-kernel common_ops | 1 | SGLang, Apache-2.0; SGLang third-party notices; FlashInfer, Apache-2.0; CUTLASS, BSD-3-Clause; LibTorch (PyTorch) headers, BSD-3-Clause |
 | sm90/glm5_next | SGLang JIT (tvm-ffi) module | 1 | SGLang, Apache-2.0; CUTLASS, BSD-3-Clause; Apache TVM FFI headers, Apache-2.0 |
 | sm90/glm5_next | SGLang JIT (tvm-ffi) module | 5 | SGLang, Apache-2.0; IST-DASLab Marlin, Apache-2.0; Apache TVM FFI headers, Apache-2.0 |
-| sm90/glm5_next | SGLang JIT (tvm-ffi) module | 130 | SGLang, Apache-2.0; Apache TVM FFI headers, Apache-2.0 |
+| sm90/glm5_next | SGLang JIT (tvm-ffi) module | 131 | SGLang, Apache-2.0; Apache TVM FFI headers, Apache-2.0 |
 | sm90/glm5_next | SGLang JIT (tvm-ffi) module | 1 | SGLang, Apache-2.0; vLLM, Apache-2.0; FlashInfer, Apache-2.0; Apache TVM FFI headers, Apache-2.0 |
-| sm90/glm5_next | qvac-grid kernel on SGLang JIT headers (tvm-ffi) module | 1 | SGLang, Apache-2.0; Apache TVM FFI headers, Apache-2.0 |
+| sm90/glm5_next | qvac-grid kernel on SGLang JIT headers (tvm-ffi) module | 4 | SGLang, Apache-2.0; Apache TVM FFI headers, Apache-2.0 |
 | sm90/glm5_next | sgl-fa3 | 1 | SGLang, Apache-2.0; flash-attention / FA4, BSD-3-Clause; CUTLASS, BSD-3-Clause; LibTorch (PyTorch) headers, BSD-3-Clause |
 | sm90/glm5_next | sgl-kernel common_ops | 1 | SGLang, Apache-2.0; SGLang third-party notices; FlashInfer, Apache-2.0; CUTLASS, BSD-3-Clause; LibTorch (PyTorch) headers, BSD-3-Clause |
 | sm90/qwen3_5 | SGLang JIT (tvm-ffi) module | 2 | SGLang, Apache-2.0; IST-DASLab Marlin, Apache-2.0; Apache TVM FFI headers, Apache-2.0 |
@@ -93,7 +93,7 @@ Optional prebuilt cache bundles carry a separate inventory generated with
 | Apache TVM FFI headers, Apache-2.0 | apache-tvm-ffi.txt, apache-tvm-ffi-NOTICE.txt |
 | LibTorch (PyTorch) headers, BSD-3-Clause | pytorch.txt |
 
-## Every binary (944)
+## Every binary (948)
 
 | Package | File | Built from | Licenses | Validated SHA-256 (prefix) |
 |---|---|---|---|---|
@@ -733,6 +733,9 @@ Optional prebuilt cache bundles carry a separate inventory generated with
 | sm90/deepseek_v4_tp4 | `libqvac_grid_jit_transfer_mamba_sm90a.so` | SGLang JIT (tvm-ffi) module | SGLang, Apache-2.0; Apache TVM FFI headers, Apache-2.0 | `a52034356fe29225` |
 | sm90/deepseek_v4_tp4 | `libqvac_grid_per_token_group_quant_ue8m0_mn_major_bf16_t_true_sm90a.so` | qvac-grid kernel on SGLang JIT headers (tvm-ffi) module | SGLang, Apache-2.0; DeepEP, MIT; Apache TVM FFI headers, Apache-2.0 | `031cb15a947822f6` |
 | sm90/deepseek_v4_tp4 | `libsgl_kernel_common_ops_sm90a.so` | sgl-kernel common_ops | SGLang, Apache-2.0; SGLang third-party notices; FlashInfer, Apache-2.0; CUTLASS, BSD-3-Clause; LibTorch (PyTorch) headers, BSD-3-Clause | `471d42ffac650ff4` |
+| sm90/glm5_next | `libqvac_grid_dp_reduce_scatter_bf16_t_2_true_sm90a.so` | qvac-grid kernel on SGLang JIT headers (tvm-ffi) module | SGLang, Apache-2.0; Apache TVM FFI headers, Apache-2.0 | `0a1af0aedb7c83cb` |
+| sm90/glm5_next | `libqvac_grid_dp_reduce_scatter_bf16_t_4_true_sm90a.so` | qvac-grid kernel on SGLang JIT headers (tvm-ffi) module | SGLang, Apache-2.0; Apache TVM FFI headers, Apache-2.0 | `2fe37deefbe74a42` |
+| sm90/glm5_next | `libqvac_grid_dp_reduce_scatter_bf16_t_8_true_sm90a.so` | qvac-grid kernel on SGLang JIT headers (tvm-ffi) module | SGLang, Apache-2.0; Apache TVM FFI headers, Apache-2.0 | `9e1d485ddaac25e5` |
 | sm90/glm5_next | `libqvac_grid_jit_activation_bf16_t_true_sm90a.so` | SGLang JIT (tvm-ffi) module | SGLang, Apache-2.0; Apache TVM FFI headers, Apache-2.0 | `153e5963c6d2e0c5` |
 | sm90/glm5_next | `libqvac_grid_jit_communicator_sm90a.so` | SGLang JIT (tvm-ffi) module | SGLang, Apache-2.0; Apache TVM FFI headers, Apache-2.0 | `82cff984077e511e` |
 | sm90/glm5_next | `libqvac_grid_jit_custom_all_reduce_bf16_t_2_true_sm90a.so` | SGLang JIT (tvm-ffi) module | SGLang, Apache-2.0; Apache TVM FFI headers, Apache-2.0 | `c2833b19382a0231` |
@@ -858,6 +861,7 @@ Optional prebuilt cache bundles carry a separate inventory generated with
 | sm90/glm5_next | `libqvac_grid_jit_moe_permute_prepare_sm90a.so` | SGLang JIT (tvm-ffi) module | SGLang, Apache-2.0; Apache TVM FFI headers, Apache-2.0 | `f8440d9ed939c9e4` |
 | sm90/glm5_next | `libqvac_grid_jit_moe_wna16_marlin_bf16_t_false_false_true_false_true_sm90a.so` | SGLang JIT (tvm-ffi) module | SGLang, Apache-2.0; IST-DASLab Marlin, Apache-2.0; Apache TVM FFI headers, Apache-2.0 | `738d4a948f28fa6c` |
 | sm90/glm5_next | `libqvac_grid_jit_moe_wna16_marlin_bf16_t_false_false_true_true_true_sm90a.so` | SGLang JIT (tvm-ffi) module | SGLang, Apache-2.0; IST-DASLab Marlin, Apache-2.0; Apache TVM FFI headers, Apache-2.0 | `115d22cb94894d33` |
+| sm90/glm5_next | `libqvac_grid_jit_nvlink_comm_pull_bf16_t_true_unroll4_sm90a.so` | SGLang JIT (tvm-ffi) module | SGLang, Apache-2.0; Apache TVM FFI headers, Apache-2.0 | `dd5c44e0d42b1313` |
 | sm90/glm5_next | `libqvac_grid_jit_occupancy_cluster_probe_sm90a.so` | SGLang JIT (tvm-ffi) module | SGLang, Apache-2.0; Apache TVM FFI headers, Apache-2.0 | `7c9056401c8882dc` |
 | sm90/glm5_next | `libqvac_grid_jit_rounded_activation_bf16_t_true_sm90a.so` | SGLang JIT (tvm-ffi) module | SGLang, Apache-2.0; Apache TVM FFI headers, Apache-2.0 | `479694ed89ec0ee1` |
 | sm90/glm5_next | `libqvac_grid_jit_route_warp_288_8_sigmoid_sm90a.so` | SGLang JIT (tvm-ffi) module | SGLang, Apache-2.0; Apache TVM FFI headers, Apache-2.0 | `dcc2df4b3d8dd295` |

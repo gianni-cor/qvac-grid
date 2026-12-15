@@ -1,3 +1,6 @@
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+#include "qvac_grid/kernels/native_moe.h"
+#endif
 #include "qvac_grid/layers/moe/packed_expert_sum.h"
 #include "qvac_grid/kernels/package_kernels.h"
 #include <ATen/cuda/CUDAContext.h>
@@ -21,16 +24,21 @@ TritonLaunchArgs unpermute_args(const at::Tensor& down, const at::Tensor& output
 
 void prepare_packed_expert_sum(const PackageKernels& kernels, std::int64_t hidden,
                                std::int64_t top_k, std::int64_t max_tokens) {
+#ifndef QVAC_GRID_NATIVE_MOE_CUDA
   auto x = triton_key_tensor(at::kBFloat16, {1, hidden});
   auto id = triton_key_tensor(at::kInt, {1, top_k});
   auto w = triton_key_tensor(at::kFloat, {1, top_k});
   for (auto tokens : triton_integer_class_values(max_tokens))
     for (std::int64_t block : {512, 1024})
       kernels.prepare_triton(kernel, unpermute_args(x, x, id, id, w, top_k, tokens, hidden, block, 1.0f).key(options));
+#endif
 }
 
 void sum_packed_expert_rows(const PackageKernels& kernels, const at::Tensor& down, const at::Tensor& map,
     const at::Tensor& ids, const at::Tensor& weights, float scale, const at::Tensor& output) {
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  native_moe::reduce_experts(down, map, weights, output, scale, true);
+#else
   const auto tokens = output.size(0), hidden = output.size(1);
   const auto* props = at::cuda::getDeviceProperties(output.get_device());
   const auto blocks = props->multiProcessorCount * props->maxThreadsPerMultiProcessor / 1024;
@@ -40,5 +48,6 @@ void sum_packed_expert_rows(const PackageKernels& kernels, const at::Tensor& dow
   auto args = unpermute_args(down, output, map, ids, weights, ids.size(1), tokens, hidden, block, scale);
   kernels.launch_triton(kernel, args, options, {static_cast<unsigned>(ny), static_cast<unsigned>(nx), 1},
       reinterpret_cast<CUstream>(c10::cuda::getCurrentCUDAStream(output.get_device()).stream()));
+#endif
 }
 } // namespace qvac_grid

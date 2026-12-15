@@ -67,7 +67,11 @@ Humming MoE kernels (`--moe-runner-backend humming`) are absent from the
 default packages as well: the compile sidecar compiles them at run time with the
 deployment's humming-kernels 0.1.18 release (vllm-project/humming, Apache-2.0,
 `humming.txt`). The server's launcher (src/layers/moe/humming_launcher.cpp) is
-ported from that release's csrc/launcher.
+ported from that release's csrc/launcher. The optional SM90a native build
+compiles the same release's CUDA headers and links them into Grid. Its C++
+configuration and MMA code adapt the release's config and kernel modules.
+The H100 tuning data records interval and tile choices from that release.
+Include the Humming license when distributing these executables.
 
 SGLang, FlashInfer, FlashMLA, DeepGEMM and the other projects are the work of
 their respective authors. qvac-grid is not affiliated with or endorsed by

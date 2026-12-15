@@ -1,0 +1,178 @@
+// Native SM90a grouped and indexed FP4 experts. Based on Humming 0.1.18
+// (Apache-2.0), config/config.py, config/mma.py and the CUDA launch ABI.
+// Only numeric tile parameters and inline-asm operand lists vary by object.
+#include "qvac_grid/layers/moe/native_humming.h"
+#include <cuda_bf16.h>
+#include <cuda_fp8.h>
+#include <type_traits>
+
+#define HUMMING_BLOCK_SHAPE_M @bm@
+#define HUMMING_BLOCK_SHAPE_N @bn@
+#define HUMMING_BLOCK_SHAPE_K @bk@
+#define HUMMING_HAS_BIAS 0
+#define HUMMING_HAS_INPUT_SCALE (@bits@ == 8)
+#define HUMMING_HAS_INPUT_SCALE_2 0
+#define HUMMING_HAS_ZERO_POINT 0
+#define HUMMING_INPUT_SCALE_GROUP_SIZE @ag@
+#define HUMMING_IS_CHANNEL_WEIGHT_SCALE 0
+#define HUMMING_IS_CHANNEL_WEIGHT_SCALE_2 0
+#define HUMMING_IS_GROUPED_CONTIGUOUS_GEMM (1 - @indexed@)
+#define HUMMING_IS_GROUPED_GEMM (1 - @indexed@)
+#define HUMMING_IS_GROUP_INPUT_SCALE HUMMING_HAS_INPUT_SCALE
+#define HUMMING_IS_GROUP_WEIGHT_SCALE 1
+#define HUMMING_IS_INDEXED_GEMM @indexed@
+#define HUMMING_IS_TENSOR_INPUT_SCALE 0
+#define HUMMING_IS_TENSOR_INPUT_SCALE_2 0
+#define HUMMING_MMA_TYPE_ID @wg@
+#define HUMMING_OUTPUT_CHUNK_ROWS 0
+#define HUMMING_RASTER_GROUP_M @raster_group_m@
+#define HUMMING_SMEM_REUSE_MODE_ID @reuse@
+#define HUMMING_USE_BLOCK_SCALED_MMA 0
+#define HUMMING_USE_NATIVE_LDMATRIX_DEQUANT 0
+#define HUMMING_USE_TMA @use_tma@
+#define HUMMING_USE_TMA_C @use_tma_c@
+#define HUMMING_USE_UMMA_SS 0
+#define HUMMING_USE_WARP_SPEC @use_warp_spec@
+#define HUMMING_WEIGHT_SCALE_GROUP_SIZE @bg@
+
+#if HUMMING_USE_WARP_SPEC
+#include <humming/kernel/humming_ws.cuh>
+#else
+#include <humming/kernel/humming.cuh>
+#endif
+
+namespace @symbol@ {
+using Block = Shape<@bm@, @bn@, @bk@>;
+using Warp = Shape<@wm@, @wn@, @wk@>;
+using Problem = Shape<0, @n@, @k@>;
+constexpr bool fp8 = @bits@ == 8;
+using Fp8 = FloatingPointType<8, 4, 3>;
+using A = std::conditional_t<fp8, Fp8, BFloat16>;
+using QB = FloatingPointType<4, 2, 1>;
+constexpr bool draft = @experts@ == 128;
+using BS = std::conditional_t<fp8 || draft, FloatingPointType<8, 8, 0>, Fp8>;
+
+struct Layer {
+  static constexpr bool kHasTensorWeightScale = !draft, kHasChannelWeightScale = false;
+  static constexpr bool kUseNativeDequant = false, kUseLdmatrixDequant = false, kUseIntWeightScale = false;
+  static constexpr uint32_t kWeightScaleGroupSizeN = 0;
+  static constexpr uint32_t kSmVersion = 90, kNumExperts = @experts@;
+  static constexpr uint32_t kInputScaleGroupSize = HUMMING_INPUT_SCALE_GROUP_SIZE;
+  static constexpr uint32_t kWeightScaleGroupSize = HUMMING_WEIGHT_SCALE_GROUP_SIZE;
+  static constexpr uint32_t kMmaScaleGroupSize = kWeightScaleGroupSize;
+  static constexpr bool kHasBias = false, kHasZeroPoint = false, kIsFpZeroPoint = false;
+  static constexpr bool kHasInputScale = fp8, kIsGroupInputScale = fp8, kHasInputScale2 = false;
+  static constexpr bool kIsTensorInputScale = false, kIsTensorInputScale2 = false;
+  static constexpr bool kIsGroupWeightScale = true, kIsBlockWeightScale = false;
+  static constexpr bool kIsChannelWeightScale = false, kIsChannelWeightScale2 = false;
+  static constexpr bool kIsTensorWeightScale2 = !draft, kIsTensorWeightScale = false;
+  static constexpr bool kUseBlockScaledMma = false, kUseRawWeight = false, kUseFlatWeight = false;
+  static constexpr bool kUseFusedE8m0Scale = fp8, kUsePackedKLayout = fp8;
+};
+struct Compute {
+  static constexpr GemmType kGemmType = HUMMING_IS_INDEXED_GEMM ? GemmType::INDEXED : GemmType::GROUPED_CONTIGUOUS;
+  static constexpr bool kUseBatchInvariant = false, kUseMMajorInputScale = false;
+};
+struct Tune {
+  static constexpr MmaType kMmaType = static_cast<MmaType>(HUMMING_MMA_TYPE_ID);
+  static constexpr SmemReuseMode kSmemReuseMode = static_cast<SmemReuseMode>(HUMMING_SMEM_REUSE_MODE_ID);
+  static constexpr bool kUseWarpSpec = HUMMING_USE_WARP_SPEC, kUseStreamK = @use_stream_k@;
+  static constexpr bool kUseTma = HUMMING_USE_TMA, kUseTmaC = HUMMING_USE_TMA_C;
+  static constexpr bool kUseTmaA = @use_tma_a@, kUseTmaAS = false, kUseTmaAS2 = false;
+  static constexpr bool kUseTmaB = kUseTma, kUseTmaBS = kUseTma, kUseTmaBS2 = false;
+  static constexpr bool kUseTmaBZP = false, kUseTmaBias = false;
+  static constexpr bool kUsePdl = false, kUseUmmaSs = false;
+  static constexpr bool kWgmmaSplitIssueWait = @wgmma_split_issue_wait@;
+  static constexpr bool kWgmmaUseLateAS = @wgmma_use_late_as@;
+  static constexpr uint32_t kNumCtasPerSm = @num_ctas_per_sm@, kNumStages = @num_stages@;
+  static constexpr uint32_t kConsumerStageUnroll = kNumStages, kProducerStageUnroll = @producer_stage_unroll@;
+  static constexpr uint32_t kOutputChunkRows = 0, kMultiCastSizeA = 1, kMultiCastSizeB = 1;
+  static constexpr uint32_t kUmmaCtaGroupSize = 1, kUmmaNumDequantWarpgroups = 1;
+  static constexpr uint32_t math = 32 * Block::M * Block::N * Block::K / (Warp::M * Warp::N * Warp::K);
+  static constexpr uint32_t kNumMathThreads = math, kRasterGroupM = HUMMING_RASTER_GROUP_M;
+  static constexpr bool kEvictWeightsFirst = false;
+  static constexpr uint32_t kNumLoadThreads = kUseWarpSpec ? 128 : math;
+  static constexpr uint32_t kNumThreads = math + (kUseWarpSpec ? 128 : 0);
+  static constexpr uint32_t kProducerRegisters = ((kNumCtasPerSm == 1 && fp8) || math > 256) ? 40 : 24;
+  static constexpr uint32_t budget = 65536 / (kNumThreads * kNumCtasPerSm) / 8 * 8;
+  static constexpr uint32_t available = budget * kNumThreads - kProducerRegisters * 128;
+  static constexpr uint32_t kConsumerRegisters = MIN(248, available / math / 8 * 8);
+};
+struct Mma {
+  using ElementB = A;
+  using ValTypeC = float;
+  static constexpr MmaType kMmaType = Tune::kMmaType;
+  static constexpr uint32_t kATypeBits = @bits@, kCTypeBits = 32;
+  static constexpr bool kNativeMixed = false;
+  using BRegisters = uint32_t[4];
+#if HUMMING_MMA_TYPE_ID == 1
+  using MmaShape = Shape<@wm@, 64, 256 / @bits@>;
+  using CRegisters = float[@wm@ / 2];
+  CUDA_INLINE static void fma(uint64_t& desc, uint32_t* b, float* d, bool pred = true) {
+    // Humming stores activations in shared memory and weights in registers,
+    // transposing the logical operands of the Hopper instruction.
+    asm volatile("{ .reg .pred p; setp.ne.b32 p, %@pred@, 0; "
+                 "wgmma.mma_async.sync.aligned.m64n@wm@@opcode@ "
+                 "{@outputs@}, {@inputs@}, %@desc@, p, 1, 1@transpose@; }"
+                 : @constraints@
+                 : "r"(b[0]), "r"(b[1]), "r"(b[2]), "r"(b[3]), "l"(desc), "r"(uint32_t(pred)));
+  }
+#else
+  static_assert(!fp8 && Warp::M == 8);
+  using MmaShape = Shape<8, 16, 16>;
+  using ARegisters = uint32_t[2];
+  using CRegisters = float[4];
+  CUDA_INLINE static void fma(uint32_t* a, uint32_t* b, float* c, float* d) {
+    static_for<0, 4>([&](auto i) { d[i.value] = c[i.value]; });
+    asm volatile("mma.sync.aligned.m16n8k16.row.col.f32.bf16.bf16.f32 "
+                 "{%0,%1,%2,%3},{%4,%5,%6,%7},{%8,%9},{%0,%1,%2,%3};"
+                 : "+f"(d[0]), "+f"(d[1]), "+f"(d[2]), "+f"(d[3])
+                 : "r"(b[0]), "r"(b[2]), "r"(b[1]), "r"(b[3]), "r"(a[0]), "r"(a[1]));
+  }
+#endif
+};
+qvac_grid::humming::NativeKernel get() {
+  using Storage = SharedStorage<Mma, Block, Warp, A, QB, BS, Layer, Compute, Tune>;
+  qvac_grid::humming::KernelData d{};
+  d.smem_size = sizeof(Storage);
+  d.num_threads = Tune::kNumThreads;
+  d.a_dtype_id = A::kId;
+  d.b_dtype_id = QB::kId;
+  d.c_dtype_id = BFloat16::kId;
+  d.bs_dtype_id = BS::kId;
+  d.problem_shape_n = Problem::N;
+  d.problem_shape_k = Problem::K;
+  d.block_shape_m = Block::M;
+  d.block_shape_n = Block::N;
+  d.block_shape_k = Block::K;
+  d.warp_shape_n = Warp::N;
+  d.num_experts = Layer::kNumExperts;
+  d.input_scale_group_size = Layer::kInputScaleGroupSize;
+  d.weight_scale_group_size = Layer::kWeightScaleGroupSize;
+  d.num_ctas_per_sm = Tune::kNumCtasPerSm;
+  d.umma_cta_group_size = Tune::kUmmaCtaGroupSize;
+  d.output_tile_rows = Storage::kOutputTileRows;
+  d.output_tile_columns = Storage::kOutputTileColumns;
+  d.num_stream_k_locks_per_tile = Storage::kNumStreamKLocksPerTile;
+  d.multi_cast_size_a = Tune::kMultiCastSizeA;
+  d.multi_cast_size_b = Tune::kMultiCastSizeB;
+  d.gemm_type_id = static_cast<uint32_t>(Compute::kGemmType);
+  d.mma_type = static_cast<qvac_grid::humming::MmaType>(Tune::kMmaType);
+  d.use_stream_k = Tune::kUseStreamK;
+  d.is_group_weight_scale = true;
+  d.is_tensor_weight_scale_2 = Layer::kIsTensorWeightScale2;
+  d.pad_shape_n = @pad_n@;
+  d.pad_shape_k = @pad_k@;
+  d.use_tma_a = Tune::kUseTmaA;
+  d.use_tma_as2 = Tune::kUseTmaAS2;
+  d.use_tma_b = Tune::kUseTmaB;
+  d.use_tma_c = Tune::kUseTmaC;
+  d.use_tma_bs = Tune::kUseTmaBS;
+  d.use_tma_bs2 = Tune::kUseTmaBS2;
+  d.use_tma_bzp = Tune::kUseTmaBZP;
+  d.use_tma_bias = Tune::kUseTmaBias;
+  d.use_packed_k_layout = fp8;
+  return {reinterpret_cast<const void*>(&::humming<Mma, Problem, Block, Warp, Shape<0, @pad_n@, @pad_k@>,
+                                                   A, QB, BFloat16, BS, Layer, Compute, Tune>), d};
+}
+}  // namespace @symbol@

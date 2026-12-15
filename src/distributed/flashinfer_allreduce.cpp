@@ -1,3 +1,4 @@
+#include <type_traits>
 #include "qvac_grid/distributed/flashinfer_allreduce.h"
 #include "qvac_grid/distributed/flashinfer_allreduce_tuning.h"
 
@@ -157,6 +158,13 @@ void enable_peer_access(const std::vector<int>& devices) {
 
 }  // namespace
 
+#ifdef QVAC_GRID_NATIVE_CUDA
+extern "C" {
+std::remove_pointer_t<TVMFFISafeCallType> __tvm_ffi_trtllm_lamport_initialize;
+std::remove_pointer_t<TVMFFISafeCallType> __tvm_ffi_trtllm_allreduce_fusion;
+}
+#endif
+
 struct FlashinferAllreduce::Impl {
   std::vector<int> devices;
   std::int64_t rank{};
@@ -168,6 +176,24 @@ struct FlashinferAllreduce::Impl {
   void* module{nullptr};
   void* initialize{nullptr};
   void* allreduce{nullptr};
+
+  void load_module(const std::string& path) {
+#ifdef QVAC_GRID_NATIVE_CUDA
+    if (path == "builtin:trtllm_comm") {
+      initialize = reinterpret_cast<void*>(&__tvm_ffi_trtllm_lamport_initialize);
+      allreduce = reinterpret_cast<void*>(&__tvm_ffi_trtllm_allreduce_fusion);
+      return;
+    }
+#endif
+    module = dlopen(path.c_str(), RTLD_NOW | RTLD_LOCAL);
+    if (!module) {
+      throw std::runtime_error(
+          std::string("failed to load FlashInfer TRT-LLM communication module: ") + dlerror());
+    }
+    initialize = load_symbol(module, "__tvm_ffi_trtllm_lamport_initialize");
+    allreduce = load_symbol(module, "__tvm_ffi_trtllm_allreduce_fusion");
+  }
+
   std::array<std::vector<at::Tensor>, 3> buffers;
   std::vector<at::Tensor> control_flags;
   std::vector<at::Tensor> workspaces;
@@ -290,17 +316,7 @@ FlashinferAllreduce::FlashinferAllreduce(
     try {
       check_cuda(cudaSetDevice(impl_->devices.front()),
                  "cudaSetDevice(FlashInfer process setup)");
-      impl_->module = dlopen(module_path.c_str(), RTLD_NOW | RTLD_LOCAL);
-      if (impl_->module == nullptr) {
-        throw std::runtime_error(
-            std::string(
-                "failed to load FlashInfer TRT-LLM communication module: ") +
-            dlerror());
-      }
-      impl_->initialize =
-          load_symbol(impl_->module, "__tvm_ffi_trtllm_lamport_initialize");
-      impl_->allreduce =
-          load_symbol(impl_->module, "__tvm_ffi_trtllm_allreduce_fusion");
+      impl_->load_module(module_path);
       impl_->symmetric_vmm =
           static_cast<bool>(impl_->rendezvous->exchange_fds);
       std::array<int, 3> exported_fds{-1, -1, -1};
@@ -535,16 +551,7 @@ FlashinferAllreduce::FlashinferAllreduce(
     return;
   }
 
-  impl_->module = dlopen(module_path.c_str(), RTLD_NOW | RTLD_LOCAL);
-  if (impl_->module == nullptr) {
-    throw std::runtime_error(
-        std::string("failed to load FlashInfer TRT-LLM communication module: ") +
-        dlerror());
-  }
-  impl_->initialize =
-      load_symbol(impl_->module, "__tvm_ffi_trtllm_lamport_initialize");
-  impl_->allreduce =
-      load_symbol(impl_->module, "__tvm_ffi_trtllm_allreduce_fusion");
+  impl_->load_module(module_path);
   enable_peer_access(impl_->devices);
 
   for (std::size_t family = 0; family < impl_->buffers.size(); ++family) {

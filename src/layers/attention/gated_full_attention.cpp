@@ -1,3 +1,4 @@
+#include "qvac_grid/kernels/native_cuda.h"
 #include "qvac_grid/layers/attention/gated_full_attention.h"
 #include "qvac_grid/layers/attention/paged_attention_backend.h"
 #include "qvac_grid/model_executor/forward_context.h"
@@ -95,6 +96,15 @@ GatedFullAttention::Stages GatedFullAttention::forward_stages(
   at::Tensor q_out = at::empty({tokens, q_size}, qkv.options());
   at::Tensor k_out = at::empty({tokens, kv_size}, qkv.options());
   at::Tensor gate_out = at::empty({tokens, heads, head_dim}, qkv.options());
+#ifdef QVAC_GRID_NATIVE_CUDA
+  if (qkv.scalar_type() == at::kBFloat16 && rope_->cos_sin_cache.scalar_type() == at::kFloat &&
+      inputs[1].scalar_type() == at::kLong && (inputs[1].dim() == 1 || inputs[1].dim() == 2) &&
+      inputs[1].stride(-1) == 1 && head_dim == 256 && config_.rotary_dim % 2 == 0) {
+    native_cuda::qk_rope(q_gate, k, q_out, k_out, gate_out, q_norm_weight_, k_norm_weight_,
+                         rope_->cos_sin_cache, inputs[1], rope_axis_map_, config_.rotary_dim,
+                         config_.rms_norm_eps);
+  } else
+#endif
   {
     const std::int64_t rotary = config_.rotary_dim;
     TritonLaunchArgs args;
@@ -171,6 +181,11 @@ GatedFullAttention::Stages GatedFullAttention::forward_stages(
     auto attention = inputs[0];
     const auto& gate_out = inputs[1];
   // fused_sigmoid_mul(attn_output, gate, inplace=True), flat [T, q_size].
+#ifdef QVAC_GRID_NATIVE_CUDA
+  if (attention.scalar_type() == at::kBFloat16) {
+    native_cuda::sigmoid_mul(attention, gate_out);
+  } else
+#endif
   {
     const std::int64_t block_h = tokens < 1024 ? 1024 : 2048;
     const at::Tensor gate = gate_out.view({tokens, q_size});

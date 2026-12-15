@@ -1,3 +1,6 @@
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+#include "qvac_grid/kernels/native_moe.h"
+#endif
 #include "qvac_grid/layers/norm/rms_norm.h"
 #include "qvac_grid/kernels/batch_invariant_ops.h"
 #include "qvac_grid/kernels/tvm_ffi_call.h"
@@ -39,8 +42,12 @@ at::Tensor rms_norm(const PackageKernels& kernels, const at::Tensor& x,
   const auto rows = x.dim() == 2 ? x : x.contiguous().reshape({-1, x.size(-1)});
   auto output = at::empty(rows.sizes(), rows.options());
   if (!rows.size(0)) return x.dim() == 2 ? output : output.reshape(x.sizes());
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  native_moe::norm(rows, weight, output, eps);
+#else
   tvm_ffi_call(rmsnorm_function(kernels, rows.size(1), rows.is_contiguous()), x.device(),
       rows, weight, output, rows.size(0), static_cast<float>(eps));
+#endif
   return x.dim() == 2 ? output : output.reshape(x.sizes());
 }
 
@@ -57,6 +64,7 @@ RMSNorm::RMSNorm(ModelWeights& weights, const std::string& name,
     batch_invariant::prepare_rms_norm(kernels, weight_.scalar_type(), hidden, eps_, with_residual_);
     return;
   }
+#ifndef QVAC_GRID_NATIVE_MOE_CUDA
   contiguous_ = rmsnorm_function(kernels, hidden, true);
   strided_ = rmsnorm_function(kernels, hidden, false);
   if (with_residual) {
@@ -70,6 +78,7 @@ RMSNorm::RMSNorm(ModelWeights& weights, const std::string& name,
         ",\"sm\":" + std::to_string(major*10+minor) + ",\"contiguous\":true,\"function_name\":\"" + name + "\"}}";
     residual_ = kernels.cute_dsl_function(name,recipe,name);
   }
+#endif
 }
 at::Tensor RMSNorm::forward(const at::Tensor& x) const {
   if (x.dim() < 2 || x.size(-1) != weight_.numel() || x.stride(-1) != 1 ||
@@ -80,8 +89,12 @@ at::Tensor RMSNorm::forward(const at::Tensor& x) const {
     return batch_invariant::rms_norm(x, {weight_.numel()}, weight_, eps_, deterministic_kernels_);
   auto rows = x.dim() == 2 ? x : x.contiguous().reshape({-1, x.size(-1)});
   auto output = at::empty(rows.sizes(), rows.options());
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  native_moe::norm(rows, weight_, output, eps_);
+#else
   tvm_ffi_call(rows.is_contiguous() ? contiguous_ : strided_, x.device(),
       rows, weight_, output, rows.size(0), static_cast<float>(eps_));
+#endif
   return x.dim() == 2 ? output : output.reshape(x.sizes());
 }
 void RMSNorm::forward_residual(at::Tensor& hidden, at::Tensor& residual) const {
@@ -98,6 +111,10 @@ void RMSNorm::forward_residual(at::Tensor& hidden, at::Tensor& residual) const {
         hidden, residual, weight_, eps_, *deterministic_kernels_);
     return;
   }
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  native_moe::norm(hidden, weight_, hidden, eps_, residual);
+#else
   tvm_ffi_call(residual_,hidden.device(),hidden,residual,weight_,hidden.size(0),static_cast<float>(eps_));
+#endif
 }
 }  // namespace qvac_grid

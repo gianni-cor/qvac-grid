@@ -1,3 +1,4 @@
+#include "qvac_grid/kernels/native_cuda.h"
 #include "qvac_grid/layers/attention/gdn_backend_core.h"
 #include "qvac_grid/layers/attention/gdn_kernel_dispatcher.h"
 #include "qvac_grid/layers/attention/gdn_attention_metadata.h"
@@ -167,6 +168,13 @@ GDNExtendInputs GDNBackendCore::prepare_extend(const at::Tensor& mixed,
   }
   inputs.g = at::empty({1, T, HV}, mixed.options().dtype(at::kFloat));
   inputs.beta = at::empty_like(inputs.g);
+#ifdef QVAC_GRID_NATIVE_CUDA
+  if (a.scalar_type() == at::kBFloat16 && b.scalar_type() == at::kBFloat16 &&
+      dt_bias_.scalar_type() == at::kBFloat16 && a_log_.scalar_type() == at::kFloat) {
+    native_cuda::gates(a, b, a_log_, dt_bias_, inputs.g, inputs.beta);
+    return inputs;
+  }
+#endif
   TritonLaunchArgs args;
   args.pointer(inputs.g).pointer(inputs.beta).pointer(a_log_).pointer(a).pointer(b).pointer(dt_bias_)
       .integer(1).integer(a.stride(0)).integer(b.stride(0))

@@ -1,3 +1,6 @@
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+#include "qvac_grid/kernels/native_moe.h"
+#endif
 #include "qvac_grid/layers/norm/layer_norm.h"
 #include "qvac_grid/kernels/tvm_ffi_call.h"
 #include <c10/cuda/CUDAGuard.h>
@@ -16,6 +19,7 @@ LayerNorm::LayerNorm(ModelWeights& weights, const std::string& prefix,
   bias_ = at::zeros({hidden}, options);
   weights.add(prefix + ".weight", weight_);
   weights.add(prefix + ".bias", bias_);
+#ifndef QVAC_GRID_NATIVE_MOE_CUDA
   // The LayerNorm launches without PDL (enable_pdl=False), independently of
   // the RMSNorm default. H and affine dtype specialize; M/strides/eps do not.
   const std::string name = "flashinfer_layernorm_bf16_fp32_" + std::to_string(hidden);
@@ -23,6 +27,7 @@ LayerNorm::LayerNorm(ModelWeights& weights, const std::string& prefix,
       "{\"recipe\":\"flashinfer_layernorm\",\"parameters\":{\"dtype\":\"bfloat16\","
       "\"gamma_dtype\":\"float32\",\"hidden\":" + std::to_string(hidden) +
       ",\"enable_pdl\":false,\"function_name\":\"" + name + "\"}}", name);
+#endif
 }
 at::Tensor LayerNorm::forward(const at::Tensor& x) const {
   if (x.device() != weight_.device() || x.scalar_type() != at::kBFloat16 ||
@@ -31,7 +36,11 @@ at::Tensor LayerNorm::forward(const at::Tensor& x) const {
     throw std::invalid_argument("LayerNorm requires aligned CUDA BF16 [M,H] with unit column stride and FP32 affine parameters");
   const c10::cuda::CUDAGuard guard(x.device());
   auto out = at::empty_like(x);
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  native_moe::norm(x, weight_, out, eps_, {}, bias_);
+#else
   if (x.size(0)) tvm_ffi_call(function_, x.device(), out, x, weight_, bias_, x.size(0), eps_);
+#endif
   return out;
 }
 }  // namespace qvac_grid

@@ -1,3 +1,4 @@
+#include "qvac_grid/kernels/native_cuda.h"
 #include "qvac_grid/layers/vocab_parallel_embedding.h"
 
 #include <algorithm>
@@ -159,6 +160,16 @@ at::Tensor VocabParallelEmbedding::forward(const at::Tensor& input_ids) const {
     if (!kernels_) throw std::invalid_argument(prefix_ + ": fused embedding requires a kernel package");
     const auto block = std::min<std::int64_t>(1024, std::bit_ceil(static_cast<std::uint64_t>(embedding_dim_)));
     auto output = at::empty({input_ids.numel(), embedding_dim_}, weight.options());
+#ifdef QVAC_GRID_NATIVE_CUDA
+    if (weight.scalar_type() == at::kBFloat16) {
+      native_cuda::embedding(input_ids, weight, output, s.org_vocab_start_index,
+          s.org_vocab_end_index, s.num_org_vocab_padding(), s.added_vocab_start_index,
+          s.added_vocab_end_index);
+      auto shape = input_ids.sizes().vec();
+      shape.push_back(embedding_dim_);
+      return output.view(shape);
+    }
+#endif
     TritonLaunchArgs args;
     args.pointer(input_ids).pointer(weight).pointer(output)
         .constexpr_int(embedding_dim_).constexpr_int(weight.stride(0))

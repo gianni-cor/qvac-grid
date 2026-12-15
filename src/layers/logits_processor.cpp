@@ -1,3 +1,4 @@
+#include "qvac_grid/kernels/native_cuda.h"
 #include "qvac_grid/layers/logits_processor.h"
 #include <stdexcept>
 #include <utility>
@@ -187,6 +188,13 @@ at::Tensor LogitsProcessor::_get_logits(const at::Tensor& hidden, const LMHeads&
     const auto cols=flat?logits.numel():logits.size(1), rows=flat?1:logits.size(0);
     const auto cap=config_.final_logit_softcapping;
     const bool softcap=cap && *cap>0;
+#ifdef QVAC_GRID_NATIVE_CUDA
+    if (!softcap && logits.scalar_type() == at::kBFloat16 &&
+        (flat || logits.size(0) <= 65535)) {
+      native_cuda::cast_logits(logits, output);
+      return output;
+    }
+#endif
     TritonLaunchArgs args;
     args.pointer(logits);
     if(softcap)args.float32(static_cast<float>(*cap));else args.none();

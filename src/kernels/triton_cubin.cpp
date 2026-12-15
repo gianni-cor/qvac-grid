@@ -99,6 +99,18 @@ TritonCubin::TritonCubin(
   }
 }
 
+TritonCubin::TritonCubin(const void* symbol, std::uint32_t threads_per_block, int device_index,
+                         bool launch_pdl, std::uint32_t cluster_size)
+    : threads_per_block_(threads_per_block), device_index_(device_index),
+      launch_pdl_(launch_pdl), append_triton_scratch_(false), cluster_size_(cluster_size) {
+  if (!symbol || !threads_per_block || !cluster_size || device_index < 0)
+    throw std::invalid_argument("invalid linked CUDA launch parameters");
+  DeviceScope scope(device_index);
+  cudaFunction_t function{};
+  check_runtime(cudaGetFuncBySymbol(&function, symbol), "cudaGetFuncBySymbol");
+  function_ = reinterpret_cast<CUfunction>(function);
+}
+
 void TritonCubin::configure_dynamic_shared_bytes(std::uint32_t bytes) {
   DeviceScope scope(device_index_);
   if (bytes != 0) {

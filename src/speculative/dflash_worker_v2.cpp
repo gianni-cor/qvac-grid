@@ -374,9 +374,11 @@ void DFlashWorkerV2::prepare_kernels() {
   const auto max_requests = static_cast<std::int64_t>(info_.max_running_requests);
   if (max_requests <= 0 || block_size_ <= 0) return;
   auto& target = *target_model_runner_;
+#ifndef QVAC_GRID_NATIVE_MOE_CUDA
   for (const auto& [kernel, key] : dflash_step_warmup_keys(target.request_pool()->req_to_token(),
                                                           max_requests, block_size_, mask_token_id_))
     kernels_.prepare_triton(kernel, key);
+#endif
   // Context writes: prompt chunks and verified blocks into every draft
   // context layer, the blocks through the prefix-valid store.
   if (fused_kv_helper_)

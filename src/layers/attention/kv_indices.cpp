@@ -1,3 +1,4 @@
+#include "qvac_grid/kernels/native_cuda.h"
 #include "qvac_grid/layers/attention/kv_indices.h"
 
 #include <c10/cuda/CUDAGuard.h>
@@ -63,6 +64,12 @@ void create_flashinfer_kv_indices(const PackageKernels& kernels,
   // TOKEN_BLOCK_PARALLEL: the programs of a request stride over its copy loop
   // together on a (batch, blocks) grid; one block is the 1D launch.
   const auto blocks = kv_index_token_blocks(table.size(1), kv_lens_sum, requests.numel());
+#ifdef QVAC_GRID_NATIVE_CUDA
+  if (table.scalar_type() == at::kInt && indptr.scalar_type() == at::kInt) {
+    native_cuda::kv_indices(table, requests, lengths, indptr, indices, starts, blocks);
+    return;
+  }
+#endif
   TritonLaunchArgs args;
   args.pointer(table).pointer(requests).pointer(lengths).pointer(indptr);
   if (starts.defined()) args.pointer(starts); else args.none();
@@ -101,6 +108,12 @@ void update_flashattention_decode_metadata(const PackageKernels& kernels,
     if (t->scalar_type() != at::kInt)
       throw std::invalid_argument("FA3 decode metadata outputs must be int32");
   const c10::cuda::CUDAGuard guard(table.device());
+#ifdef QVAC_GRID_NATIVE_CUDA
+  if (table.scalar_type() == at::kInt) {
+    native_cuda::decode_metadata(table, requests, lengths, cache_lengths, cu_k, pages, page_size);
+    return;
+  }
+#endif
   const auto cols = page_size == 1 ? 256 : 128;
   TritonLaunchArgs args;
   args.pointer(lengths).integer(lengths.stride(0))

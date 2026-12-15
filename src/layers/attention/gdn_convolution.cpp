@@ -1,3 +1,7 @@
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+#include "qvac_grid/kernels/native_moe.h"
+#endif
+#include "qvac_grid/kernels/native_cuda.h"
 #include "qvac_grid/layers/attention/gdn_convolution.h"
 #include "qvac_grid/layers/attention/gdn_attention_metadata.h"
 #include "qvac_grid/kernels/package_kernels.h"
@@ -40,6 +44,13 @@ GDNConvolutionOutput gdn_convolution_decode(
   at::Tensor z = at::empty({batch_size, HV, V}, bf16);
   at::Tensor b = at::empty({batch_size, HV}, bf16);
   at::Tensor a = at::empty({batch_size, HV}, bf16);
+#ifdef QVAC_GRID_NATIVE_CUDA
+  if (config.conv_kernel == 4 && qkvz.scalar_type() == at::kBFloat16 &&
+      conv_states.scalar_type() == at::kBFloat16 && batch.cache_indices.scalar_type() == at::kInt) {
+    native_cuda::conv_decode(qkvz, ba, conv_states, weight, batch.cache_indices, mixed_qkv, z, b, a);
+    return {mixed_qkv, z, b, a};
+  }
+#endif
   {
     const std::int64_t block = 256;
     TritonLaunchArgs args;
@@ -65,6 +76,22 @@ void gdn_convolution_extend(const PackageKernels& kernels,
     const at::Tensor& weight, const at::Tensor& conv_states,
     const at::Tensor& x, const at::Tensor& conv_out, const GatedDeltaBatch& batch) {
   const auto conv_dim = x.size(0), tokens = x.size(1);
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  if (weight.size(1)==4 && weight.scalar_type()==at::kFloat) {
+    native_moe::kda_prompt(x, weight, conv_states, batch.cache_indices, batch.has_initial_state,
+                           batch.query_start_loc, {}, conv_out, batch.max_extend_len);
+    return;
+  }
+#endif
+#ifdef QVAC_GRID_NATIVE_CUDA
+  if (weight.size(1) == 4 && x.scalar_type() == at::kBFloat16 &&
+      conv_states.scalar_type() == at::kBFloat16 && batch.cache_indices.scalar_type() == at::kInt &&
+      batch.query_start_loc.scalar_type() == at::kInt && batch.has_initial_state.scalar_type() == at::kBool) {
+    native_cuda::conv_extend(x, weight, conv_states, batch.cache_indices, batch.has_initial_state,
+                             batch.query_start_loc, conv_out, batch.max_extend_len);
+    return;
+  }
+#endif
   const auto stream = current_stream(x.device());
   {
     const std::int64_t block_m = 8, block_n = 256;
@@ -103,6 +130,14 @@ at::Tensor gdn_convolution_verify(const PackageKernels& kernels,
     const GatedDeltaBatch& batch, bool pdl) {
   const auto N = batch.num_sequences, D = batch.draft_tokens;
   const auto conv_dim = mixed_qkv.size(1);
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  if (!batch.retrieve_next_token.defined()) {
+    auto output = at::empty(mixed_qkv.sizes(), mixed_qkv.options());
+    native_moe::kda_conv(mixed_qkv, weight, conv_states, batch.cache_indices,
+                         windows, batch.intermediate_indices, output, D);
+    return output;
+  }
+#endif
   const auto stream = current_stream(mixed_qkv.device());
   // causal_conv1d_update over [N, dim, D] with per-step conv windows saved.
   const at::Tensor x = mixed_qkv.view({N, D, conv_dim}).transpose(1, 2);

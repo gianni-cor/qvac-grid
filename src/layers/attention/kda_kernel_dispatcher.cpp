@@ -1,3 +1,6 @@
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+#include "qvac_grid/kernels/native_moe.h"
+#endif
 #include "qvac_grid/layers/attention/kda_kernel_dispatcher.h"
 #include "qvac_grid/kernels/autotune_table.h"
 #include "qvac_grid/kernels/package_kernels.h"
@@ -103,6 +106,11 @@ at::Tensor KDAKernelDispatcher::decode(const at::Tensor& q, const at::Tensor& k,
   // input_guard on the fused recurrence preserves token strides in q/k/v.
   const auto gate=a.reshape({T,H*K}), beta=b.reshape({T,H});
   auto out=at::empty({1,1,T,H,V},q.options());
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  native_moe::kda(q, k, v, gate, beta, al, dt, state, batch.cache_indices, batch.query_start_loc, out, lower.has_value(), lower.value_or(0),
+      {}, {}, {}, {}, {}, {}, {}, {});
+  return out.squeeze(0);
+#endif
   const auto BV=std::min<std::int64_t>(pow2(V),32);
   TritonLaunchArgs x;
   x.pointer(al).pointer(gate).pointer(dt).float32(1).float32(20).float32(lower.value_or(0))
@@ -142,6 +150,12 @@ at::Tensor KDAKernelDispatcher::target_verify(const at::Tensor& q, const at::Ten
   const auto T=q.size(1), H=q.size(2), K=q.size(3), V=v.size(3), N=batch.num_sequences;
   const auto gate=a.reshape({T,H*K}), beta=b.reshape({T,H});
   auto out=at::empty({1,1,T,H,V},q.options());
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  TORCH_CHECK(!batch.retrieve_parent_token.defined(), "Native KDA requires a linear draft");
+  native_moe::kda(q, k, v, gate, beta, al, dt, state, batch.cache_indices, batch.query_start_loc, out, lower.has_value(), lower.value_or(0),
+      batch.intermediate_indices, intermediate, ring.raw_v, ring.raw_k, ring.gate, ring.beta, {}, {});
+  return out.squeeze(0);
+#endif
   // The CUDA KDA recurrent launch config; the SM90 narrow-tile override is
   // GDN-only.
   const auto BV=std::min<std::int64_t>(pow2(V),32);
@@ -245,6 +259,10 @@ at::Tensor KDAKernelDispatcher::packed_decode(const at::Tensor& qkv,
   validate(q,k,v,a,b,al,dt,state,batch);
   auto gate=a.reshape({B,H*K}), beta=b.reshape({B,H});
   auto out=at::empty({B,1,H,V},qkv.options());
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  native_moe::kda(q, k, v, gate, beta, al, dt, state, indices, {}, out, false, 0.f, {}, {}, {}, {}, {}, {}, {}, {});
+  return out.transpose(0,1);
+#endif
   // Shape/layout selection shared by every KDA consumer; the package supplies
   // the specialization.
   if (B>=8 && K==128 && V==128 && qkv.scalar_type()==at::kBFloat16 &&
@@ -294,6 +312,15 @@ KDAOutput KDAKernelDispatcher::extend(const AutotuneTable& tuning,
       (track.scalar_type()!=at::kFloat || track.sizes()!=at::IntArrayRef({batch.num_sequences,H,V,K}) ||
        track_idx.numel()!=batch.num_sequences)))
     throw std::invalid_argument("KDA tracking requires FP32 per-sequence snapshots and chunk indices");
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  {
+    auto output = at::empty(v.sizes(), v.options());
+    native_moe::kda(q, k, v, a.reshape({T,H*K}), b.reshape({T,H}), al, dt, state,
+        batch.cache_indices, batch.query_start_loc, output, lower.has_value(), lower.value_or(0),
+        {}, {}, {}, {}, {}, {}, track, track.defined() ? track_idx.to(at::kLong) : at::Tensor());
+    return {output, {}};
+  }
+#endif
   const auto cfg=[&](const char* kernel,const char* field,std::vector<std::int64_t> key) {
     return tuning.triton_config(kernel,field,key);
   };

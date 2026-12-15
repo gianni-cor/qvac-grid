@@ -673,6 +673,45 @@ int run_child(int world, const std::string& manifest, const std::string& artifac
     if (!same(a, b)) throw std::runtime_error(std::string("byte mismatch: ") + what);
     ++checks;
   };
+  // Replay identical graph shapes with a different owner, multiple disjoint
+  // owners and an empty tail. Start with a dense dirty destination.
+  {
+    auto x = random(8, 41);
+    auto counts = at::zeros({world}, options.dtype(at::kLong));
+    counts[0].fill_(8);
+    if (auto out = transport->gather_packed(x, counts, 8)) {
+      auto saved = out->clone();
+      check(saved, nccl_gather(x).narrow(0, 0, 8), "packed eager");
+      group->barrier();
+      at::cuda::CUDAGraph graph;
+      auto capture = group->graph_capture();
+      {
+        c10::cuda::CUDAStreamGuard stream(c10::cuda::getStreamFromPool(false, rank));
+        graph.capture_begin();
+        out = transport->gather_packed(x, counts, 8);
+        graph.capture_end();
+      }
+      capture.finish();
+      for (int owner = 0; owner <= world + 1; ++owner) {
+        counts.zero_();
+        x.copy_(random(8, 42 + owner));
+        auto reference = nccl_gather(x);
+        auto expected = at::zeros_like(x);
+        if (owner < world) {
+          counts[owner].fill_(8);
+          expected.copy_(reference.narrow(0, owner * 8, 8));
+        } else if (owner == world) {
+          counts[0].fill_(3);
+          counts[world - 1].fill_(4);
+          expected.narrow(0, 0, 3).copy_(reference.narrow(0, 0, 3));
+          expected.narrow(0, 3, 4).copy_(reference.narrow(0, (world - 1) * 8, 4));
+        }
+        graph.replay();
+        check(*out, expected, "packed replay");
+      }
+      if (!rank) std::cout << "packed gather passed " << world + 3 << " checks per rank\n";
+    }
+  }
   const std::vector<std::int64_t> rows_list{1, 2, 3, 5, 6, 8, 12, 16, 24, 32, 40, 48, 64, 96, 128, 192, 256, 384, 385, 1024};
   for (const auto rows : rows_list) {
     // Eager gather.

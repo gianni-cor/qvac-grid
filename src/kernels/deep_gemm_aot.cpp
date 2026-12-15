@@ -518,10 +518,14 @@ std::vector<std::int64_t> deep_gemm_precompile_m_list(std::int64_t chunked_prefi
 
 DeepGemmAot::DeepGemmAot(const PackageKernels& kernels)
     : kernels_(&kernels), device_index_(kernels.device_index()) {
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  if (device_index_ < 0) throw std::invalid_argument("DeepGEMM needs a CUDA device");
+#else
   if (device_index_ < 0 || !kernels.runtime_compile_enabled()) {
     throw std::invalid_argument(
         "DeepGEMM needs a device and a package that compiles kernels at run time");
   }
+#endif
   // Runtime::get_num_sms: the device's multiprocessor count.
   int multiprocessors = 0;
   if (const cudaError_t status = cudaDeviceGetAttribute(
@@ -609,7 +613,12 @@ void DeepGemmAot::precompile_fp8(std::int64_t n, std::int64_t k, std::int64_t sf
             config, 1, false, n, k, num_sms_, sf_granularity)).second)
       configs.push_back(config);
   }
-  std::cerr << "DeepGEMM JIT pre-compile: GEMM_NT_F8F8BF16 N=" << n << ", K=" << k
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  constexpr auto action = "DeepGEMM native lookup";
+#else
+  constexpr auto action = "DeepGEMM JIT pre-compile";
+#endif
+  std::cerr << action << ": GEMM_NT_F8F8BF16 N=" << n << ", K=" << k
             << ", num_groups=1, " << m_list.size() << " Ms: " << configs.size()
             << " kernels\n";
   for (const DeepGemmSm90GemmConfig& config : configs) {
@@ -618,7 +627,7 @@ void DeepGemmAot::precompile_fp8(std::int64_t n, std::int64_t k, std::int64_t sf
                   config.tma_threads + config.math_threads,
                   config.cluster_m * config.cluster_n, config.shared_bytes);
   }
-  std::cerr << "DeepGEMM JIT pre-compile: N=" << n << ", K=" << k << " done in "
+  std::cerr << action << ": N=" << n << ", K=" << k << " done in "
             << std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count()
             << " s\n";
 }

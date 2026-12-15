@@ -2091,7 +2091,6 @@
         "glm5_next",
         "glm_moe_dsa"
       ],
-      "package_targets": {"glm5_next": ["sm103"]},
       "cuda_files": [
         "distributed/nvlink_comm.cuh"
       ],
@@ -2118,7 +2117,8 @@
         "sm90"
       ],
       "packages": [
-        "deepseek_v41_tp8"
+        "deepseek_v41_tp8",
+        "glm5_next"
       ],
       "source_root": "qvac_grid:kernels/csrc/qvac_grid",
       "cuda_files": [
@@ -2245,7 +2245,6 @@
         "glm5_next",
         "glm_moe_dsa"
       ],
-      "package_targets": {"glm5_next": ["sm103"]},
       "source_root": "qvac_grid:kernels/csrc/qvac_grid",
       "cuda_files": [
         "distributed/dp_reduce_scatter.cuh"
@@ -2282,7 +2281,6 @@
         "glm5_next",
         "glm_moe_dsa"
       ],
-      "package_targets": {"glm5_next": ["sm103"]},
       "source_root": "qvac_grid:kernels/csrc/qvac_grid",
       "cuda_files": [
         "distributed/dp_reduce_scatter.cuh"

@@ -1,3 +1,4 @@
+#include "qvac_grid/kernels/native_moe.h"
 #include "qvac_grid/models/deepseek_v41/deepseek_v41_sparse_attention.h"
 #include <c10/cuda/CUDAStream.h>
 #include <algorithm>
@@ -62,6 +63,9 @@ DeepseekV41SparsePrefill::DeepseekV41SparsePrefill(const PackageKernels& kernels
   gather_lengths_=i32(gather,device);swa_offsets_=i32(offsets,device);
   auto first=seq_-gather_lengths_;
   swa_slots_=at::empty({offsets.back()},seq_.options());
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  native_moe::swa_map(table,mapping,requests,gather_lengths_,first,swa_offsets_,swa_slots_,window_);
+#else
   TritonLaunchArgs a;
   a.pointer(swa_slots_).pointer(first).pointer(gather_lengths_).pointer(swa_offsets_)
       .pointer(requests).pointer(table).integer(table.stride(0)).pointer(mapping);
@@ -69,6 +73,7 @@ DeepseekV41SparsePrefill::DeepseekV41SparsePrefill(const PackageKernels& kernels
       "{'debug': False, 'instrumentation_mode': ''}",
       {static_cast<std::uint32_t>(lengths.size()),128,1},
       reinterpret_cast<CUstream>(c10::cuda::getCurrentCUDAStream().stream()));
+#endif
   c0_=ops_->combine_topk_swa_indices(at::zeros({rows_,1},seq_.options()),starts_,
       positions_,seq_,gather_lengths_,at::zeros_like(seq_),swa_offsets_.narrow(0,0,lengths.size()),1,window_,0);
 }

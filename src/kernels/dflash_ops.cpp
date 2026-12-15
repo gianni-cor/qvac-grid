@@ -1,3 +1,6 @@
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+#include "qvac_grid/kernels/native_moe.h"
+#endif
 #include "qvac_grid/kernels/dflash_ops.h"
 #include "qvac_grid/kernels/package_kernels.h"
 
@@ -44,10 +47,14 @@ void prepare_dflash_draft_block_unchecked(const PackageKernels& kernels,
     TORCH_CHECK(t.dim() == 2 && t.is_contiguous(), "DFLASH Triton prepare_block requires contiguous outputs");
   device(kernels, bonus, {prefix, reqs, table, ids, positions, locs});
   const c10::cuda::CUDAGuard guard(bonus.device());
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  native_moe::draft_prepare(bonus, prefix, reqs, table, ids, positions, locs, mask_token_id);
+#else
   auto args = prepare_dflash_draft_block_args(bonus, prefix, reqs, table, ids, positions, locs,
                                               mask_token_id);
   kernels.launch_triton(std::string(module) + kPrepareBlock, args, block_options(ids.size(1)),
       {static_cast<std::uint32_t>(bs), 1, 1}, stream(bonus));
+#endif
 }
 
 TritonLaunchArgs prepare_dflash_draft_block_args(const at::Tensor& bonus,
@@ -131,9 +138,13 @@ void compute_dflash_accept_bonus_triton_unchecked(const PackageKernels& kernels,
   TORCH_CHECK(prefix.dim() == 1, "DFLASH Triton accept_bonus requires 1D prefix_lens");
   device(kernels, candidates, {target, accept, commit, bonus, out, prefix, next});
   const c10::cuda::CUDAGuard guard(candidates.device());
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  native_moe::draft_accept(candidates, target, accept, commit, bonus, out, prefix, next);
+#else
   auto args = dflash_accept_bonus_args(candidates, target, accept, commit, bonus, out, prefix, next);
   kernels.launch_triton(std::string(module) + kAcceptBonus, args, block_options(block_size),
       {static_cast<std::uint32_t>(bs), 1, 1}, stream(candidates));
+#endif
 }
 
 std::pair<at::Tensor, at::Tensor> compute_dflash_correct_drafts_and_bonus(
@@ -197,6 +208,9 @@ at::Tensor dflash_grouped_conv(const PackageKernels& kernels,
   const c10::cuda::CUDAGuard guard(hidden.device());
   auto out = at::empty_like(hidden);
   if (hidden.size(0) == 0) return out;
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  native_moe::draft_conv(hidden, delta, base, out, block_size, group_size, taps);
+#else
   TritonLaunchArgs args;
   args.pointer(hidden).pointer(delta).pointer(base).pointer(out)
       .integer(hidden.size(1)).integer(hidden.stride(0)).integer(delta.stride(0))
@@ -208,6 +222,7 @@ at::Tensor dflash_grouped_conv(const PackageKernels& kernels,
   kernels.launch_triton(std::string(module) + "_dflash_grouped_conv_kernel", args, options,
       {static_cast<std::uint32_t>(hidden.size(0)),
        static_cast<std::uint32_t>((hidden.size(1) + 1023) / 1024), 1}, stream(hidden));
+#endif
   return out;
 }
 
@@ -226,12 +241,16 @@ std::pair<at::Tensor, at::Tensor> selector_walk_triton(
   auto q = at::empty(ids.sizes(), scores.options().dtype(at::kFloat));
   auto s = scores.contiguous(), c = ids.contiguous(), u = uniforms.contiguous();
   auto t = temperatures.contiguous(), g = greedy.contiguous();
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  native_moe::draft_walk(s, c, u, t, g, tokens, q);
+#else
   TritonLaunchArgs args;
   args.pointer(s).pointer(c).pointer(u).pointer(t).pointer(g).pointer(tokens).pointer(q)
       .constexpr_int(ids.size(1)).constexpr_int(ids.size(2));
   kernels.launch_triton(std::string(module) + "_selector_walk_kernel", args,
       "{'num_warps': 1, 'debug': False, 'instrumentation_mode': ''}",
       {static_cast<std::uint32_t>(ids.size(0)), 1, 1}, stream(scores));
+#endif
   return {tokens, q};
 }
 }  // namespace qvac_grid

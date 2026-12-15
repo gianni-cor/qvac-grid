@@ -1,3 +1,6 @@
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+#include "qvac_grid/kernels/native_moe.h"
+#endif
 #include "qvac_grid/models/deepseek_v4/deepseek_aot_ops.h"
 #include "qvac_grid/kernels/triton_call_abi.h"
 #include "qvac_grid/kernels/topk_ops.h"
@@ -328,6 +331,11 @@ at::Tensor DeepseekAotOps::markov_sample_partial(
   c10::cuda::CUDAGuard guard(base_logits.device());
   at::Tensor partial = at::empty(
       {rows, parts, 2}, base_logits.options().dtype(at::kFloat));
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  native_moe::markov(base_logits, bias, store, temperatures, offset, partial, key, step, vocab_start,
+                     width, markov_round_code(step_dtype), select, has_sampled_rows);
+  return partial.view({rows, parts * 2});
+#endif
   TritonLaunchArgs args;
   args.pointer(bias.defined() ? bias : base_logits)
       .pointer(base_logits)
@@ -372,6 +380,10 @@ at::Tensor DeepseekAotOps::markov_sample_finish(
   const std::int64_t world = gathered.size(0) / rows;
   c10::cuda::CUDAGuard guard(gathered.device());
   at::Tensor result = at::empty({rows}, gathered.options().dtype(at::kLong));
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  native_moe::markov_finish(gathered, result);
+  return result;
+#endif
   TritonLaunchArgs args;
   args.pointer(gathered).pointer(result).integer(rows)
       .constexpr_int(parts).constexpr_int(world)
@@ -509,6 +521,10 @@ void DeepseekAotOps::fused_correct_drafts_and_bonus(const at::Tensor& candidates
                                                     const at::Tensor& target_predict,
                                                     at::Tensor& correct_len,
                                                     at::Tensor& bonus) const {
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  native_moe::dspark_verify(candidates, target_predict, correct_len, bonus, {});
+  return;
+#endif
   // compute_dflash_correct_drafts_and_bonus: one program per request, BLOCK
   // next_power_of_2(max(block_size - 1, 1)).
   const std::int64_t block_size = candidates.size(1);
@@ -524,6 +540,12 @@ void DeepseekAotOps::finalize_accept_lens(const at::Tensor& correct_len,
                                           const at::Tensor& prefix_lens, at::Tensor& commit_lens,
                                           at::Tensor& new_seq_lens,
                                           at::Tensor& cap_trim_out) const {
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  commit_lens.copy_(correct_len).add_(1);
+  new_seq_lens.copy_(prefix_lens).add_(commit_lens);
+  cap_trim_out.copy_(cap_trim_lens);
+  return;
+#endif
   // finalize_accept_lens_triton: BLOCK 256.
   const std::int64_t batch = correct_len.size(0);
   TritonLaunchArgs args;
@@ -536,6 +558,10 @@ void DeepseekAotOps::finalize_accept_lens(const at::Tensor& correct_len,
 void DeepseekAotOps::build_out_tokens(const at::Tensor& candidates,
                                       const at::Tensor& correct_len, const at::Tensor& bonus,
                                       at::Tensor& out_tokens) const {
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  native_moe::dspark_verify(candidates, {}, correct_len, bonus, out_tokens);
+  return;
+#endif
   // build_out_tokens_triton on the drafts candidates[:, 1:]: int64 inputs,
   // T = verify_num_draft_tokens columns, BLOCK 256.
   const std::int64_t width = candidates.size(1);
@@ -1551,6 +1577,10 @@ at::Tensor DeepseekAotOps::dequantize_k_cache_paged(
     throw std::invalid_argument("DeepSeek paged-cache dequant output shape mismatch");
   if (token_locations.numel() == 0) return output;
   const std::int64_t num_tokens = token_locations.numel();
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  native_moe::dequant_page(cache, token_locations, output, page_size);
+  return output;
+#endif
   TritonLaunchArgs args = dequantize_k_cache_paged_args(
       output, cache.reshape({-1}), token_locations, cache.size(1), page_size);
   launch_triton("_dequantize_k_cache_paged_kernel", args,
@@ -1562,6 +1592,9 @@ at::Tensor DeepseekAotOps::dequantize_k_cache_paged(
 
 void DeepseekAotOps::prepare_dequantize_k_cache_paged(
     std::span<const std::int64_t> page_sizes) const {
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  return;
+#endif
   for (const auto& key : dequantize_k_cache_paged_warmup_keys(page_sizes))
     kernels_->prepare_triton("_dequantize_k_cache_paged_kernel", key);
 }
@@ -1593,6 +1626,10 @@ std::pair<at::Tensor, at::Tensor> DeepseekAotOps::gather_index_k_scale(
   at::Tensor keys = at::empty({total_tokens, index_head_dim}, cache.options());
   at::Tensor scales = at::empty({total_tokens, 4}, cache.options());
   if (total_tokens != 0) {
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+    native_moe::gather_page(cache, page_indices, sequence_lengths, keys, scales, page_size, max_sequence_length);
+    return {std::move(keys), std::move(scales)};
+#endif
     // Launch geometry and constants of _get_k_and_s_triton_kernel.
     constexpr std::int64_t block_tokens = 256;
     constexpr std::int64_t block_keys = 128;
@@ -1987,6 +2024,10 @@ void DeepseekAotOps::build_causal_swa_page_indices(
       req_to_token.stride(0) > std::numeric_limits<std::int32_t>::max()) {
     throw std::invalid_argument("invalid causal SWA width");
   }
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  native_moe::swa_map(req_to_token, full_to_swa, request_slots, seq_lens, {}, {}, output, swa_window);
+  return;
+#endif
   // build_causal_swa_page_indices: BLOCK_K 256. No swa_replay_start (decoder
   // SWA bounded replay): seq_lens stands in for its unused pointer, with
   // HAS_SWA_REPLAY_START off.
@@ -2027,6 +2068,10 @@ void DeepseekAotOps::build_dspark_swa_page_indices(
       req_to_token.stride(0) > std::numeric_limits<std::int32_t>::max()) {
     throw std::invalid_argument("invalid DSpark SWA metadata");
   }
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  native_moe::dspark_window(seq_lens_causal, request_slots, valid_from, req_to_token, full_to_swa,
+                            out_loc, output, lengths, block_size, swa_window);
+#else
   const std::int64_t requests = rows / block_size;
   const auto i32 = seq_lens_causal.options();
   const auto i64 = request_slots.options();
@@ -2054,6 +2099,7 @@ void DeepseekAotOps::build_dspark_swa_page_indices(
       .constexpr_int(next_power_of_two(width));
   launch_triton("_swa_page_indices_kernel", indices,
                 {static_cast<std::uint32_t>(rows), 1, 1});
+#endif
 }
 
 void DeepseekAotOps::init_compressed_attn_metadata(
@@ -2156,6 +2202,11 @@ DeepseekAotOps::combine_topk_swa_indices(
   at::Tensor combined_indices = at::empty(
       {num_tokens, combined_topk_width(top_k, kWindow)}, topk_indices.options());
   at::Tensor combined_lens = at::empty({num_tokens}, topk_indices.options());
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  native_moe::swa_combine(topk_indices, query_start_loc, query_pos, seq_lens, gather_lens, compressed_base,
+                          swa_base, combined_indices, combined_lens, top_k, compress_ratio, kWindow);
+  return {std::move(combined_indices), std::move(combined_lens)};
+#endif
   TritonLaunchArgs args = combine_topk_swa_args(
       combined_indices, combined_lens, topk_indices, query_start_loc, query_pos, seq_lens,
       gather_lens, compressed_base, swa_base, seq_lens.numel(), top_k, compress_ratio, kWindow);
@@ -2169,6 +2220,9 @@ DeepseekAotOps::combine_topk_swa_indices(
 void DeepseekAotOps::prepare_combine_topk_swa_indices(
     std::int64_t compress_ratio, std::int64_t window_size, std::int64_t min_topk,
     std::int64_t max_topk, std::int64_t max_requests) const {
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  return;
+#endif
   for (const auto& key : combine_topk_swa_warmup_keys(compress_ratio, window_size, min_topk,
                                                       max_topk, max_requests))
     kernels_->prepare_triton("_combine_topk_swa_indices_kernel", key);
@@ -2291,6 +2345,10 @@ DeepseekMhcPreAotOutput DeepseekAotOps::hc_split_sinkhorn(
   auto post = at::empty_like(pre);
   auto comb = at::empty({mixes.size(0), hc, hc}, mixes.options());
   if (mixes.size(0)) {
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+    native_moe::mhc_mix(mixes, {}, {}, scale, base, {}, pre, post, comb, 0.f,
+                        params.hc_eps, 2.f, params.sinkhorn_iters);
+#else
     const auto entry = "{\"module\":\"qvac_grid_triton_kernels.kernels.ops.layernorm.mhc\","
         "\"function\":\"hc_split_sinkhorn_kernel\",\"tensor_args\":0,\"args\":[" +
         std::to_string(hc) + "," + std::to_string(params.sinkhorn_iters) + "," +
@@ -2300,6 +2358,7 @@ DeepseekMhcPreAotOutput DeepseekAotOps::hc_split_sinkhorn(
     tvm_bridge::DlView m(mixes), s(scale), b(base), p(pre), q(post), c(comb);
     tvm_bridge::StreamScope stream(mixes.device());
     library->function(m.view(), s.view(), b.view(), p.view(), q.view(), c.view());
+#endif
   }
   return {.layer_input=std::move(pre), .post=std::move(post), .combine=std::move(comb)};
 }
@@ -2371,6 +2430,10 @@ void DeepseekAotOps::mhc_stream_mean(const at::Tensor& x, const at::Tensor& out)
   const std::int64_t tokens = x.size(0);
   const std::int64_t hc = x.size(1);
   const std::int64_t hidden = x.size(2);
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  out.copy_(x.mean(1));
+  return;
+#endif
   // Bitwise equality with torch's CUDA mean holds for 4 streams over whole
   // 1024-element blocks; other shapes take torch's mean.
   if (!x.is_cuda() || hc != 4 || hidden % 1024 != 0 || x.stride(2) != 1 ||
@@ -2403,6 +2466,9 @@ at::Tensor DeepseekAotOps::hc_broadcast(const at::Tensor& x, std::int64_t hc_mul
   if (tokens == 0) return output;
   if (tokens > std::numeric_limits<std::uint32_t>::max())
     throw std::invalid_argument("mHC broadcast token count is too large");
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  output.copy_(x.unsqueeze(1));
+#else
   // block_h 1024, grid (tokens, cdiv(hidden, 1024)), num_warps 4.
   constexpr std::int64_t kBlockH = 1024;
   TritonLaunchArgs args;
@@ -2412,6 +2478,7 @@ at::Tensor DeepseekAotOps::hc_broadcast(const at::Tensor& x, std::int64_t hc_mul
                 {static_cast<std::uint32_t>(tokens),
                  static_cast<std::uint32_t>((hidden + kBlockH - 1) / kBlockH), 1},
                 "{'num_warps': 4, 'debug': False, 'instrumentation_mode': ''}");
+#endif
   return output;
 }
 

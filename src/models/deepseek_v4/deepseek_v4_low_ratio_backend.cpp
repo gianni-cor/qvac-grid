@@ -1,3 +1,4 @@
+#include "qvac_grid/kernels/native_moe.h"
 #include "qvac_grid/kernels/deep_gemm_aot.h"
 #include <c10/cuda/CUDAStream.h>
 #include "qvac_grid/models/deepseek_v4/deepseek_v4_attn_backend.h"
@@ -269,6 +270,9 @@ void DeepseekV4AttnBackend::index(std::int64_t l,const at::Tensor& x,const at::T
     q=at::empty_like(raw_query,raw_query.options().dtype(at::kFloat8_e4m3fn));
     weights=at::empty_like(raw_weights,raw_weights.options().dtype(at::kFloat));
     if(rows) {
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+      native_moe::index_q(raw_query,freqs,m.positions,raw_weights,q,weights);
+#else
       TritonLaunchArgs a;
       a.pointer(m.positions).pointer(raw_query).integer(raw_query.stride(0)).integer(raw_query.stride(1))
         .pointer(freqs).integer(freqs.stride(0)).constexpr_int(freqs.size(1)/2)
@@ -279,6 +283,7 @@ void DeepseekV4AttnBackend::index(std::int64_t l,const at::Tensor& x,const at::T
       s.kernels_->launch_triton("_grid_pin_values_index_q",a,"{'num_warps': 1, 'enable_fp_fusion': True, 'debug': False, 'instrumentation_mode': ''}",
         {static_cast<std::uint32_t>(rows),static_cast<std::uint32_t>(q.size(1)),1},
         reinterpret_cast<CUstream>(c10::cuda::getCurrentCUDAStream().stream()));
+#endif
     }
   } else {
     q = deepseek_v41_rope_fake_quant(*s.kernels_, raw_query,

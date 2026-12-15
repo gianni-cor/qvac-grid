@@ -1,3 +1,4 @@
+#include "qvac_grid/kernels/native_moe.h"
 #include "qvac_grid/models/deepseek_v4/deepseek_v4_low_ratio_indexer.h"
 #include "qvac_grid/kernels/tvm_ffi_bridge.h"
 #include "qvac_grid/model_executor/pool_configurator.h"
@@ -18,6 +19,10 @@ at::Tensor deepseek_v41_rope_fake_quant(const PackageKernels& kernels,
   auto x=input.contiguous(),f=freqs.contiguous(),out=at::empty_like(x);
   if(!x.numel()) return out;
   c10::cuda::CUDAGuard guard(x.device());
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  native_moe::index_fake(x,f,out,compressed);
+  return out;
+#endif
   const auto d=x.size(-1),rows=x.numel()/d;
   TritonLaunchArgs a;
   a.pointer(x).pointer(f).pointer(f).pointer(out).integer(d).integer(d).integer(rope).integer(rows/x.size(0)).integer(f.size(0))
@@ -120,6 +125,10 @@ void DeepseekV41Indexer::store_index_keys(const at::Tensor& latent,const at::Ten
   auto projected=small_linear(latent,key_weight_).contiguous();
   const auto page=cache.size(1)/low_ratio_index_bytes_per_token(dim_);
   if(!projected.size(0))return;
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  native_moe::index_k(projected,freqs,pos,loc,key_norm_,cache,page,ratio,eps_);
+  return;
+#endif
   TritonLaunchArgs a;
   a.pointer(projected).integer(projected.stride(0)).pointer(pos).pointer(key_norm_).float32(eps_)
     .pointer(freqs).integer(freqs.stride(0)).pointer(cache).pointer(loc).integer(page)
@@ -154,6 +163,14 @@ std::int64_t next_power_of_2(std::int64_t value) {
 }  // namespace
 at::Tensor DeepseekV41Indexer::scores(const at::Tensor& q,const at::Tensor& k,const at::Tensor& weights,
     bool retain_bf16) const {
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  if (q.size(1)==32 && q.size(2)==128 && k.size(0)>1) {
+    auto result=at::empty({q.size(0),k.size(0)},q.options().dtype(retain_bf16?at::kBFloat16:at::kFloat));
+    native_moe::index_scores(q.contiguous(),k.contiguous(),weights.contiguous(),{},{},result,0);
+    return result;
+  }
+  return reduce_head_scores(at::einsum("bhd,nd->bhn",{q,k}),weights,retain_bf16);
+#endif
   // Width one uses Torch's distinct head reduction order.
   if (!fused_kernel_.empty() && k.size(0) > 1) {
     const auto rows = q.size(0), width = k.size(0);
@@ -186,6 +203,9 @@ at::Tensor DeepseekV41Indexer::reduce_head_scores(const at::Tensor& s, const at:
   const auto dtype = retain_bf16 && s.scalar_type() == at::kBFloat16 &&
       weights.scalar_type() == at::kBFloat16 ? at::kBFloat16 : at::kFloat;
   const auto rows=s.size(0),heads=s.size(1),width=s.size(2);
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  return (at::relu(s)*weights.unsqueeze(-1)).sum(1).to(dtype);
+#endif
   // The fused epilogue keeps Torch's CUDA 32-head accumulation order; width 1
   // and head-contiguous layouts use Torch's other reduction orders.
   if(!s.is_cuda() || s.scalar_type()!=at::kBFloat16 || weights.scalar_type()!=at::kBFloat16 ||
@@ -217,6 +237,11 @@ at::Tensor DeepseekV41Indexer::candidate_scores(const at::Tensor& q,const at::Te
   if(q.scalar_type()!=at::kBFloat16 || k.scalar_type()!=at::kBFloat16 || weights.scalar_type()!=at::kBFloat16 ||
      blocks.size(0)!=rows || lens.size(0)!=rows || k.size(1)!=dim)
     throw std::invalid_argument("invalid V4.1 candidate-score operands");
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  auto result=at::empty({rows,width},q.options().dtype(retain_bf16?at::kBFloat16:at::kFloat));
+  native_moe::index_scores(q.contiguous(),k.contiguous(),weights.contiguous(),blocks,lens,result,block_size);
+  return result;
+#endif
   auto per_head=at::empty({rows,heads,width},q.options());
   c10::cuda::CUDAGuard guard(q.device());
   if(rows && width) {

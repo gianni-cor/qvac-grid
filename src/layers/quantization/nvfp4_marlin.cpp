@@ -1,6 +1,9 @@
 #include "qvac_grid/layers/quantization/nvfp4_marlin.h"
 #include "qvac_grid/kernels/package_kernels.h"
 #include "qvac_grid/kernels/tvm_ffi_call.h"
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+#include "qvac_grid/kernels/native_moe.h"
+#endif
 #include <cuda_runtime_api.h>
 #include <cmath>
 #include <iostream>
@@ -101,15 +104,27 @@ at::Tensor apply_nvfp4_marlin(const at::Tensor& input, const Nvfp4MarlinWeights&
     if (cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, input.get_device()) != cudaSuccess ||
         cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, input.get_device()) != cudaSuccess)
       throw std::runtime_error("NVFP4 Marlin cannot query device properties");
+    // The narrow shared-expert projection can split K across several
+    // CTAs. Native BF16 inference uses Marlin's ordered FP32 reduction
+    // through the existing scratch buffer, rounding only the final sum.
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+    const bool atomic = pn < 2048 && pk >= 2048 && input.scalar_type() == at::kHalf;
+#else
     const bool atomic = pn < 2048 && pk >= 2048 && (major >= 9 || input.scalar_type() == at::kHalf);
+#endif
     auto tmp = at::empty({sms * std::min<int64_t>((x.size(0)+15)/16*16, 64) * 256}, x.options().dtype(at::kFloat));
-    auto empty_int = at::empty({0}, x.options().dtype(at::kInt));
-    auto empty_a = at::empty({0}, x.options());
-    const auto operation = marlin_module(kernels, std::string("gptq_marlin_") +
-        (input.scalar_type() == at::kBFloat16 ? "bf16_t" : "fp16_t"));
-    tvm_ffi_call(kernels.tvm_function(operation, "gptq_marlin_gemm"), x.device(),
-        x, w.weight, w.scales, w.global_scale, empty_int, empty_int, empty_int,
-        out, tmp, empty_a, w.workspace, int64_t{562949953487106LL}, true, atomic, true, false);
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+    if (!native_moe::narrow_nvfp4(x, w.weight, w.scales, w.global_scale, w.workspace, out, tmp))
+#endif
+    {
+      auto empty_int = at::empty({0}, x.options().dtype(at::kInt));
+      auto empty_a = at::empty({0}, x.options());
+      const auto operation = marlin_module(kernels, std::string("gptq_marlin_") +
+          (input.scalar_type() == at::kBFloat16 ? "bf16_t" : "fp16_t"));
+      tvm_ffi_call(kernels.tvm_function(operation, "gptq_marlin_gemm"), x.device(),
+          x, w.weight, w.scales, w.global_scale, empty_int, empty_int, empty_int,
+          out, tmp, empty_a, w.workspace, int64_t{562949953487106LL}, true, atomic, true, false);
+    }
   }
   if (bias) out.add_(*bias);
   if (pn != size_n) out = out.slice(1, 0, size_n).contiguous();

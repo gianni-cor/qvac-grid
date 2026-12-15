@@ -1,3 +1,4 @@
+#include "qvac_grid/kernels/native_cuda.h"
 #include "qvac_grid/layers/attention/gdn_kernel_dispatcher.h"
 #include "qvac_grid/layers/attention/gdn_attention_metadata.h"
 #include "qvac_grid/kernels/package_kernels.h"
@@ -40,6 +41,21 @@ GDNPreparedQKV prepare_flashinfer_gdn_qkv(const PackageKernels& kernels,
       k.scalar_type() != q.scalar_type() || v.scalar_type() != q.scalar_type())
     throw std::invalid_argument("GDN FlashInfer prepare requires equal CUDA Q/K [T,H,D], V [T,HV,D], D<=512");
   const auto T = q.size(0), H = q.size(1), HV = v.size(1), D = q.size(2);
+#ifdef QVAC_GRID_NATIVE_CUDA
+  if (D == 128 && q.scalar_type() == at::kBFloat16 && q.stride(1) == D &&
+      k.stride(1) == D && v.stride(1) == D && q.stride(2) == 1 &&
+      k.stride(2) == 1 && v.stride(2) == 1 && v.stride(0) % 8 == 0 &&
+      q.stride(0) % 8 == 0 && k.stride(0) % 8 == 0 &&
+      (reinterpret_cast<std::uintptr_t>(q.data_ptr()) |
+       reinterpret_cast<std::uintptr_t>(k.data_ptr()) |
+       reinterpret_cast<std::uintptr_t>(v.data_ptr())) % 16 == 0) {
+    auto qo = at::empty(q.sizes(), q.options());
+    auto ko = at::empty(k.sizes(), k.options());
+    auto vo = at::empty(v.sizes(), v.options());
+    native_cuda::prepare_qkv(q, k, v, qo, ko, vo);
+    return {qo, ko, vo};
+  }
+#endif
   auto query = q, key = k, value = v;
   if (!q.is_contiguous() || !k.is_contiguous() || !v.is_contiguous()) {
     query = at::empty(q.sizes(), q.options());
@@ -285,6 +301,15 @@ at::Tensor GDNKernelDispatcher::packed_decode(
   const auto bf16 = mixed_qkv.options();
   const auto batch_size = mixed_qkv.size(0), HV = a_log.numel();
   at::Tensor out = at::empty({batch_size, 1, HV, V}, bf16);
+#ifdef QVAC_GRID_NATIVE_CUDA
+  if (K == 128 && V == 128 && mixed_qkv.scalar_type() == at::kBFloat16 &&
+      ssm_states.scalar_type() == at::kFloat && dt_bias.scalar_type() == at::kBFloat16 &&
+      cache_indices.scalar_type() == at::kInt && ssm_states.is_contiguous() &&
+      reinterpret_cast<std::uintptr_t>(ssm_states.data_ptr()) % 16 == 0) {
+    native_cuda::recurrent(mixed_qkv, a, b, a_log, dt_bias, ssm_states, cache_indices, out, H);
+    return out;
+  }
+#endif
   {
     const std::int64_t block_v = std::min<std::int64_t>(next_power_of_2(V), 32);
     TritonLaunchArgs args;

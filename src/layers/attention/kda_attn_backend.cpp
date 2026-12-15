@@ -1,3 +1,6 @@
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+#include "qvac_grid/kernels/native_moe.h"
+#endif
 #include "qvac_grid/layers/attention/kda_attn_backend.h"
 #include "qvac_grid/layers/attention/attention_registry.h"
 #include "qvac_grid/layers/attention/gdn_convolution.h"
@@ -26,6 +29,13 @@ at::Tensor convolve_decode(const PackageKernels& kernels, const at::Tensor& inpu
   const auto N=input.size(0), C=input.size(1), W=weight.size(1), S=state.size(2);
   if(W<2 || W>4 || S!=W-1 || state.size(1)!=C || weight.size(0)!=C)
     throw std::invalid_argument("KDA causal convolution requires matching width 2..4 and state window");
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  {
+    auto result=at::empty(input.sizes(),input.options());
+    native_moe::kda_conv(input, weight, state, indices, {}, {}, result, 1);
+    return result;
+  }
+#endif
   auto x=input.unsqueeze(-1), out=at::empty_like(x);
   TritonLaunchArgs t;
   t.pointer(x).pointer(weight).none().pointer(state).none().pointer(indices).none()

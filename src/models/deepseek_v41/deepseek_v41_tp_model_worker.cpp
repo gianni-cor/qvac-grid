@@ -452,7 +452,12 @@ DeepseekV41TpModelWorker::DeepseekV41TpModelWorker(Config args) {
         kFuseAllreduceMaxBatchSize,n("hidden_size"),2) : FlashinferWorkspacePreflight{};
     const auto votes=group_->all_gather_bytes({static_cast<std::uint8_t>(eligible && preflight.proceed)});
     if(std::all_of(votes.begin(),votes.end(),[](const auto& vote){return vote.front()!=0;})) {
-      group_->set_flashinfer_allreduce(kernels_->flashinfer_module("trtllm_comm").path,args.rendezvous,
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+      const std::string module = "builtin:trtllm_comm";
+#else
+      const auto module = kernels_->flashinfer_module("trtllm_comm").path;
+#endif
+      group_->set_flashinfer_allreduce(module,args.rendezvous,
           kFuseAllreduceMaxBatchSize,n("hidden_size"));
       apply_flashinfer_allreduce_tuning(*group_,*kernels_,"V4.1 collective");
     } else {

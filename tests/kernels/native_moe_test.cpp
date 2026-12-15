@@ -1,0 +1,807 @@
+#include "qvac_grid/kernels/native_moe.h"
+#include "qvac_grid/kernels/topk_ops.h"
+#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/layers/quantization/nvfp4_marlin.h"
+#include <ATen/ATen.h>
+#include <iostream>
+#include "qvac_grid/kernels/aot_kernel_package.h"
+#include "qvac_grid/kernels/package_kernels.h"
+#include "qvac_grid/kernels/deep_gemm_aot.h"
+#include "qvac_grid/model_loader/kernel_manifest.h"
+namespace {
+using namespace qvac_grid::native_moe;
+void compare(const char* label, const Tensor& actual, const Tensor& ref, double tolerance = 0) {
+  const auto error = (actual.to(at::kFloat) - ref.to(at::kFloat)).abs().max().item<float>();
+  std::cout << label << " max_abs=" << error << std::endl;
+  TORCH_CHECK(error <= tolerance, label, " error ", error);
+}
+}  // namespace
+
+int main(int argc, char** argv) try {
+  using namespace qvac_grid::native_moe;
+  at::manual_seed(7);
+  const auto f = at::TensorOptions().device(at::kCUDA).dtype(at::kFloat);
+  const auto b = f.dtype(at::kBFloat16);
+  // This tie distinguishes residual-first rounding from contracting the
+  // residual term into the rounded branch. Exercise both launch layouts.
+  for (int n : {7, 129}) {
+    auto x = at::full({n, 5120}, 1.5078125f, b);
+    auto r = at::full({n, 4, 5120}, -1.078125f, b);
+    auto p = at::full({n, 4}, 0.691612720489502f, f);
+    auto c = at::zeros({n, 4, 4}, f);
+    c.select(1, 0).fill_(0.9584522843360901f);
+    auto out = at::empty_like(r);
+    mhc_post(x, r, p, c, out);
+    compare("mhc_post_rounding", out, at::full_like(out, 0.00946044921875f));
+  }
+  for (int h : {64, 128, 512, 1024, 4096, 5120, 7168}) {
+    auto x = at::randn({17, h + 8}, b).narrow(1, 0, h);
+    auto w = at::randn({h}, b);
+    auto out = at::empty({17, h}, b);
+    auto rms = [&](const Tensor& t) {
+      return (t * at::rsqrt(t.square().mean(-1, true) + 1e-6) * w.to(at::kFloat)).to(at::kBFloat16);
+    };
+    norm(x, w, out, 1e-6);
+    compare("rms", out, rms(x.to(at::kFloat)), 0.03125);
+    auto res = at::randn({17, h}, b);
+    auto sum = x.to(at::kFloat) + res.to(at::kFloat);
+    auto hidden = x.contiguous();
+    norm(hidden, w, hidden, 1e-6, res);
+    compare("fused", hidden, rms(sum), 0.03125);
+    compare("residual", res, sum.to(at::kBFloat16));
+    auto bias = at::randn({h}, f);
+    auto gain = at::randn({h}, f);
+    norm(x, gain, out, 1e-6, {}, bias);
+    compare("layer", out, at::layer_norm(x.to(at::kFloat), {h}, gain, bias, 1e-6).to(at::kBFloat16), 0.03125);
+  }
+  for (int group : {64, 128})
+    for (bool round : {false, true}) {
+      auto x = at::randn({37, group}, b);
+      x[0].zero_();
+      auto q = at::empty_like(x, b.dtype(at::kFloat8_e4m3fn));
+      auto s = at::empty({37, 1}, f);
+      quantize(x, q, s, group, round);
+      auto expected = at::amax(x.to(at::kFloat).abs(), {1}, true).clamp_min(1.e-4) * (1.f / 448.f);
+      // LibTorch's CUDA exp2 reference can invoke NVRTC. Use the CPU for
+      // this small reference vector so even the test needs no JIT.
+      if (round) expected = at::exp2(at::ceil(at::log2(expected.cpu()))).to(x.device());
+      compare("scales", s, expected, 1.e-8);
+      compare("e4m3", q, (x.to(at::kFloat) / expected).clamp(-448, 448).to(at::kFloat8_e4m3fn));
+    }
+  for (int top : {8, 6}) for (int h : {512, 4096, 5120}) {
+    auto ids = at::randint(-3, 3 * top, {3, top}, f.dtype(at::kInt));
+    ids[0].fill_(-1);
+    auto data = at::randn({3 * top, h}, b);
+    auto out = at::empty({3, h}, b);
+    auto weights = at::rand({3, top}, f);
+    auto masked = weights.masked_fill(ids < 0, 0.f).unsqueeze(-1);
+    auto gathered = data.index_select(0, ids.flatten().clamp_min(0)).view({3, top, h});
+    auto ref = (gathered.to(at::kFloat) * masked).sum(1);
+    reduce_experts(data, ids, weights, out, 2.5f, true);
+    compare("packed", out, (ref * 2.5f).to(at::kBFloat16), 0.03125);
+    auto shared = at::randn_like(out);
+    reduce_experts(data, ids, weights, out, 1.f, true, shared);
+    compare("shared", out, ref.to(at::kBFloat16) + shared, 0.03125);
+    auto routed = at::empty_like(out);
+    reduce_experts(data, ids, weights, routed, 1.f, true);
+    compare("shared_bf16_boundary", out, routed + shared);
+    reduce_experts(gathered, ids, weights, out, 2.5f, false);
+    compare("indexed", out, (gathered.to(at::kFloat) * (masked * 2.5f)).sum(1).to(at::kBFloat16), 0.03125);
+  }
+  for (int h : {4096, 5120}) {
+    const int n = h == 5120 ? 129 : 7, splits = 4;
+    auto x = at::randn({n, h}, b), r = at::randn({n, 4, h}, b);
+    auto p = at::rand({n, 4}, f), c = at::rand({n, 4, 4}, f);
+    auto cur = at::empty_like(r);
+    mhc_post(x, r, p, c, cur);
+    auto ref = p.unsqueeze(2) * x.to(at::kFloat).unsqueeze(1);
+    for (int j = 0; j < 4; ++j)
+      ref = at::addcmul(ref, c.select(1, j).unsqueeze(-1), r.select(1, j).to(at::kFloat).unsqueeze(1));
+    compare("mhc_post", cur, ref.to(at::kBFloat16), 0.03125);
+    auto fn = at::randn({24, h * 4}, f) * 0.001;
+    auto dot = at::empty({splits, n, 24}, f), sq = at::empty({splits, n}, f);
+    mhc_dot(cur, fn, dot, sq);
+    auto flat = cur.flatten(1).to(at::kFloat);
+    compare("mhc_dot", dot.sum(0), at::mm(flat, fn.t()), 0.0001);
+    compare("mhc_square", sq.sum(0) / (4 * h), flat.square().mean(1), 0.00001);
+    if (h == 4096) {
+      // The four residual streams share each hidden-axis slice. Splitting
+      // their flattened storage instead gives a different FP32 reduction.
+      for (int parts : {4, 8}) {
+        auto updated = at::empty_like(r), projection = at::empty({parts, n, 24}, f);
+        auto square = at::empty({parts, n}, f);
+        mhc_post_project(x, r, p, c, fn, updated, projection, square);
+        TORCH_CHECK(updated.equal(cur), "fused mHC residual rounding");
+        auto slices = cur.to(at::kFloat).view({n, 4, parts, h / parts}).permute({2, 0, 1, 3}).flatten(2);
+        auto weights = fn.view({24, 4, parts, h / parts}).permute({2, 0, 1, 3}).flatten(2);
+        compare("fused mHC projection", projection, at::bmm(slices, weights.transpose(1, 2)), 0.0001);
+        compare("fused mHC square", square / (4 * h / parts), slices.square().mean(2), 0.00001);
+      }
+    }
+    auto scale = at::rand({3}, f), base = at::randn({24}, f);
+    auto w = at::randn({h}, b);
+    auto layer = at::empty_like(x), pre = at::empty_like(p);
+    auto v = dot.sum(0) * at::rsqrt(sq.sum(0).unsqueeze(1) / (4 * h) + 1.e-6);
+    auto pre_ref = at::sigmoid(v.narrow(1, 0, 4) * scale[0] + base.narrow(0, 0, 4)) + 1.e-6;
+    auto post_ref = at::sigmoid(v.narrow(1, 4, 4) * scale[1] + base.narrow(0, 4, 4)) * 2;
+    auto matrix =
+        at::softmax((v.narrow(1, 8, 16) * scale[2] + base.narrow(0, 8, 16)).view({n, 4, 4}), 2) + 1.e-6;
+    for (int k = 0; k < 20; ++k) {
+      if (k) matrix /= matrix.sum(2, true) + 1.e-6;
+      matrix /= matrix.sum(1, true) + 1.e-6;
+    }
+    mhc_mix(v, {}, {}, scale, base, {}, pre, p, c, 0.f, 1.e-6, 2.f, 20);
+    compare("sinkhorn_pre", pre, pre_ref, 1.e-6);
+    compare("sinkhorn_post", p, post_ref, 1.e-6);
+    compare("sinkhorn_mix", c, matrix, 1.e-6);
+    mhc_stats(dot, sq, scale, base, pre, p, c, h, 1.e-6, 1.e-6, 20);
+    compare("mhc_stats_pre", pre, pre_ref, 1.e-6);
+    compare("mhc_stats_post", p, post_ref, 1.e-6);
+    compare("mhc_stats_mix", c, matrix, 1.e-6);
+    mhc_stats(dot, sq, scale, base, pre, p, c, h, 1.e-6, 1.e-6, 20, true);
+    compare("split_stats_pre", pre, pre_ref, 1.e-6);
+    compare("split_stats_post", p, post_ref, 1.e-6);
+    compare("split_stats_mix", c, matrix, 1.e-6);
+    mhc_mix(dot, sq, cur, scale, base, w, layer, p, c, 1.e-6, 1.e-6, 2.f, 20);
+    compare("mhc_post_gate", p, post_ref, 1.e-6);
+    compare("mhc_matrix", c, matrix, 1.e-6);
+    auto mixed = (pre_ref.unsqueeze(2) * cur.to(at::kFloat)).sum(1);
+    auto inv = at::rsqrt(mixed.square().mean(1, true) + 1.e-6);
+    compare("mhc_input", layer,
+            (mixed.to(at::kBFloat16).to(at::kFloat) * inv * w.to(at::kFloat)).to(at::kBFloat16), 0.03125);
+  }
+  for (int n : {1, 7, 32, 63, 64}) {
+    for (int block : {4, 16, 64}) {
+      auto ids = at::randint(-1, 5, {n}, f.dtype(at::kInt));
+      ids[0].fill_(-1);
+      auto sorted = at::empty({n * block}, ids.options());
+      auto experts = at::empty_like(ids), count = at::empty({2}, ids.options());
+      align_small(ids, sorted, experts, count, block);
+      auto host = ids.cpu();
+      std::vector<int> order, blocks;
+      int inactive = 0;
+      for (int expert = -1; expert < 5; ++expert) {
+        for (int i = 0; i < n; ++i)
+          if (host.data_ptr<int>()[i] == expert) order.push_back(i);
+        while (order.size() % block) order.push_back(n);
+        blocks.resize(order.size() / block, expert);
+        if (expert == -1) inactive = blocks.size();
+      }
+      TORCH_CHECK(count[0].item<int>() == int(order.size()) && count[1].item<int>() == inactive);
+      TORCH_CHECK(at::equal(sorted.narrow(0, 0, order.size()).cpu(), at::tensor(order)));
+      TORCH_CHECK(at::equal(experts.narrow(0, 0, blocks.size()).cpu(), at::tensor(blocks)));
+    }
+  }
+  auto map = at::tensor({1, -1, 0, 2, -1, 3}, f.dtype(at::kInt));
+  auto x = at::randn({3, 5120}, b);
+  auto packed = at::empty({4, 5120}, b);
+  permute(x, packed, map, 2);
+  compare("permute", packed, at::stack({x[1], x[0], x[1], x[2]}));
+  auto gate = (at::randn({37, 4616}, b) * 12).narrow(1, 0, 4608);
+  auto down = at::empty({37, 2304}, b);
+  activate(gate, down, 10.f);
+  auto silu = at::silu(gate.narrow(1, 0, 2304).to(at::kFloat).clamp_max(10)).to(at::kBFloat16);
+  compare("silu", down, silu * gate.narrow(1, 2304, 2304).clamp(-10, 10), 0.015625);
+  for (int valid : {0, 7, 37}) {
+    auto padded = at::full_like(down, -777);
+    auto count = at::full({1}, valid, f.dtype(at::kInt));
+    activate(gate, padded, 10.f, count);
+    TORCH_CHECK(at::equal(padded.narrow(0, 0, valid), down.narrow(0, 0, valid)));
+    TORCH_CHECK(padded.narrow(0, valid, 37 - valid).eq(-777).all().item<bool>());
+  }
+  auto counts = at::zeros({8}, f.dtype(at::kLong));
+  const int64_t host_counts[] = {0, 3, 7, 9, 13, 16, 19, 33};
+  token_counts(counts, host_counts, 8);
+  TORCH_CHECK(at::equal(counts.cpu(), at::from_blob(const_cast<int64_t*>(host_counts), {8}, at::kLong)));
+  auto rows = at::randn({8, 5120}, b);
+  auto global = at::zeros({16, 5120}, b);
+  copy_rows(global, rows, counts[1], counts[2], false);
+  auto local = at::full_like(rows, -777);
+  copy_rows(local, global, counts[1], counts[2], true);
+  rows[7].zero_();
+  compare("dp_copy", local, rows);
+  copy_rows(local, global, counts[5], counts[0], true);
+  TORCH_CHECK(local.eq(0).all().item<bool>());
+  local.fill_(1);
+  copy_rows(local, global, counts[4], counts[2], true);
+  TORCH_CHECK(at::equal(local.narrow(0, 0, 3), global.narrow(0, 13, 3)));
+  TORCH_CHECK(local.narrow(0, 3, 5).eq(0).all().item<bool>());
+  auto loc = at::tensor({0, 5, 4, 3, 2, 1, 7, 6}, f.dtype(at::kInt));
+  auto kv = at::zeros_like(rows, b.dtype(at::kFloat8_e4m3fn));
+  cache_latent(kv, rows, loc, 5120);
+  auto expected = rows.index_select(0, loc);
+  expected[0].zero_();
+  compare("latent", kv, expected.to(at::kFloat8_e4m3fn));
+  auto kc = at::zeros_like(kv), vc = at::zeros_like(kv);
+  auto committed = at::tensor({2, 3}, loc.options());
+  cache_prefix(rows, rows, kc, vc, loc.view({2, 4}), committed, 5120, 2.f, 4.f, true, false);
+  auto valid = at::tensor({0, 1, 4, 5, 6}, loc.options());
+  expected.zero_();
+  expected.index_copy_(0, loc.index_select(0, valid).to(at::kLong), rows.index_select(0, valid));
+  compare("prefix_k", kc, (expected / 2).to(at::kFloat8_e4m3fn));
+  compare("prefix_v", vc, (expected / 4).to(at::kFloat8_e4m3fn));
+  {
+    auto i32 = f.dtype(at::kInt), i64 = f.dtype(at::kLong);
+    auto table = at::arange(32, i32).view({2, 16});
+    auto bonus = at::tensor({10, 11}, i64), prefix = at::tensor({3, 15}, i64),
+         requests = at::tensor({1, 0}, i64);
+    auto ids = at::empty({2, 4}, i64), pos = at::empty_like(ids), slots = at::empty_like(ids);
+    draft_prepare(bonus, prefix, requests, table, ids, pos, slots, 99);
+    compare("draft_ids", ids.flatten(), at::tensor({10, 99, 99, 99, 11, 99, 99, 99}, i64));
+    compare("draft_pos", pos.flatten(), at::tensor({3, 4, 5, 6, 15, 16, 17, 18}, i64));
+    compare("draft_slots", slots.flatten(), at::tensor({19, 20, 21, 22, 15, 0, 0, 0}, i64));
+    auto x = at::tensor({1, 2, 3, 4, 5, 6, 7, 8}, i64).view({2, 4});
+    auto y = at::tensor({2, 3, 4, 9, 6, 1, 8, 2}, i64).view({2, 4});
+    auto accepted = at::empty({2}, i32), commit = at::empty_like(accepted), next = at::empty_like(prefix);
+    draft_accept(x, y, accepted, commit, bonus, ids, prefix, next);
+    compare("draft_accepted", accepted, at::tensor({3, 1}, i32));
+    compare("draft_commit", commit, at::tensor({4, 2}, i32));
+    compare("draft_next", next, at::tensor({7, 17}, i64));
+    compare("draft_tokens", ids.flatten(), at::tensor({2, 3, 4, 9, 6, 1, 8, 0}, i64));
+    auto hidden = at::randn({8, 512}, b), delta = at::randn({8, 2, 32}, b), base = at::randn({2, 512}, b);
+    auto out = at::empty_like(hidden);
+    draft_conv(hidden, delta, base, out, 4, 16, 2);
+    auto prev = at::roll(hidden, {1}, {0});
+    prev[0].zero_();
+    prev[4].zero_();
+    auto coef = delta.to(at::kFloat).repeat_interleave(16, 2) + base.to(at::kFloat);
+    compare("draft_conv", out, (coef.select(1, 0) * hidden + coef.select(1, 1) * prev).to(at::kBFloat16));
+    auto scores = at::zeros({2, 7, 16, 16}, f);
+    auto candidates = at::arange(2 * 7 * 16, i64).view({2, 7, 16});
+    auto uniforms = at::full({2, 7}, 0.55, f), temp = at::ones({2}, f);
+    auto greedy = at::tensor({1, 0}, i32).to(at::kBool);
+    auto chosen = at::empty({2, 7}, i64), prob = at::empty({2, 7, 16}, f);
+    scores[0][0][0][2].fill_(3);
+    scores[0][1][2][4].fill_(3);
+    draft_walk(scores, candidates, uniforms, temp, greedy, chosen, prob);
+    compare("draft_greedy", chosen[0], at::tensor({2, 20, 32, 48, 64, 80, 96}, i64));
+    compare("draft_sample", chosen[1], candidates[1].select(1, 8));
+    compare("draft_prob", prob.sum(-1), at::ones({2, 7}, f));
+  }
+  {
+    auto i32 = f.dtype(at::kInt), i64 = f.dtype(at::kLong);
+    auto pages = at::tensor({4, 5, 6, 7, 8, 9, 10, 11}, i32).view({2, 4});
+    auto offsets = at::tensor({0, 1}, i32), sizes = at::ones({2}, i32);
+    auto starts = at::tensor({0, 2}, i32), lengths = at::tensor({2, 1}, i32);
+    auto pooled = at::tensor({3, 4, 68}, i32), concat = at::empty_like(offsets);
+    auto ks = at::empty_like(pooled), ke = at::empty_like(pooled);
+    pool_layout(pages, offsets, sizes, starts, lengths, pooled, concat, ks, ke, 4);
+    compare("pool_pages", concat, at::tensor({1, 2}, i32));
+    compare("pool_start", ks, at::tensor({0, 0, 64}, i32));
+    compare("pool_end", ke, at::tensor({3, 4, 128}, i32));
+    auto tk = at::zeros({2, 12, 128}, b), ts = at::zeros_like(tk);
+    auto k = at::randn({8, 128}, b), s = at::randn_like(k), ape = at::randn({4, 128}, f);
+    auto buf = at::zeros({3, 64 * 132}, f.dtype(at::kByte)), dest = at::tensor({64, 65}, i64);
+    auto req = at::ones({2}, i64);
+    pool_scatter(tk, ts, k, s, req, at::tensor({0, 4}, i32), at::tensor({0, 4}, i64), lengths, 4);
+    compare("pool_scatter", tk[1].narrow(0, 0, 2), k.narrow(0, 0, 2));
+    pool_extend(tk, ts, k, s, req, lengths, at::tensor({2, 5}, i64), at::tensor({0, 4}, i32), ape, buf, dest,
+                true);
+    auto keys = at::empty({2, 128}, buf.options()), scales = at::empty({2}, f);
+    pool_gather(buf, at::ones({1}, i32), keys, scales);
+    auto vals = (at::softmax(s.view({2, 4, 128}).to(at::kFloat) + ape, 1) * k.view({2, 4, 128})).sum(1);
+    auto rot = vals.to(at::kBFloat16).to(at::kFloat);
+    for (int d = 1; d < 128; d *= 2) {
+      auto halves = rot.view({-1, 2, d});
+      auto a = halves.select(1, 0), z = halves.select(1, 1);
+      rot = at::stack({a + z, a - z}, 1).reshape({2, 128});
+    }
+    rot = (rot / std::sqrt(128.f)).to(at::kBFloat16).to(at::kFloat);
+    compare("pool_fp8", keys.view(at::kFloat8_e4m3fn), (rot / scales.unsqueeze(1)).to(at::kFloat8_e4m3fn));
+    auto ws = at::empty({1}, i32), first = at::empty_like(ws), requests = at::empty({1}, i64);
+    auto loc = at::empty({1, 2}, i64), seq = at::empty({8}, i32), pl = at::empty_like(seq);
+    pool_plan(at::zeros_like(ws), at::ones_like(requests), pages.repeat_interleave(4, 0), requests, ws, first,
+              loc, seq, pl, 8, 4);
+    compare("pool_dest", loc.flatten(), dest);
+    compare("pool_lengths", pl, at::tensor({0, 0, 0, 1, 1, 1, 1, 2}, i32));
+    auto spec = at::zeros_like(buf);
+    pool_commit(tk, ts, k, s, requests, ws, first, loc, at::ones({8}, i64), {}, ape, spec, 8, true);
+    compare("pool_commit", spec, buf);
+  }
+  {
+    auto i32 = f.dtype(at::kInt), i64 = f.dtype(at::kLong);
+    auto seq = at::tensor({5, 128}, i32), req = at::tensor({1, 0}, i64);
+    auto full = at::empty_like(seq), cu = at::empty({3}, i32);
+    auto table = at::arange(512, i32).view({2, 256});
+    auto pages = at::zeros({16, 256}, i32), real = at::zeros({16, 4}, i32);
+    auto expanded = at::empty({16}, i32), dsa = at::empty_like(expanded), sum = at::empty({17}, i32);
+    dsa_verify(seq, req, table, full, cu, pages, expanded, dsa, sum, real, 2, 8, 4, 64, 2);
+    compare("verify_cu", cu, at::tensor({0, 13, 149}, i32));
+    compare("verify_real", real[8], at::arange(4, i32));
+    compare("verify_tail", dsa.slice(0, 8), at::tensor({65, 66, 67, 64, 65, 66, 67, 64}, i32));
+    compare("verify_indptr", sum.slice(0, 1), dsa.cumsum(0));
+    auto lens = at::tensor({6, 7, 3, 4}, i32);
+    auto requests = at::tensor({1, 1, 0, 0}, i64), valid = at::tensor({0, 3}, i64);
+    auto map = at::arange(512, i64) + 100, loc = at::tensor({4, 6, 8, 10}, i64);
+    auto indices = at::zeros({4, 6}, i32), lengths = at::zeros_like(lens);
+    dspark_window(lens, requests, valid, table, map, loc, indices, lengths, 2, 4);
+    compare("dspark_window", indices[0], at::tensor({359, 360, 104, 106, -1, -1}, i32));
+    compare("dspark_lengths", lengths, at::full({4}, 4, i32));
+    auto r = at::randn({8, 4, 5120}, b), pre = at::rand({8, 4}, f);
+    auto layer = at::empty({8, 5120}, b);
+    hc_combine(r, pre, layer);
+    compare("ds_combine", layer, (r * pre.unsqueeze(2)).sum(1).to(at::kBFloat16), 0.015625);
+    auto fused = at::empty_like(layer);
+    auto gamma = at::ones({5120}, b);
+    hc_combine(r, pre, fused, gamma, 1.e-6);
+    norm(layer, gamma, layer, 1.e-6);
+    compare("ds_combine_norm", fused, layer);
+    auto kv = at::randn({8, 3, 512}, b), gain = at::randn({3, 128}, b);
+    auto eps = at::full({3}, 1.e-6, f), pos = at::arange(8, i64);
+    auto kvout = at::empty({3, 16, 2, 128}, b).narrow(1, 0, 8), vo = at::empty_like(kvout);
+    auto angle = at::randn({8, 64}, f);
+    auto lut = at::cat({angle.cos(), angle.sin()}, 1);
+    stacked_rope(kv, gain, eps, lut, pos, kvout, vo, 128);
+    auto key = kv.narrow(2, 0, 256).reshape({8, 3, 2, 128}).transpose(0, 1).to(at::kFloat);
+    key = key * at::rsqrt(key.square().mean(-1, true) + 1.e-6) * gain.view({3, 1, 1, 128});
+    auto a = key.narrow(3, 0, 64), z = key.narrow(3, 64, 64);
+    auto c = angle.cos().view({1, 8, 1, 64}), s = angle.sin().view({1, 8, 1, 64});
+    compare("stacked_rope", kvout, at::cat({a * c - z * s, z * c + a * s}, 3).to(at::kBFloat16), 0.03125);
+    compare("stacked_v", vo, kv.narrow(2, 256, 256).reshape({8, 3, 2, 128}).transpose(0, 1));
+    auto qkv = at::randn({8, 4 * 128}, b);
+    auto before = qkv.clone();
+    table_rope(qkv, gain[0], gain[1], lut, pos, {}, 2, 1, 128, 1.e-6, true);
+    compare("qk_v", qkv.narrow(1, 384, 128), before.narrow(1, 384, 128));
+    for (int h = 0; h < 3; ++h) {
+      auto q = before.narrow(1, 128 * h, 128).to(at::kFloat);
+      q = (q * at::rsqrt(q.square().mean(-1, true) + 1.e-6) * gain[h == 2 ? 1 : 0])
+              .to(at::kBFloat16)
+              .to(at::kFloat);
+      auto x1 = q.narrow(1, 0, 64), x2 = q.narrow(1, 64, 64);
+      auto y = at::cat({x1 * angle.cos() - x2 * angle.sin(), x2 * angle.cos() + x1 * angle.sin()}, 1);
+      compare("qk_rope", qkv.narrow(1, 128 * h, 128), y.to(at::kBFloat16), 0.03125);
+    }
+  }
+  {
+    const int n = 8, h = 2, d = 128;
+    auto i32 = f.dtype(at::kInt), i64 = f.dtype(at::kLong);
+    auto seq = at::tensor({0, n}, i32), slots = at::ones({1}, i32), rows = at::zeros({1}, i32);
+    auto q = at::randn({1, n, h, d}, b), k = at::randn_like(q), v = at::randn_like(q);
+    auto a = at::randn({n, h * d}, b), beta = at::randn({n, h}, b);
+    auto al = at::rand({h}, f), dt = at::randn({h, d}, f);
+    auto state = at::randn({3, h, d, d}, f) * 0.1;
+    auto saved = state.clone(), out = at::empty_like(v);
+    auto rv = at::empty({1, h, 16, d}, b), rk = at::empty_like(rv);
+    auto gate = at::empty({1, h, 16, d}, f), rates = at::empty({1, h, 16}, f);
+    kda(q, k, v, a, beta, al, dt, state, slots, seq, out, true, -5.f, rows, {}, rv, rk, gate, rates, {}, {});
+    compare("kda_verify_state", state, saved);
+    // Two short sequences use the scalar replay path individually. Pack
+    // them with empty rows and reversed ring IDs to exercise the fast path.
+    {
+      auto verify = [&](bool packed) {
+        auto result = at::zeros_like(out);
+        auto vals = at::zeros({2, h, 16, d}, b), keys = at::zeros_like(vals);
+        auto gates = at::zeros({2, h, 16, d}, f), rates = at::zeros({2, h, 16}, f);
+        auto run = [&](int start, int count, at::Tensor ids, at::Tensor offsets, at::Tensor rings) {
+          kda(q.narrow(1, start, count), k.narrow(1, start, count), v.narrow(1, start, count),
+              a.narrow(0, start, count), beta.narrow(0, start, count), al, dt, state, ids, offsets,
+              result.narrow(1, start, count), true, -5.f, rings, {}, vals, keys, gates, rates, {}, {});
+        };
+        if (packed) {
+          run(0, n, at::tensor({1, -1, 2, -1}, i64), at::tensor({0, 3, 3, n, n}, i32),
+              at::tensor({1, -1, 0, -1}, i64));
+        } else {
+          run(0, 3, slots, at::tensor({0, 3}, i32), at::ones({1}, i32));
+          run(3, n - 3, at::tensor({2}, i32), at::tensor({0, n - 3}, i32), rows);
+        }
+        TORCH_CHECK(at::equal(state, saved), "verification committed state before acceptance");
+        return std::vector<at::Tensor>{result, vals, keys, gates, rates};
+      };
+      auto individual = verify(false), packed = verify(true);
+      for (size_t i = 0; i < packed.size(); ++i)
+        TORCH_CHECK(at::equal(individual[i], packed[i]), "ragged KDA verification mismatch at ", i);
+    }
+    auto ref = state[1].clone(), tracked = ref.clone();
+    for (int t = 0; t < n; ++t) {
+      auto g = -5.f * at::sigmoid(at::exp(al).view({h, 1}) * (a[t].view({h, d}) + dt));
+      auto kt = k[0][t].to(at::kFloat), qt = q[0][t].to(at::kFloat);
+      kt *= at::rsqrt(kt.square().sum(-1, true) + 1.e-6);
+      qt *= at::rsqrt(qt.square().sum(-1, true) + 1.e-6) / std::sqrt(128.f);
+      ref *= at::exp(g).unsqueeze(1);
+      auto update = (v[0][t].to(at::kFloat) - (ref * kt.unsqueeze(1)).sum(-1)) *
+                    at::sigmoid(beta[t].to(at::kFloat)).unsqueeze(1);
+      ref += update.unsqueeze(2) * kt.unsqueeze(1);
+      if (t == 2) tracked = ref.clone();
+      compare("kda_output", out[0][t], (ref * qt.unsqueeze(1)).sum(-1).to(at::kBFloat16), 0.0005);
+    }
+    kda_fold(state.unsqueeze(0), rv.unsqueeze(0), rk.unsqueeze(0), gate.unsqueeze(0), rates.unsqueeze(0),
+             slots, at::tensor({n}, i32), at::tensor({2}, i64), at::tensor({2}, i64));
+    compare("kda_committed", state[1], ref, 1.e-5);
+    compare("kda_tracked", state[2], tracked, 1.e-5);
+    {
+      auto prefill = at::empty_like(out), work = saved.clone();
+      kda(q, k, v, a, beta, al, dt, work, slots, seq, prefill, true, -5.f, {}, {}, {}, {}, {}, {}, {}, {});
+      compare("kda_prefill_state", work[1], ref, 1.e-5);
+      compare("kda_prefill_output", prefill, out);
+      TORCH_CHECK(at::equal(work[1], state[1]), "committed KDA state differs from full replay");
+      for (int accepted = 1; accepted < n; ++accepted) {
+        auto folded = saved.clone(), direct = saved.clone();
+        kda_fold(folded.unsqueeze(0), rv.unsqueeze(0), rk.unsqueeze(0), gate.unsqueeze(0),
+                 rates.unsqueeze(0), slots, at::tensor({accepted}, i32), {}, {});
+        kda(q.narrow(1, 0, accepted), k.narrow(1, 0, accepted), v.narrow(1, 0, accepted),
+            a.narrow(0, 0, accepted), beta.narrow(0, 0, accepted), al, dt, direct, slots,
+            at::tensor({0, accepted}, i32), prefill.narrow(1, 0, accepted), true, -5.f,
+            {}, {}, {}, {}, {}, {}, {}, {});
+        TORCH_CHECK(at::equal(folded, direct), "KDA state mismatch at accepted length ", accepted);
+        TORCH_CHECK(at::equal(prefill.narrow(1, 0, accepted), out.narrow(1, 0, accepted)),
+                    "KDA verification mismatch at accepted length ", accepted);
+      }
+    }
+    auto conv = at::randn({3, 128, 3}, b), old = conv.clone();
+    auto input = at::randn({8, 128}, b), w = at::randn({128, 4}, b), result = at::empty_like(input);
+    auto windows = at::empty({1, 8, 128, 3}, b);
+    kda_conv(input, w, conv, slots, windows, rows, result, 8);
+    auto sequence = at::cat({old[1].t(), input}, 0).to(at::kFloat);
+    auto cs = (sequence.unfold(0, 4, 1) * w).sum(-1);
+    compare("conv", result, at::silu(cs).to(at::kBFloat16), 0.015625);
+    conv_scatter(windows.unsqueeze(0), conv.unsqueeze(0), slots, at::tensor({5}, i64), at::tensor({2}, i64),
+                 at::tensor({2}, i64), 1, 1);
+    compare("conv_committed", conv[1], sequence.narrow(0, 6, 3).t());
+    compare("conv_tracked", conv[2], sequence.narrow(0, 3, 3).t());
+    auto gain = at::randn({128}, b);
+    auto y = result.to(at::kFloat);
+    gated_norm(result, input, gain, 1.e-6, false);
+    compare("gated_norm", result,
+            (y * at::rsqrt(y.square().mean(1, true) + 1.e-6) * gain * at::silu(input.to(at::kFloat)))
+                .to(at::kBFloat16),
+            0.03125);
+  }
+  {
+    auto i32 = f.dtype(at::kInt), i64 = f.dtype(at::kLong);
+    auto x = at::randn({8, 128}, b), w = at::randn({128, 4}, f);
+    auto hist = at::randn({2, 128, 3}, b), old = hist[1].clone(), out = at::empty_like(x);
+    auto slots = at::ones({1}, i32), starts = at::tensor({0, 8}, i32);
+    kda_prompt(x.t(), w, hist, slots, slots.to(at::kBool), starts, {}, out.t(), 8);
+    auto seq = at::cat({old.t(), x}, 0).to(at::kFloat);
+    compare("prompt_conv", out, at::silu((seq.unfold(0, 4, 1) * w).sum(-1)).to(at::kBFloat16), 0.015625);
+    compare("prompt_history", hist[1], x.narrow(0, 5, 3).t());
+    auto logits = at::randn({3, 2048}, b), bias = at::randn_like(logits), store = at::empty({3, 2048}, f);
+    auto partial = at::empty({3, 2, 2}, f), result = at::empty({3}, i64);
+    logits[0][0] = 42;
+    logits[1][2000] = 100;
+    markov(logits, bias, store, at::zeros({3}, f), at::zeros({1}, i64), partial, 42, 0, 0, 2000, 0, true,
+           true);
+    markov_finish(partial.view({3, 4}), result);
+    auto ref = logits.to(at::kFloat) + bias.to(at::kFloat);
+    compare("markov_logits", store.narrow(1, 0, 2000), ref.narrow(1, 0, 2000));
+    compare("markov_argmax", result, ref.narrow(1, 0, 2000).argmax(1));
+    auto cand = at::tensor({1, 2, 3, 4, 5, 6}, i64).view({2, 3});
+    auto y = at::tensor({2, 7, 9, 5, 6, 8}, i64);
+    auto count = at::empty({2}, i32), bonus = at::empty({2}, i64), tokens = at::empty_like(cand);
+    dspark_verify(cand, y, count, bonus, {});
+    dspark_verify(cand, {}, count, bonus, tokens);
+    compare("dspark_verified", tokens, at::tensor({2, 7, 0, 5, 6, 8}, i64).view({2, 3}));
+    auto ids = at::tensor({1, 3, 7}, i64), pos = at::arange(3, i32);
+    auto history = at::zeros({2, 3}, i32), saved = at::empty({3, 4}, i32);
+    auto hashes = at::empty({3, 1, 3}, i64), loc = at::ones_like(ids), begin = at::zeros({1}, i32);
+    engram_hash(ids, pos, slots, begin, loc, history, at::arange(8, i64), at::ones({1, 4}, i64),
+                at::full({1, 3, 1}, 97, i64), at::zeros({1, 3}, i64), hashes, saved, 3, 0, false);
+    compare("engram_hash", hashes.view({-1}), at::tensor({1, 1, 1, 2, 2, 2, 4, 5, 5}, i64));
+    engram_commit(history, saved, slots, begin, at::tensor({3}, i32), loc);
+    compare("engram_history", history[1], ids);
+    auto packed = at::full({1, 16}, 0x92, f.dtype(at::kByte)),
+         scale = at::full({1, 1}, 128, f.dtype(at::kByte));
+    auto vals = at::empty({3, 32}, b);
+    engram_gather(packed, scale, ids, {}, vals, 3);
+    compare("engram_mxfp4", vals[1], at::tensor({2, -1}, i32).repeat({16}));
+    compare("engram_shard", vals[2], at::zeros_like(vals[2]));
+    auto fp8 = at::arange(256, f).remainder(8).sub(4).view({1, 256}).to(at::kFloat8_e4m3fn);
+    auto vec = at::empty({3, 256}, b);
+    engram_gather(fp8, at::full({1, 8}, 128, f.dtype(at::kByte)), ids, at::tensor({1, 2, 0}, i64), vec, 3);
+    compare("engram_fp8_permute", vec[2], fp8.to(at::kFloat)[0] * 2);
+    compare("engram_fp8_shard", vec.narrow(0, 0, 2), at::zeros({2, 256}, b));
+    auto residual = at::randn({3, 4, 128}, b), kv = at::randn({3, 5, 128}, b), gain = at::ones({4, 128}, b);
+    auto gated = at::empty_like(residual);
+    engram_gate(residual, kv.view({3, -1}), gain, gain, ids, gated, 1.e-6, 1.e-6, 3);
+    compare("engram_image", gated[1], residual[1]);
+    auto xf = residual.to(at::kFloat), kf = kv.narrow(1, 0, 4).to(at::kFloat);
+    auto dot = (xf * kf).sum(-1, true) * at::rsqrt(xf.square().mean(-1, true) + 1.e-6) *
+               at::rsqrt(kf.square().mean(-1, true) + 1.e-6) / std::sqrt(128.f);
+    auto g = at::sigmoid(at::sign(dot) * at::sqrt(at::clamp_min(at::abs(dot), 1.e-6)));
+    compare("engram_gate", gated[0], (xf + g * kv.narrow(1, 4, 1))[0].to(at::kBFloat16), 0.016);
+  }
+  {
+    auto i32 = f.dtype(at::kInt), i64 = f.dtype(at::kLong), u = f.dtype(at::kByte);
+    auto tbl = at::arange(16, i32).view({2, 8}), map = at::arange(16, i64) * 3;
+    auto slot = at::ones({1}, i64), lens = at::tensor({3}, i32), out = at::empty({1, 4}, i32);
+    swa_map(tbl, map, slot, lens, {}, {}, out, 3);
+    compare("swa_causal", out.flatten(), at::tensor({30, 27, 24, -1}, i32));
+    swa_map(tbl, map, slot, lens, at::tensor({1}, i32), at::zeros({1}, i32), out, 0);
+    compare("swa_prompt", out[0].narrow(0, 0, 3), at::tensor({27, 30, 33}, i32));
+    auto n = at::empty_like(lens);
+    swa_combine(at::tensor({1}, i32).view({1, 1}), at::tensor({8, 9}, i32), at::tensor({2}, i32), lens, lens,
+                at::tensor({2}, i32), at::tensor({9}, i32), out, n, 1, 2, 2);
+    compare("swa_combine", out.flatten(), at::tensor({3, 10, 11, -1}, i32));
+    auto page = at::zeros({1, 2 * 584}, u), deq = at::empty({1, 512}, b);
+    page.narrow(1, 576, 448).fill_(56);
+    page.narrow(1, 1160, 8).fill_(128);
+    dequant_page(page, at::ones({1}, i32), deq, 2);
+    compare("page_dequant", deq.narrow(1, 0, 448), at::full({1, 448}, 2, b));
+    auto cache = at::arange(264, i32).to(at::kByte).view({1, 264});
+    auto keys = at::empty({2, 128}, u), scales = at::empty({2, 4}, u);
+    gather_page(cache, at::zeros({1, 1}, i32), at::tensor({2}, i32), keys, scales, 2, 2);
+    compare("page_keys", keys.flatten(), cache[0].narrow(0, 0, 256));
+    compare("page_scales", scales.flatten(), cache[0].narrow(0, 256, 8));
+    auto q = at::randn({3, 32, 128}, b), k = at::randn({35, 128}, b), w = at::randn({3, 32}, b);
+    auto scores = at::empty({3, 35}, b);
+    index_scores(q, k, w, {}, {}, scores, 0);
+    auto ref = (at::relu(at::einsum("bhd,nd->bhn", {q, k})) * w.unsqueeze(-1)).sum(1);
+    compare("index_dense", scores, ref, 0.0625);
+    auto subset = at::empty({3, 16}, b);
+    index_scores(q, k, w, at::ones({3, 1}, i32), at::full({3}, 35, i32), subset, 16);
+    compare("index_candidates", subset, scores.narrow(1, 16, 16));
+    // Cross both 128-key and score-tail boundaries, comparing against
+    // the narrow WMMA path with identical input and rounding order.
+    auto keys_wide = at::randn({391, 128}, b);
+    auto wide = at::empty({3, 391}, b);
+    index_scores(q, keys_wide, w, {}, {}, wide, 0);
+    for (int base = 0; base < 391; base += 64) {
+      auto count = std::min(64, 391 - base);
+      auto small = at::empty({3, count}, b);
+      index_scores(q, keys_wide.narrow(0, base, count), w, {}, {}, small, 0);
+      compare("index_tile", wide.narrow(1, base, count), small);
+    }
+    auto more_queries = at::empty({6, 391}, b);
+    index_scores(q.repeat({2, 1, 1}), keys_wide, w.repeat({2, 1}), {}, {}, more_queries, 0);
+    compare("index_tile_query_tail", more_queries, wide.repeat({2, 1}));
+    auto blocks = at::arange(20, i32).flip({0}).repeat({3, 1});
+    auto selected = at::empty({3, 160}, f);
+    index_scores(q, keys_wide, w, blocks, at::full({3}, 156, i32), selected, 8);
+    auto ref_selected = wide.narrow(1, 0, 160).view({3, 20, 8}).flip({1}).reshape({3, 160});
+    TORCH_CHECK(at::isneginf(selected.narrow(1, 4, 4)).all().item<bool>());
+    compare("index_tile_candidate", selected.narrow(1, 8, 152), ref_selected.narrow(1, 8, 152));
+    auto ids = at::tensor({2, 0, 1}, i32).view({1, 3}), fp = at::empty({1, 4}, f);
+    index_upcast(at::ones({1, 4}, b), lens, {}, fp);
+    index_finish(ids, fp, lens, slot, tbl, out, {}, 2, true);
+    compare("page_topk", out.flatten(), at::tensor({4, 5, 6, -1}, i32));
+    auto freq = at::zeros({3, 64}, f);
+    freq.slice(1, 0, 64, 2).fill_(1);
+    auto fake = at::empty_like(q);
+    q.fill_(1);
+    index_fake(q, freq, fake, false);
+    compare("index_rope", fake, q);
+    // Opposite FMA contraction rounds this imaginary component to 0.4375
+    // in BF16 and then 0.5 in FP4, instead of 0.435546875 and 0.375.
+    auto edge = q.clone(), edge_freq = freq.clone();
+    edge.select(2, 64).fill_(1.5);
+    edge.select(2, 65).fill_(1.125);
+    edge_freq.select(1, 0).fill_(-0.496f);
+    edge_freq.select(1, 1).fill_(0.663015604019165f);
+    index_fake(edge, edge_freq, fake, false);
+    compare("index_rope_odd_rounding", fake.select(2, 65), at::full({3, 32}, 0.375, b));
+    auto f8 = at::empty_like(q, q.options().dtype(at::kFloat8_e4m3fn)), weights = at::empty({3, 32}, f);
+    index_q(q, freq, at::arange(3, i64), at::ones_like(w), f8, weights);
+    compare("index_q", f8, at::full(q.sizes(), 256, f));
+    index_k(q.select(1, 0).contiguous(), freq, at::arange(3, i64), at::arange(3, i64), at::ones({128}, b),
+            cache, 2, 1, 1.e-6);
+    compare("index_k", cache.narrow(1, 0, 256).view(at::kFloat8_e4m3fn), at::full({1, 256}, 256, f));
+  }
+  if (argc == 2) {
+    std::string dir = argv[1];
+    auto package = std::make_shared<qvac_grid::AotKernelPackage>(
+        qvac_grid::KernelManifest::from_file(dir + "/manifest.json"), dir);
+    qvac_grid::PackageKernels kernels(package, 0);
+    if (kernels.find_jit_module("gptq_marlin_bf16_t").size() &&
+        kernels.find_jit_module("dsa_kpool_topk_512").size()) {
+      // Narrow shared experts split the reduction over multiple CTAs.
+      auto weight = at::randint(0, 256, {512, 2048}, f.dtype(at::kByte));
+      auto scales = at::full({512, 256}, 0.125, f).to(at::kFloat8_e4m3fn);
+      auto w = qvac_grid::prepare_nvfp4_marlin(weight, scales, at::ones({1}, f),
+                                               at::kBFloat16, 16, kernels);
+      for (int rows : {1, 8, 9, 16, 23, 45, 63, 64, 65, 128, 256, 512}) {
+        auto x = at::randn({rows, 4096}, b);
+        auto run = [&] { return qvac_grid::apply_nvfp4_marlin(x, w, 512, 4096, {}, kernels); };
+        auto ref = run();
+        auto expected = at::empty_like(ref);
+        auto tmp = at::empty({w.workspace.numel(), 64, 256}, f);
+        auto empty = at::empty({0}, f.dtype(at::kInt));
+        auto op = kernels.find_jit_module("gptq_marlin_bf16_t");
+        qvac_grid::tvm_ffi_call(kernels.tvm_function(op, "gptq_marlin_gemm"), x.device(),
+            x, w.weight, w.scales, w.global_scale, empty, empty, empty,
+            expected, tmp, at::empty({0}, b), w.workspace, int64_t{562949953487106LL},
+            true, false, true, false);
+        TORCH_CHECK(ref.view(at::kShort).equal(expected.view(at::kShort)),
+                    "Marlin FP32 reduction differs at rows=", rows);
+        TORCH_CHECK(at::isfinite(ref).all().item<bool>() && ref.abs().max().item<float>() > 0);
+        for (int i = 0; i < 20; ++i)
+          TORCH_CHECK(run().view(at::kShort).equal(ref.view(at::kShort)), "unstable shared projection");
+      }
+      // Packed E2M1 0x2 is +1. Check exact products, including padded
+      // row tiles, against an independent sum with representable inputs.
+      auto ones = qvac_grid::prepare_nvfp4_marlin(at::full_like(weight, 0x22), scales,
+          at::ones({1}, f), at::kBFloat16, 16, kernels);
+      for (int rows : {1, 8, 13, 27, 46, 55, 64, 65, 128, 256}) {
+        auto x = at::randint(-1, 2, {rows, 4096}, f).to(at::kBFloat16);
+        auto got = qvac_grid::apply_nvfp4_marlin(x, ones, 512, 4096, {}, kernels);
+        auto sum = (x.to(at::kFloat).sum(1, true) * 0.125).to(at::kBFloat16);
+        TORCH_CHECK(got.equal(sum.expand_as(got)), "NVFP4 projection value, rows=", rows);
+      }
+      std::cout << "ordered shared projection passed" << std::endl;
+      qvac_grid::TopkV2Ops selector(*package, 0);
+      const auto opts = f.dtype(at::kInt);
+      for (int count : {4096, 16384, 32768}) {
+        auto lengths = at::full({8}, count, opts);
+        auto plan = selector.plan(lengths);
+        auto seq = lengths * 4 + 2;
+        auto pages = at::arange(count * 4 + 2, opts).flip({0}).repeat({8, 1});
+        for (bool tied : {true, false}) {
+          auto scores = tied ? at::zeros({8, count}, f) : at::arange(count, f).repeat({8, 1});
+          auto start = tied ? 0 : (count - 512) * 4;
+          auto expected = at::cat({at::arange(start, start + 2048, opts),
+              at::arange(count * 4, count * 4 + 2, opts)}).repeat({8, 1});
+          for (bool paged : {false, true}) {
+            auto out = at::empty({8, 2051}, opts);
+            for (int trial = 0; trial < 5; ++trial) {
+              selector.transform_kpool(scores.clone(), lengths, out, 4, seq,
+                  paged ? pages : Tensor{}, {}, {}, {}, paged ? plan : Tensor{});
+              auto ref = paged ? count * 4 + 1 - expected : expected;
+              TORCH_CHECK(out.slice(1, 0, 2050).equal(ref) && out.select(1, 2050).eq(-1).all().item<bool>(),
+                          "pooled top-k selection, order or tail changed, count=", count,
+                          " tied=", tied, " paged=", paged);
+            }
+          }
+        }
+      }
+      std::cout << "ordered pooled attention passed" << std::endl;
+    }
+    auto& gemm = kernels.deep_gemm();
+    auto r = at::randn({8, 16384}, b) * 0.1;
+    auto fn = at::randn({24, 16384}, f) * 0.1;
+    for (auto split : {2, 8, 33, 64}) {
+      auto hc = gemm.hc_prenorm(r, fn, split);
+      compare("DeepGEMM HC dot", hc.dot.sum(0), at::mm(r.to(at::kFloat), fn.t()), 0.02);
+      compare("DeepGEMM HC square", hc.square_sum.sum(0), r.to(at::kFloat).square().sum(1), 0.02);
+    }
+    for (auto split : {8, 16}) {
+      auto input = at::randn({129, 20480}, b) * 0.1;
+      auto weights = at::randn({24, 20480}, f) * 0.1;
+      auto high = at::bitwise_and(weights.view(at::kInt), -8192).view(at::kFloat);
+      auto hi = gemm.hc_prenorm(input, high, split);
+      auto lo = gemm.hc_prenorm(input, weights - high, split);
+      compare("DeepSeek compensated HC dot", (hi.dot + lo.dot).sum(0),
+              at::mm(input.to(at::kFloat), weights.t()), 0.0001);
+      compare("DeepSeek HC square", hi.square_sum.sum(0), input.to(at::kFloat).square().sum(1), 0.002);
+    }
+    for (int split : {16, 64}) {
+      auto input = at::randn({129, 20480}, b) * 0.1;
+      auto weights = at::randn({24, 20480}, f) * 0.1;
+      auto hi = weights.to(at::kBFloat16);
+      auto rem = weights - hi.to(at::kFloat);
+      auto mid = rem.to(at::kBFloat16);
+      auto lo = (rem - mid.to(at::kFloat)).to(at::kBFloat16);
+      auto partial = at::empty({split, 129, 24}, f);
+      auto square = at::empty({split, 129}, f);
+      hc_project(input, hi, mid, lo, partial, square);
+      auto rows = input.to(at::kFloat).view({129, split, -1}).transpose(0, 1);
+      auto cols = weights.view({24, split, -1}).permute({1, 2, 0});
+      compare("HC BF16x3 dot", partial, at::bmm(rows, cols), 0.00006);
+      compare("HC BF16x3 square", square, rows.square().sum(-1), 0.0001);
+    }
+    for (int rows : {1, 6, 7, 16, 17, 24, 29, 32}) {
+      auto input = at::randn({rows, 20480}, b) * 0.1;
+      auto weights = at::randn({24, 20480}, f) * 0.1;
+      auto partial = at::empty({80, rows, 24}, f), sq = at::empty({80, rows}, f);
+      mhc_dot(input.view({rows, 4, 5120}), weights, partial, sq);
+      if (rows == 17) {
+        auto shifted = [](const at::Tensor& data) {
+          auto storage = at::empty({data.numel() + 1}, data.options());
+          return storage.narrow(0, 1, data.numel()).view_as(data).copy_(data);
+        };
+        auto other = at::empty_like(partial), sums = at::empty_like(sq);
+        mhc_dot(shifted(input).view({rows, 4, 5120}), shifted(weights), other, sums);
+        TORCH_CHECK(at::equal(partial, other) && at::equal(sq, sums), "unaligned HC projection mismatch");
+      }
+      auto a = input.to(at::kFloat).view({rows, 80, 256}).transpose(0, 1);
+      auto t = weights.view({24, 80, 256}).permute({1, 2, 0});
+      compare("HC decode projection", partial, at::bmm(a, t), 0.00001);
+      compare("HC decode square", sq, a.square().sum(-1), 0.00001);
+      // A zero 81st split forces the generic path without changing the sum.
+      auto padded = at::cat({partial, at::zeros({1, rows, 24}, f)}, 0);
+      auto padded_sq = at::cat({sq, at::zeros({1, rows}, f)}, 0);
+      auto scale = at::randn({3}, f) * 0.1, base = at::randn({24}, f);
+      auto pre = at::empty({rows, 4}, f), post = at::empty_like(pre), mix = at::empty({rows, 16}, f);
+      auto rp = at::empty_like(pre), ro = at::empty_like(post), rm = at::empty_like(mix);
+      for (bool split : {false, true}) {
+        mhc_stats(partial, sq, scale, base, pre, post, mix, 5120, 1.e-6, 1.e-6, 20, split);
+        mhc_stats(padded, padded_sq, scale, base, rp, ro, rm, 5120, 1.e-6, 1.e-6, 20, split);
+        TORCH_CHECK(at::equal(pre, rp) && at::equal(post, ro) && at::equal(mix, rm),
+                    "HC decode stats mismatch for rows=", rows, ", split=", split);
+      }
+    }
+    auto rhs = (at::randn({1280, 5120}, b) * 0.1).to(at::kFloat8_e4m3fn);
+    for (int rows : {16, 128, 512}) {
+      auto lhs = (at::randn({rows, 5120}, b) * 0.1).to(at::kFloat8_e4m3fn);
+      auto y = gemm.fp8_gemm(lhs, at::ones({160, rows}, f).t(), rhs, at::ones({40, 160}, f), 32);
+      auto ref = at::mm(lhs.to(at::kFloat), rhs.to(at::kFloat).t()).to(at::kBFloat16);
+      compare("DeepGEMM FP8", y, ref, 0.03125);
+    }
+  }
+  {
+    // Force a partial tile, two empty sequences and a non-aligned start.
+    // The short reference calls use the FP32 token-by-token recurrence.
+    constexpr int n = 355, h = 2, d = 128;
+    const int edges[] = {0, 0, 17, 146, 146, n};
+    auto ids = at::tensor({4, 3, 1, 5, 2}, f.dtype(at::kLong));
+    auto offsets = at::tensor({0, 0, 17, 146, 146, n}, f.dtype(at::kInt));
+    auto q = at::randn({1, n, h, d}, b), k = at::randn_like(q), v = at::randn_like(q);
+    auto a = at::randn({n, h * d}, b), beta = at::randn({n, h}, b);
+    auto al = at::zeros({h}, f), dt = at::zeros({h, d}, f);
+    dt[1].fill_(-6.f);
+    auto state = at::randn({6, h, d, d}, f) * 0.1, ref = state.clone();
+    auto result = at::empty_like(v), expected = at::empty_like(v);
+    kda(q, k, v, a, beta, al, dt, state, ids, offsets, result, true, -5.f, {}, {}, {}, {}, {}, {}, {}, {});
+    auto repeat_state = ref.clone(), repeat_result = at::empty_like(result);
+    kda(q, k, v, a, beta, al, dt, repeat_state, ids, offsets, repeat_result, true, -5.f,
+        {}, {}, {}, {}, {}, {}, {}, {});
+    TORCH_CHECK(at::equal(result.view(at::kShort), repeat_result.view(at::kShort)) &&
+                    at::equal(state.view(at::kInt), repeat_state.view(at::kInt)),
+                "KDA chunk output or FP32 state changed on replay");
+    for (int i = 0; i < 5; ++i) {
+      for (int j = edges[i]; j < edges[i + 1]; j += 31) {
+        const int len = std::min(edges[i + 1] - j, 31);
+        auto starts = at::tensor({0, len}, f.dtype(at::kInt));
+        kda(q.narrow(1, j, len), k.narrow(1, j, len), v.narrow(1, j, len),
+            a.narrow(0, j, len), beta.narrow(0, j, len), al, dt, ref, ids.narrow(0, i, 1),
+            starts, expected.narrow(1, j, len), true, -5.f, {}, {}, {}, {}, {}, {}, {}, {});
+      }
+    }
+    for (int slot : {0, 4, 5}) compare("kda_tile_untouched", state[slot], ref[slot]);
+    auto relative = [](const Tensor& x, const Tensor& y) {
+      auto a = x.to(at::kFloat), b = y.to(at::kFloat);
+      return ((a - b).norm() / b.norm()).item<float>();
+    };
+    float y_error = relative(result, expected), state_error = relative(state.slice(0, 1, 4), ref.slice(0, 1, 4));
+    std::cout << "kda_tile relative L2 output=" << y_error << " state=" << state_error << std::endl;
+    TORCH_CHECK(y_error < 0.01f && state_error < 0.01f, "KDA tiled prefill mismatch");
+  }
+  {
+    // Committing at the end of convolution must match the final verify
+    // window, including a partial warp group in the gated normalization.
+    auto states = at::randn({2, 128, 3}, b), committed = states.clone();
+    auto ids = at::tensor({1}, f.dtype(at::kLong));
+    auto x = at::randn({7, 128}, b), w = at::randn({128, 4}, f);
+    auto a = at::empty_like(x), z = at::empty_like(x);
+    auto windows = at::empty({2, 7, 128, 3}, b);
+    kda_conv(x, w, states, ids, windows, ids, a, 7);
+    kda_conv(x, w, committed, ids, {}, {}, z, 7);
+    TORCH_CHECK(committed[0].equal(states[0]) && committed[1].equal(windows[1][6]) && a.equal(z));
+    auto gain = at::randn({128}, b);
+    auto y = a.to(at::kFloat);
+    gated_norm(a, x, gain, 1.e-6, true);
+    compare("gated_sigmoid_tail", a, (y * at::rsqrt(y.square().mean(1, true) + 1.e-6) *
+            gain * at::sigmoid(x.to(at::kFloat))).to(at::kBFloat16), 0.015625);
+  }
+  // Compare the short-grid projections and async residual loads with
+  // identical rows in a larger grid. Preserve FP32 sums and BF16 outputs.
+  for (int splits : {4, 8, 64}) {
+    constexpr int n = 137, h = 4096;
+    auto r = at::randn({n, 4, h}, b), w = at::randn({h}, b);
+    auto dot = at::randn({splits, n, 24}, f), sq = at::rand({splits, n}, f) * 256;
+    auto scale = at::rand({3}, f), base = at::rand({24}, f);
+    auto fn = at::randn({24, 4 * h}, f);
+    if (splits != 64) mhc_dot(r, fn, dot, sq);
+    auto run = [&](int rows) {
+      auto input = at::empty({rows, h}, b), post = at::empty({rows, 4}, f), combine = at::empty({rows, 16}, f);
+      auto x = r.narrow(0, 0, rows);
+      auto d = dot.narrow(1, 0, rows).contiguous(), s = sq.narrow(1, 0, rows).contiguous();
+      if (splits != 64 && rows < n) {
+        mhc_dot(x, fn, d, s);
+        TORCH_CHECK(d.equal(dot.narrow(1, 0, rows)) && s.equal(sq.narrow(1, 0, rows)),
+                    "mHC projection changed FP32 sums");
+      }
+      mhc_mix(d, s, x, scale, base, w, input, post, combine, 1.e-6, 1.e-6, 2.f, 20);
+      return std::vector<Tensor>{input, post, combine};
+    };
+    auto ref = run(n);
+    for (int rows : {1, 7, 13, 32, 127}) {
+      auto staged = run(rows);
+      for (int i = 0; i < 3; ++i)
+        TORCH_CHECK(staged[i].equal(ref[i].narrow(0, 0, rows)), "mHC residual mismatch");
+    }
+  }
+  std::cout << "native MoE checks passed\n";
+  return 0;
+} catch (const std::exception& e) {
+  std::cerr << e.what() << '\n';
+  return 1;
+}

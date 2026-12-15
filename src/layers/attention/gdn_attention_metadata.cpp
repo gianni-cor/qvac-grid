@@ -1,3 +1,6 @@
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+#include "qvac_grid/kernels/native_moe.h"
+#endif
 #include "qvac_grid/layers/attention/gdn_attention_metadata.h"
 #include "qvac_grid/layers/attention/gdn_verify_tuples.h"
 #include "qvac_grid/speculative/spec_input.h"
@@ -457,13 +460,18 @@ void commit_verify_states(const PackageKernels& kernels, MambaStatePool& pool,
     const auto& state = pool.packed_gdn_temporal();
     const auto slots = state_indices.slice(0, 0, n1).to(at::kInt).contiguous();
     const auto lens = steps.last_correct.to(at::kInt) + 1;
-    const auto rows = at::arange(n1, slots.options());
     const auto track_slots = track ? track_indices.to(at::kLong).contiguous() : at::Tensor();
     const auto track_steps = track ? steps.track.to(at::kLong).contiguous() : at::Tensor();
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+    native_moe::kda_fold(state, ring.raw_v, ring.raw_k, ring.gate, ring.beta,
+                         slots, lens, track_slots, track_steps);
+#else
+    const auto rows = at::arange(n1, slots.options());
     auto args = kda_fold_args(state, ring, slots, lens, rows, track_slots, track_steps);
     const auto v_tile = std::min<int64_t>(next_power_of_2(state.size(3)), 8);
     kernels.launch_triton(kKdaFold, args, kKdaFoldOptions,
         {u32(cdiv(state.size(3), v_tile)), u32(n1), u32(state.size(2)*state.size(0))}, stream);
+#endif
   } else if (pool.verify_tuples_reserved()) {
     // The lossless tuple verify replays the accepted state from the
     // pre-verify slot state (verify ran without a state update). The in-place
@@ -493,10 +501,14 @@ void commit_verify_states(const PackageKernels& kernels, MambaStatePool& pool,
   const at::Tensor idx2 = track ? track_indices.contiguous() : idx1;
   const at::Tensor st2 = track ? steps.track.contiguous() : st1;
   const std::int64_t n2 = track ? steps.track.size(0) : 0;
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  native_moe::conv_scatter(src, dst, idx1, st1, idx2, st2, n1, n2);
+#else
   auto args = commit_conv_scatter_args(pool.speculative_convolution_scatter_metadata(), idx1, st1,
                                 idx2, st2, n1, src, dst);
   kernels.launch_triton(kConvScatter, args, options(""),
                         {u32(n1 + n2), u32(dst.size(0)), u32(cdiv(elem, kScatterBlock))}, stream);
+#endif
   commit_ple_verify_states(kernels, pool, state_indices, steps, track_indices);
 }
 
@@ -579,6 +591,9 @@ std::vector<std::pair<std::string, std::string>> commit_verify_states_warmup_key
 void prepare_commit_verify_states(const PackageKernels& kernels, MambaStatePool& pool,
                                   std::int64_t max_requests) {
   if (!pool.speculative_reserved() || !pool.packed_gdn_temporal().defined()) return;
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  if (pool.kda_spec_ring().defined() && !pool.packed_ple_convolution().defined()) return;
+#endif
   if (pool.kda_spec_ring().defined() && max_requests > 0) {
     // All row tensors are contiguous. Their count changes only the launch grid.
     const auto i32 = triton_key_tensor(at::kInt, {1});

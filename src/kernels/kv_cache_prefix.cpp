@@ -1,3 +1,6 @@
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+#include "qvac_grid/kernels/native_moe.h"
+#endif
 #include "qvac_grid/kernels/kv_cache_prefix.h"
 #include "qvac_grid/kernels/package_kernels.h"
 #include <c10/cuda/CUDAGuard.h>
@@ -105,6 +108,9 @@ void set_kv_buffer_prefix_valid_fp8(const PackageKernels& kernels, at::Tensor k,
   const c10::cuda::CUDAGuard guard(k_cache.device());
   k = k.contiguous(); v = v.contiguous();
   loc = loc.contiguous(); commit = commit.contiguous();
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  native_moe::cache_prefix(k, v, k_cache, v_cache, loc, commit, row_dim, k_scale, v_scale, k_tensor, v_tensor);
+#else
   const auto tile = row_dim >= 4096 ? 256 : row_dim >= 2048 ? 128 : 64;
   const auto warps = row_dim >= 4096 ? 8 : 4;
   TritonLaunchArgs args;
@@ -120,5 +126,6 @@ void set_kv_buffer_prefix_valid_fp8(const PackageKernels& kernels, at::Tensor k,
       {static_cast<std::uint32_t>(loc.size(0)), static_cast<std::uint32_t>(loc.size(1)),
        static_cast<std::uint32_t>((row_dim + tile - 1) / tile)},
       reinterpret_cast<CUstream>(c10::cuda::getCurrentCUDAStream(k_cache.get_device()).stream()));
+#endif
 }
 }  // namespace qvac_grid

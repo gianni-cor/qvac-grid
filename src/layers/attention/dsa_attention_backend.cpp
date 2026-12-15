@@ -1,4 +1,7 @@
 #include "qvac_grid/utils/word_copy.h"
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+#include "qvac_grid/kernels/native_moe.h"
+#endif
 #include "qvac_grid/layers/attention/dsa_attention_backend.h"
 #include "qvac_grid/layers/attention/kv_indices.h"
 #include "qvac_grid/kernels/package_kernels.h"
@@ -17,6 +20,16 @@
 #include <stdexcept>
 
 namespace qvac_grid {
+namespace {
+bool has_dsa_backend(const PackageKernels& kernels) {
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  return kernels.device_index() >= 0;
+#else
+  return kernels.runtime_compile_enabled();
+#endif
+}
+} // namespace
+
 namespace {
 at::Tensor cumulative(const at::Tensor& lengths) {
   return at::cat({at::zeros({1}, lengths.options()), lengths.cumsum(0, at::kInt)});
@@ -62,7 +75,7 @@ DsaAttentionBackend::DsaAttentionBackend(DSATokenToKVPool& pool,
     throw std::invalid_argument("DSA dense-prefill threshold must be nonnegative and KV chunk capacity positive");
   const bool flashinfer = options.sparse_backend == "flashinfer_mla_sparse";
   if ((!flashinfer && options.sparse_backend != "fa3" && options.sparse_backend != "trtllm") ||
-      !kernels.runtime_compile_enabled())
+      !has_dsa_backend(kernels))
     throw std::invalid_argument("DSA requires an implemented sparse backend (fa3, flashinfer_mla_sparse or trtllm) and a runtime-compile-enabled kernel package");
   if ((options.dense_backend != "fa3" && options.dense_backend != "trtllm") ||
       (options.dense_backend == "trtllm" && options.sparse_backend != "trtllm"))
@@ -290,43 +303,53 @@ void DsaAttentionBackend::update_fused_graph_metadata(const PackageKernels& kern
     m.full_cu_seqlens_k = at::empty({b.batch_size + 1}, m.full_cache_seqlens.options());
     if (extend) m.static_extend_seq_lens = at::full({b.batch_size}, n, m.full_cache_seqlens.options());
   }
-  TritonLaunchArgs args;
-  args.pointer(b.seq_lens);
-  if (extend) args.pointer(m.static_extend_seq_lens);
-  args.pointer(b.req_pool_indices).pointer(requests.req_to_token())
-      .pointer((verify || extend) ? m.full_cache_seqlens : m.expanded_seq_lens)
-      .pointer(m.full_cu_seqlens_k).pointer(ix.page_table_1);
-  if (verify || extend) args.pointer(m.expanded_seq_lens);
-  args.pointer(m.cache_seqlens_int32).pointer(m.cu_seqlens_k).pointer(ix.real_page_table);
-  if (verify) args.pointer(ix.page_table_1);  // unused optional context-lens output
-  args.constexpr_int(b.seq_lens.stride(0));
-  if (extend) args.constexpr_int(m.static_extend_seq_lens.stride(0));
-  args.constexpr_int(b.req_pool_indices.stride(0))
-      .constexpr_int(requests.req_to_token().stride(0))
-      .constexpr_int(requests.req_to_token().stride(1))
-      .integer(ix.page_table_1.stride(0), false).constexpr_int(ix.page_table_1.stride(1))
-      .integer(ix.real_page_table.stride(0), false).constexpr_int(ix.real_page_table.stride(1));
-  if (verify) args.constexpr_int(0).constexpr_int(0);  // no paged_mqa_ctx_lens output
-  args.integer(b.batch_size, false);
-  if (extend) args.integer(rows, false);
-  args.integer(width, false).integer(splits, false)
-      .constexpr_int(topk).constexpr_int(d.index_kpool).constexpr_int(d.index_page_size());
-  if (verify) args.constexpr_int(n);
-  args.constexpr_bool(true);  // physical page table
-  if (verify) args.constexpr_bool(false);  // optional context-lens output
-  args.constexpr_bool(true);  // wide page table
-  if (extend) args.constexpr_bool(true);  // fixed-width draft extend
-  args.constexpr_int(block(b.batch_size, 64));
-  if (verify || extend) args.constexpr_int(block(rows, 512));
-  if (extend) args.constexpr_int(block(n, 1));
-  args.constexpr_int(128);
-  const std::string module = verify ? "verify._fused_dsa_target_verify_metadata_kpool_kernel" :
-      extend ? "draft_extend._fused_dsa_draft_extend_metadata_kpool_kernel" :
-      "decode._fused_dsa_decode_metadata_kpool_kernel";
-  kernels.launch_triton("sglang.kernels.ops.attention.dsa.kpool_metadata." + module, args,
-      "{'num_warps': 4, 'debug': False, 'instrumentation_mode': ''}",
-      {static_cast<std::uint32_t>(1 + (verify ? rows : b.batch_size) * splits), 1, 1},
-      reinterpret_cast<CUstream>(c10::cuda::getCurrentCUDAStream(b.seq_lens.get_device()).stream()));
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  if (verify) {
+    native_moe::dsa_verify(b.seq_lens, b.req_pool_indices, requests.req_to_token(),
+        m.full_cache_seqlens, m.full_cu_seqlens_k, ix.page_table_1, m.expanded_seq_lens,
+        m.cache_seqlens_int32, m.cu_seqlens_k, ix.real_page_table, b.batch_size, n,
+        d.index_kpool, topk, splits);
+  } else
+#endif
+  {
+    TritonLaunchArgs args;
+    args.pointer(b.seq_lens);
+    if (extend) args.pointer(m.static_extend_seq_lens);
+    args.pointer(b.req_pool_indices).pointer(requests.req_to_token())
+        .pointer((verify || extend) ? m.full_cache_seqlens : m.expanded_seq_lens)
+        .pointer(m.full_cu_seqlens_k).pointer(ix.page_table_1);
+    if (verify || extend) args.pointer(m.expanded_seq_lens);
+    args.pointer(m.cache_seqlens_int32).pointer(m.cu_seqlens_k).pointer(ix.real_page_table);
+    if (verify) args.pointer(ix.page_table_1);  // unused optional context-lens output
+    args.constexpr_int(b.seq_lens.stride(0));
+    if (extend) args.constexpr_int(m.static_extend_seq_lens.stride(0));
+    args.constexpr_int(b.req_pool_indices.stride(0))
+        .constexpr_int(requests.req_to_token().stride(0))
+        .constexpr_int(requests.req_to_token().stride(1))
+        .integer(ix.page_table_1.stride(0), false).constexpr_int(ix.page_table_1.stride(1))
+        .integer(ix.real_page_table.stride(0), false).constexpr_int(ix.real_page_table.stride(1));
+    if (verify) args.constexpr_int(0).constexpr_int(0);  // no paged_mqa_ctx_lens output
+    args.integer(b.batch_size, false);
+    if (extend) args.integer(rows, false);
+    args.integer(width, false).integer(splits, false)
+        .constexpr_int(topk).constexpr_int(d.index_kpool).constexpr_int(d.index_page_size());
+    if (verify) args.constexpr_int(n);
+    args.constexpr_bool(true);  // physical page table
+    if (verify) args.constexpr_bool(false);  // optional context-lens output
+    args.constexpr_bool(true);  // wide page table
+    if (extend) args.constexpr_bool(true);  // fixed-width draft extend
+    args.constexpr_int(block(b.batch_size, 64));
+    if (verify || extend) args.constexpr_int(block(rows, 512));
+    if (extend) args.constexpr_int(block(n, 1));
+    args.constexpr_int(128);
+    const std::string module = verify ? "verify._fused_dsa_target_verify_metadata_kpool_kernel" :
+        extend ? "draft_extend._fused_dsa_draft_extend_metadata_kpool_kernel" :
+        "decode._fused_dsa_decode_metadata_kpool_kernel";
+    kernels.launch_triton("sglang.kernels.ops.attention.dsa.kpool_metadata." + module, args,
+        "{'num_warps': 4, 'debug': False, 'instrumentation_mode': ''}",
+        {static_cast<std::uint32_t>(1 + (verify ? rows : b.batch_size) * splits), 1, 1},
+        reinterpret_cast<CUstream>(c10::cuda::getCurrentCUDAStream(b.seq_lens.get_device()).stream()));
+  }
   // Derived pooled tables remain bounded by pooled_seq_lens. Stale page-table
   // tails are deliberately retained; only the live prefixes are consumed.
   at::floor_divide_out(ix.pooled_real_page_table,

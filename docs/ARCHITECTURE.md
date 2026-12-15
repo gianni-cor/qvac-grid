@@ -140,7 +140,53 @@ fail startup. Recheck correctness and performance after toolchain changes.
 TileLang TVM runtimes against pinned hashes. TVM loads once with
 `RTLD_GLOBAL`. The pinned TileLang runtime targets x86_64.
 
-### Humming kernels compiled at run time
+### Native Humming on H100
+
+With native MoE enabled and `QVAC_GRID_HUMMING_ROOT` set, CMake instantiates
+the grouped and indexed FP4 GEMMs and transforms from Humming 0.1.18 CUDA headers.
+`kernels/specs/humming_native_sm90.json` records the DeepSeek plans.
+`kernels/specs/humming_nvfp4_sm90.json` holds the GLM top-8 grouped plans
+for EP4 and EP8. Numeric tile choices come from the Humming 0.1.18
+H100 heuristic used by Grid. The build instantiates them with NVCC.
+Each bounds row contains the exclusive lower bound, inclusive upper
+bound, SM count override (zero uses the device count), and local configuration
+index. Repeated intervals share one specialization. The native launcher uses
+the linked CUDA symbol and its C++ layout metadata on each rank. The adaptive
+runner retains its grouped and indexed routing decisions. Target plans
+cover BF16 and FP8 inputs. The DSpark draft uses the padded indexed BF16
+plan with MXFP4 scales. This build has no Humming sidecar fallback.
+
+On GLM, the rank-local permutation maps each routed token to a packed
+expert row. The terminal expert offset gives the number of initialized
+rows on the GPU. CUDA graph replay can reuse fixed-capacity buffers and
+skip inactive rows without reading the count on the host. For eligible
+dual-stream calls, the mapped permutation also gathers local expert IDs
+and scales route weights. The final reduction rounds the routed sum to
+BF16 before adding the shared branch.
+
+Native NVFP4 Humming combines Stream-K partials in slice order. The
+shared expert uses ordered FP32 Marlin accumulation for BF16 inputs.
+For narrow projections with regular splits, each block writes its own
+partial sum and a second kernel reduces them in a fixed order. The
+512-entry pooled sparse selector breaks score ties deterministically
+and sorts logical group IDs before looking up physical pages. This
+keeps the attention reduction order independent of page allocation.
+
+Native KDA prefill normalizes queries and keys and scans gates over
+64-token chunks. Each triangular solve uses four 16-row diagonal blocks.
+A warp carries eight value channels of FP32 state across chunks. Sequence
+offsets identify partial chunks and empty sequences. Short batches,
+checkpoint tracking and unbounded gates use the recurrent path.
+
+During speculative verification, the recurrent path records raw keys,
+values, gates and update rates in the replay ring. Only the accepted
+prefix updates the state. Verification and replay use the same FP32
+normalization and reduction order, including for partial acceptance.
+These controls fix arithmetic order for a given execution shape.
+Independent requests can still form different batches and run on
+different attention ranks, which can change greedy outputs.
+
+### Humming kernels compiled at run time (standard build)
 
 `PackageKernels::humming_plan` requests a plan for each expert projection
 (`w13` and `w2`). The request identifies quantization, N and K, local

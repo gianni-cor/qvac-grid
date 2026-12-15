@@ -1,3 +1,6 @@
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+#include "qvac_grid/kernels/native_moe.h"
+#endif
 #include "qvac_grid/models/deepseek_v4/deepseek_v4_hyperconnection.h"
 #include "qvac_grid/layers/norm/rms_norm.h"
 #include <ATen/cuda/CUDAContext.h>
@@ -40,12 +43,16 @@ at::Tensor deepseek_hc_final_norm(const PackageKernels& kernels,DeepseekAotOps& 
   const auto m=x.size(0),hc=x.size(1),h=x.size(2);
   auto out=at::empty({m,h},x.options());
   if(!m) return out;
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  native_moe::hc_combine(x, pre, out);
+#else
   TritonLaunchArgs a;
   a.pointer(x).pointer(pre).pointer(out).integer(h).integer(x.stride(0)).integer(pre.stride(0))
       .integer(pre.stride(1)).integer(out.stride(0)).constexpr_int(hc).constexpr_int(1024);
   kernels.launch_triton("_mhc_combine_kernel",a,normal_options,
       {static_cast<std::uint32_t>(m),static_cast<std::uint32_t>((h+1023)/1024),1},
       reinterpret_cast<CUstream>(c10::cuda::getCurrentCUDAStream().stream()));
+#endif
   return qvac_grid::rms_norm(ops.kernels(), out,norm,eps);
 }
 DeepseekV4Hyperconnection::DeepseekV4Hyperconnection(
@@ -69,6 +76,14 @@ DeepseekV4Hyperconnection::DeepseekV4Hyperconnection(
   // come from the package, and a mismatched capability is rejected.
   if ((fused && (p.hc_mult!=4 || p.hidden_size!=5120)) || (split && p.hc_mult!=4))
     throw std::invalid_argument("HC package capability does not cover checkpoint dimensions");
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  if (k == 20480 && mix == 24) {
+    // BF16 residuals are exactly representable in TF32. Retain the low
+    // bits of the FP32 mixing weights in a second projection.
+    tf32_parts_[0] = at::bitwise_and(fn_.view(at::kInt), -8192).view(at::kFloat);
+    tf32_parts_[1] = (fn_ - tf32_parts_[0]).contiguous();
+  }
+#endif
   projection_policy_=DeepseekHcProjectionPolicy::hopper();
   for(const auto& record:kernels.package()->manifest().data_files())
     if(record.name=="mhc_projection_policy") {
@@ -143,6 +158,32 @@ DeepseekHcTriplet DeepseekV4Hyperconnection::mix_stats(const at::Tensor& x,
   // follows from slices, block_m and the compensated choice.
   const auto s=parent_rows>0 ? parent_rows : m;
   if (s<m)throw std::invalid_argument("HC parent rows must cover the slice");
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  at::Tensor partial, square;
+  const auto* range = projection_policy_.select(s);
+  if (range && range->backend == DeepseekHcProjectionPolicy::Backend::bf16x3 &&
+      k == 20480 && mix == 24 && parts_[0].defined()) {
+    partial = at::empty({range->slices, m, mix}, fn_.options());
+    square = at::empty({range->slices, m}, fn_.options());
+    native_moe::hc_project(x, parts_[0], parts_[1], parts_[2], partial, square);
+  } else if (m > 32 && k == 20480 && mix == 24) {
+    const int splits = m > 512 ? 8 : 16;
+    auto& gemm = kernels_->deep_gemm();
+    const auto flat = x.view({m, k});
+    auto high = gemm.hc_prenorm(flat, tf32_parts_[0], splits);
+    auto low = gemm.hc_prenorm(flat, tf32_parts_[1], splits);
+    partial = high.dot.add_(low.dot);
+    square = std::move(high.square_sum);
+  } else {
+    const int splits = k == 20480 && m <= 32 ? 80 : (m <= 8 ? 32 : 8);
+    partial = at::empty({splits, m, mix}, fn_.options());
+    square = at::empty({splits, m}, fn_.options());
+    native_moe::mhc_dot(x, fn_, partial, square);
+  }
+  native_moe::mhc_stats(partial, square, scale_, base_, result.pre, result.post, result.combine,
+                        params_.hidden_size, params_.rms_norm_eps, params_.hc_eps, params_.sinkhorn_iters,
+                        s != 1 && !range && !projection_policy_.plain_fused_sinkhorn);
+#else
   using Backend=DeepseekHcProjectionPolicy::Backend;
   const auto* range=(parts_[0].defined() || tf32_parts_[0].defined()) ? projection_policy_.select(s) : nullptr;
   const bool compensated=range!=nullptr;
@@ -199,6 +240,7 @@ DeepseekHcTriplet DeepseekV4Hyperconnection::mix_stats(const at::Tensor& x,
     auto split=ops_->hc_split_sinkhorn(mixes,scale_,base_,params_);
     result={std::move(split.layer_input),std::move(split.post),std::move(split.combine)};
   }
+#endif
   return result;
 }
 at::Tensor DeepseekV4Hyperconnection::combine(const DeepseekHcState& state,
@@ -222,6 +264,17 @@ at::Tensor DeepseekV4Hyperconnection::combine(const DeepseekHcState& state,
   // The parent's kernel (two-batch children): one program per row.
   const auto s=parent_rows>0 ? parent_rows : m;
   if (s<m)throw std::invalid_argument("HC parent rows must cover the slice");
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  auto out = into.defined() ? into : at::empty({m,h},x.options());
+  const bool prefill = s >= 4096 && s <= 65536;
+  if (fused_combine_ && (m <= 96 || prefill || projection_policy_.fused_combine_all_rows)) {
+    native_moe::hc_combine(x, pre, out, norm_, params_.rms_norm_eps);
+  } else {
+    native_moe::hc_combine(x, pre, out);
+    native_moe::norm(out, norm_, out, params_.rms_norm_eps);
+  }
+  return out;
+#else
   const bool prefill=s>=4096 && s<=65536;
   const bool fused=fused_combine_ && (m<=96 || prefill || projection_policy_.fused_combine_all_rows);
   auto out=into.defined() && fused ? into : at::empty({m,h},x.options());
@@ -243,6 +296,7 @@ at::Tensor DeepseekV4Hyperconnection::combine(const DeepseekHcState& state,
   kernels_->launch_triton("_mhc_combine_kernel",a,normal_options,
       {static_cast<std::uint32_t>(m),static_cast<std::uint32_t>((h+1023)/1024),1},stream);
   return result(qvac_grid::rms_norm(ops_->kernels(), out,norm_,params_.rms_norm_eps));
+#endif
 }
 DeepseekHcState DeepseekV4Hyperconnection::post(const at::Tensor& output,
     const at::Tensor& residual,const DeepseekHcTriplet& stats,
@@ -264,6 +318,7 @@ DeepseekHcState DeepseekV4Hyperconnection::post(const at::Tensor& output,
       into.scalar_type()!=residual.scalar_type() || into.device()!=residual.device()))
     throw std::invalid_argument("HC post output must be a contiguous tensor shaped like the residual");
   if (!m) return {into.defined() ? into : at::empty_like(residual),stats.pre};
+#ifndef QVAC_GRID_NATIVE_MOE_CUDA
   if (split_post_ && s<=64) {
     auto updated=at::empty_like(residual);
     const auto block=m<=8 ? 128 : 1024;
@@ -276,6 +331,7 @@ DeepseekHcState DeepseekV4Hyperconnection::post(const at::Tensor& output,
     if (into.defined()) { into.copy_(updated); return {into,stats.pre}; }
     return {std::move(updated),stats.pre};
   }
+#endif
   if (into.defined()) {
     ops_->mhc_kernels()->post_into(output,residual,stats.post,stats.combine,params_,mhc_post_num_h_blocks(s,h),into);
     return {into,stats.pre};

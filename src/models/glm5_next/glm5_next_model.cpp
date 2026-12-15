@@ -8,6 +8,8 @@
 #include "qvac_grid/models/glm5_next/glm5_next_vision_weights.h"
 #include "qvac_grid/model_executor/forward_context.h"
 #include "qvac_grid/distributed/multimem_all_gather.h"
+#include "qvac_grid/distributed/dp_row_transport.h"
+#include "qvac_grid/model_executor/forward_batch.h"
 #include "qvac_grid/layers/vocab_parallel_embedding.h"
 #include "qvac_grid/layers/attention/kda_prefill_graph.h"
 #include "qvac_grid/multimodal/multimodal_embedding.h"
@@ -15,6 +17,7 @@
 #include "qvac_grid/layers/quantization/fp8.h"
 #include "qvac_grid/speculative/eagle_worker.h"
 
+#include <c10/cuda/CUDAGraphsC10Utils.h>
 #include <cstring>
 #include <iostream>
 #include <stdexcept>
@@ -43,6 +46,21 @@ layer_boundary::LayerStack glm5_next_layer_stack(const DpAttentionConfig& dp,
   };
   construction.boundary=layer_boundary::make_boundary_runtime(dp,stage_group,stage_attn_group,
       &kernels,resolve,sum,row_transport);
+#ifdef QVAC_GRID_NATIVE_CUDA
+  if (row_transport && factory.attn_dp_enabled && dp.topology.moe_ep_size() == factory.tp_size) {
+    auto& gather = construction.boundary.dp_gather;
+    gather = [row_transport, dp, inner = gather](at::Tensor local, ForwardBatch& b) {
+      if (b.forward_mode == ForwardMode::TARGET_VERIFY && b.dp_padding_mode == DpPaddingMode::SUM_LEN &&
+          !layer_boundary::is_partitioned_prefill(b) && local.dim() == 2 && local.size(0) == b.input_ids.size(0) &&
+          local.size(1) == dp.hidden_size && local.scalar_type() == dp.dtype && local.is_contiguous() &&
+          c10::cuda::currentStreamCaptureStatusMayInitCtx() == c10::cuda::CaptureStatus::Active) {
+        if (auto global = row_transport->gather_packed(local, b.global_num_tokens_gpu, b.global_dp_buffer_len))
+          return *global;
+      }
+      return inner(local, b);
+    };
+  }
+#endif
   if (gather_hook) {
     auto& gather = construction.boundary.dp_gather;
     gather = [hook = std::move(gather_hook), inner = gather](at::Tensor h, ForwardBatch& b) {

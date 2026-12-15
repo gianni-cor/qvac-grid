@@ -7,13 +7,14 @@
 namespace qvac_grid {
 class NcclGroup;
 class PackageKernels;
-// The MAX_LEN attention-DP MoE transport over the TP group's custom
+// Attention-DP MoE transport over the TP group's custom
 // all-reduce planes, for groups of one rank per attention-DP shard
 // (attention TP 1), in place of an NCCL all-gather of the equal per-shard
 // slots and a full all-reduce plus dp_scatter of the summed MoE output. This
 // transport (AGENTS.md section 3) keeps every bit of both:
 // - all_gather: the pinned NVLink pull all-gather (multicast stores into a
 //   symmetric buffer this transport owns), pure data movement;
+// - gather_packed: direct multicast of disjoint SUM_LEN verification rows;
 // - reduce_scatter: the reduce-scatter half of the custom all-reduce's
 //   2shot_pull, run only when all_reduce_sum would run that 2shot_pull
 //   (NcclGroup::custom_two_shot_pull_multicast), so each rank's rows equal
@@ -53,6 +54,11 @@ class DpRowTransport {
   virtual std::optional<std::array<at::Tensor, 4>> all_gather(void* kernel,
                                                               const std::array<at::Tensor, 4>& columns,
                                                               std::int64_t by_group = -1) = 0;
+  // Compact verification packs the live prefix of each slot in rank order.
+  // Device counts may change on replay. The returned view has the same
+  // lifetime as all_gather. Decline if direct multicast is unavailable.
+  virtual std::optional<at::Tensor> gather_packed(const at::Tensor&, const at::Tensor&,
+                                                  std::int64_t) { return std::nullopt; }
   // This rank's equal slot of all_reduce_sum(global) into `local` when the
   // group's all-reduce would run 2shot_pull for `global`; false (nothing
   // touched) otherwise. Made with reduce_scatter_any_size, it also runs the

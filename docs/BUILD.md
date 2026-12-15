@@ -220,6 +220,105 @@ cmake --preset release-sm90 -DQVAC_GRID_KERNEL_COMPILE_THREADS=2
 CMAKE_BUILD_PARALLEL_LEVEL=8 cmake --build --preset release-sm90 -j 8 --target qvac_grid_server
 ```
 
+#### Experimental SM90 CUDA operators
+
+For BF16 Qwen3.8-27B text generation on H100, add
+`-DQVAC_GRID_NATIVE_CUDA=ON` to the SM90 configure command. The option
+defaults to OFF. Build both the server and rank worker with the same option.
+The normal SM90 kernel package is still required.
+
+```bash
+cmake --preset release-sm90 -B build-native-sm90 -DQVAC_GRID_NATIVE_CUDA=ON
+cmake --build build-native-sm90 --target qvac_grid_server qvac_grid_rank_worker
+```
+
+This configuration compiles the supported embedding, normalization, rotary
+attention, gated delta, convolution, metadata, gather and logits operators
+with NVCC. It also links FlashInfer's CUDA C++ all-reduce and
+[SM90 GDN](../third_party/flashinfer-gdn/README.md) directly. No Python
+kernel compiler is needed to serve the tested BF16 TP2 path with CUDA graph
+decode, eager prefill, speculative decoding disabled and radix cache disabled.
+The existing build tools and dependencies, including LibTorch, TVM-FFI and
+FlashInfer source headers, remain required. Other models, shapes, backends,
+quantization modes and speculative paths can still invoke the compiler
+sidecar. This option changes shared operators in the whole build.
+
+To test the prefill kernel, supply the reference virtual environment in
+`QVAC_GRID_TEST_UPSTREAM_VENV`, build `qvac_grid_flashinfer_gdn_prefill_smoke`,
+and run `ctest --test-dir build-native-sm90 -R native_cuda_gdn_differential
+--output-on-failure`. Python generates the reference inputs and expected
+outputs. The C++ replay uses the native implementation. For an independent
+server check, point `QVAC_GRID_TRITON_COMPILE_PYTHON` at a missing executable
+and `QVAC_GRID_TRITON_COMPILE_CACHE_DIR` at a new empty directory, leave
+kernel bundles unset and set `CUDA_DISABLE_PTX_JIT=1`.
+
+#### Experimental native MoE build for H100
+
+For GLM-5.3 Flash NVFP4 and DeepSeek V4.1 Flash development, set both
+`QVAC_GRID_NATIVE_CUDA=ON` and `QVAC_GRID_NATIVE_MOE_CUDA=ON`. The latter
+option is off by default. It disables the runtime compiler for the entire
+build. Unsupported operators and shapes fail instead of starting Python.
+Use a fresh build directory, standalone LibTorch and source-built TVM-FFI.
+The SM90a target needs FlashInfer 0.7.4 CUDA sources with CCCL and CUTLASS,
+and DeepGEMM 0.2.8 headers under `$QVAC_GRID_DEEP_GEMM_ROOT/include`.
+The build still uses Python for package metadata and build orchestration.
+
+```bash
+cmake --preset release-sm90 -B build-moe-sm90 \
+  -DQVAC_GRID_NATIVE_CUDA=ON -DQVAC_GRID_NATIVE_MOE_CUDA=ON \
+  -DQVAC_GRID_BUILD_AOT_KERNELS=ON -DQVAC_GRID_PACKAGE_DIR= \
+  -DQVAC_GRID_DEEP_GEMM_ROOT="$QVAC_GRID_DEEP_GEMM_ROOT" \
+  -DQVAC_GRID_HUMMING_ROOT="$QVAC_GRID_HUMMING_ROOT"
+cmake --build build-moe-sm90 --target qvac_grid_server qvac_grid_rank_worker \
+  qvac_grid_native_moe_test qvac_grid_native_humming_test qvac_grid_route_permute_prepare_bitwise
+CUDA_DISABLE_PTX_JIT=1 CUDA_CACHE_DISABLE=1 build-moe-sm90/qvac_grid_native_humming_test
+CUDA_DISABLE_PTX_JIT=1 CUDA_CACHE_DISABLE=1 build-moe-sm90/qvac_grid_native_moe_test \
+  build-moe-sm90/artifacts/sm90/glm5_next
+pkg=build-moe-sm90/artifacts/sm90/glm5_next
+CUDA_DISABLE_PTX_JIT=1 CUDA_CACHE_DISABLE=1 build-moe-sm90/qvac_grid_route_permute_prepare_bitwise \
+  "$pkg/manifest.json" "$pkg" 0
+```
+
+NVCC compiles the CUDA C++ code and FlashInfer translation units directly.
+CMake instantiates the DeepGEMM templates listed in
+`kernels/specs/deep_gemm_native_sm90.json`. This list covers only observed
+specializations. The file contains template arguments, without compiled code.
+The regular AOT shared libraries are built from source and remain required.
+
+GLM uses a 64-token CUDA KDA prefill for bounded gates and 128-wide
+states. The recurrent path handles short batches, checkpoint tracking
+and speculative verification. Test with radix caching disabled and the
+DFlash2 draft checkpoint.
+
+CMake writes build-local variants of the pinned Marlin and Humming
+headers for ordered reductions. The original source trees stay intact.
+Reconfigure when changing either header tree. If a reduction pattern no
+longer matches, check the pinned source versions before rebuilding.
+
+For either model on 132-SM H100 GPUs, set
+`QVAC_GRID_HUMMING_ROOT` to a Humming 0.1.18 source directory containing
+`include/humming/kernel/humming_ws.cuh` before configuring. Only its CUDA
+headers are needed. GLM-5.3 Flash uses grouped Humming NVFP4 experts with
+BF16 activations, 36 or 72 experts per rank, width 2048 and top-8 routing.
+The checkpoint must have equal gate and up global scales per expert. The
+H100 catalog selects Humming for routed experts and Marlin for dense FP4.
+Use `--moe-runner-backend marlin` to select Marlin for routed experts.
+
+For DeepSeek V4.1 Flash select `--moe-runner-backend humming_adaptive --ep-size 8`
+with TP8. The native Humming build supports the two V4.1 projections for
+the following configurations.
+
+* Grouped experts use 48 experts per rank, width 2304 and top-6 routing.
+* Indexed experts use 384 experts, widths 256 and 384 and top-6 routing.
+* The DSpark draft uses 128 indexed experts, logical width 288, BF16
+  activations, MXFP4 weights and top-3 routing.
+
+The target model supports BF16 with NVFP4 and FP8 with MXFP4.
+
+Unrecognized plans fail at load. Leaving the root empty omits the linked
+Humming support and its test. Other GPU architectures and shard layouts
+require separate tuning and validation.
+
 ### Build with packages from another build
 
 Use packages built for the same GPU architecture and SGLang revision.

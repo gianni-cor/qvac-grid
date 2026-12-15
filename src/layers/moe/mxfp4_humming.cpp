@@ -1,3 +1,6 @@
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+#include "qvac_grid/kernels/native_moe.h"
+#endif
 #include "qvac_grid/layers/quantization/fp8.h"
 #include "qvac_grid/model_executor/breakable_cuda_graph.h"
 #include "qvac_grid/model_executor/forward_context.h"
@@ -209,9 +212,11 @@ void Mxfp4HummingMoEMethod::create_weights(FusedMoE& layer) {
   config_ = layer.config();
   const auto& c = config_;
   if (!kernels_)
-    throw std::invalid_argument("Humming MoE needs the package's runtime-compile kernels");
+    throw std::invalid_argument("Humming MoE needs package kernels");
+#ifndef QVAC_GRID_NATIVE_HUMMING
   if (!kernels_->runtime_compile_enabled())
     throw std::invalid_argument("Humming MoE needs a package that compiles kernels at run time");
+#endif
   if (!c.is_gated || c.apply_router_weight_on_input || c.num_fused_shared_experts ||
       (c.activation != "silu" && c.activation != "gelu") ||
       c.hidden_size <= 0 || c.intermediate_size_per_partition <= 0 || c.top_k <= 0)
@@ -387,6 +392,7 @@ void Mxfp4HummingMoEMethod::prepare_kernels(FusedMoE&, std::int64_t max_tokens) 
   // The humming GEMMs of every tuning interval compiled with the plan. The
   // Triton keys depend only on the hidden sizes and, for moe_fused_mul_sum,
   // on the token count's integer class and block heuristic.
+#ifndef QVAC_GRID_NATIVE_MOE_CUDA
   if (max_tokens <= 0) return;
   const std::int64_t top_k = config_.top_k, hidden = config_.hidden_size;
   const std::int64_t intermediate = config_.intermediate_size_per_partition;
@@ -421,6 +427,7 @@ void Mxfp4HummingMoEMethod::prepare_kernels(FusedMoE&, std::int64_t max_tokens) 
     const std::string key = args.key(mul_sum_options(c));
     if (keys.insert(key).second) kernels_->prepare_triton("moe_fused_mul_sum_kernel", key);
   }
+#endif
 }
 
 Mxfp4HummingMoEMethod::Alignment Mxfp4HummingMoEMethod::align(const at::Tensor& topk_ids,
@@ -441,7 +448,8 @@ Mxfp4HummingMoEMethod::Alignment Mxfp4HummingMoEMethod::align(const at::Tensor& 
   return result;
 }
 
-void Mxfp4HummingMoEMethod::activation(const at::Tensor& gate_up, at::Tensor& output) const {
+void Mxfp4HummingMoEMethod::activation(const at::Tensor& gate_up, at::Tensor& output,
+                                      const at::Tensor& live_rows) const {
   // Unclamped SiLU: sgl_kernel::silu_and_mul over the logical gate/up
   // columns.
   if (silu_and_mul_op_) {
@@ -451,19 +459,26 @@ void Mxfp4HummingMoEMethod::activation(const at::Tensor& gate_up, at::Tensor& ou
     silu_and_mul_op_->callBoxed(&stack);
     return;
   }
-  // The Triton act_and_mul with the SwiGLU clamp.
   if (!config_.swiglu_limit || config_.activation != "silu")
     throw std::invalid_argument("Humming MoE: only SiLU with swiglu_limit (the "
                                 "act_and_mul_triton path) is supported");
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  native_moe::activate(gate_up, output, *config_.swiglu_limit, live_rows);
+#else
   TritonLaunchArgs args = activation_args(gate_up, output, config_.activation, config_.swiglu_limit);
   const auto stream = c10::cuda::getCurrentCUDAStream(device_);
   kernels_->launch_triton("act_and_mul_kernel", args, kActivationOptions,
                           {static_cast<std::uint32_t>(output.size(0)), 1, 1},
                           reinterpret_cast<CUstream>(stream.stream()));
+#endif
 }
 
 void Mxfp4HummingMoEMethod::fused_mul_sum(const at::Tensor& down, const at::Tensor& topk_weights,
                                           const at::Tensor& topk_ids, at::Tensor& output) const {
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  native_moe::reduce_experts(down, topk_ids, topk_weights, output,
+      config_.routed_scaling_factor.value_or(1.0), false);
+#else
   const std::int64_t tokens = down.size(0), top_k = down.size(1), size = down.size(2);
   const MulSumConfig c = mul_sum_config(tokens, size, down.element_size() > 2, device_major(device_));
   TritonLaunchArgs args = mul_sum_args(down, topk_weights, topk_ids, output, tokens, top_k, size,
@@ -473,6 +488,7 @@ void Mxfp4HummingMoEMethod::fused_mul_sum(const at::Tensor& down, const at::Tens
                           {static_cast<std::uint32_t>(ceil_div(size, c.block_k)),
                            static_cast<std::uint32_t>(ceil_div(tokens, c.block_m)), 1},
                           reinterpret_cast<CUstream>(stream.stream()));
+#endif
 }
 
 at::Tensor Mxfp4HummingMoEMethod::indexed_forward(const at::Tensor& hidden,
@@ -533,10 +549,13 @@ at::Tensor Mxfp4HummingMoEMethod::forward(const at::Tensor& hidden, const at::Te
 }
 
 bool Mxfp4HummingMoEMethod::maps_local_experts(std::int64_t slots) const {
-  // The mapped route launch covers the sizes of the one-launch route
-  // permutation. Only the quantized grouped path never reads the local IDs
-  // again: its projections and the deferred finalize take the permutation.
-  return route_permute_mapped_ && quantize_activations_ && config_.num_local_experts < config_.num_experts &&
+  // The native BF16 scatter consumes the same packed route map as
+  // the quantized projection. Neither path needs local IDs afterward.
+  bool use_map = quantize_activations_;
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  use_map = use_map || global2_.defined();
+#endif
+  return route_permute_mapped_ && use_map && config_.num_local_experts < config_.num_experts &&
          slots > 32 && slots <= 4096 && config_.num_local_experts <= 64;
 }
 
@@ -669,9 +688,13 @@ StandardCombineInput Mxfp4HummingMoEMethod::grouped_experts(const at::Tensor& hi
     } else {
       if (gate) {
         operands.a = at::empty({packed_rows, hidden_size}, options);
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+        native_moe::permute(input, operands.a, scatter, top_k);
+#else
         auto args = permute_rows_args(input, operands.a, scatter, topk_ids, top_k, hidden_size);
         kernels_->launch_triton("deepep_permute_triton_kernel", args, kActivationOptions,
                                 {static_cast<unsigned>(tokens), 1, 1}, stream);
+#endif
       } else {
         operands.a = input;
       }
@@ -693,7 +716,7 @@ StandardCombineInput Mxfp4HummingMoEMethod::grouped_experts(const at::Tensor& hi
     // Packed gate/up rows can have trailing N padding. The activation
     // kernel derives its input and output strides from the supplied width.
     auto logical = gate_up.narrow(1, 0, 2 * intermediate).contiguous();
-    activation(logical,activated);
+    activation(logical, activated, count);
     const auto padding = quantize_activations_ ? w2_->shape_k() - intermediate : 0;
     input = padding ? at::constant_pad_nd(activated,{0,padding},0) : activated;
   }
@@ -708,10 +731,12 @@ StandardCombineInput Mxfp4HummingMoEMethod::grouped_experts(const at::Tensor& hi
 
 void Mxfp4HummingMoEMethod::prepare_grouped_finalize(const PackageKernels& kernels,
     std::int64_t hidden, std::int64_t top_k) {
+#ifndef QVAC_GRID_NATIVE_MOE_CUDA
   auto x = triton_key_tensor(at::kBFloat16, {1, hidden});
   auto map = triton_key_tensor(at::kInt, {1, top_k});
   auto weights = triton_key_tensor(at::kFloat, {1, top_k});
   kernels.prepare_triton(kGroupedFinalize, grouped_finalize_args(x, map, weights, x, x).key(kActivationOptions));
+#endif
 }
 
 at::Tensor Mxfp4HummingMoEMethod::finalize_deferred(const DeferredFinalizeOutput& parts,
@@ -741,10 +766,14 @@ at::Tensor Mxfp4HummingMoEMethod::finalize_deferred_into(const DeferredFinalizeO
   auto output = destination.defined() ? destination : at::empty_like(shared);
   if (down.size(0) == 0) return at::add_out(output, shared, at::zeros_like(shared));
   if (!rows) return output;
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  native_moe::reduce_experts(down, map, weights, output, 1.0f, true, shared);
+#else
   auto args = grouped_finalize_args(down, map, weights, shared, output);
   kernels_->launch_triton(kGroupedFinalize, args, kActivationOptions,
       {static_cast<unsigned>(rows), static_cast<unsigned>(ceil_div(width,kFinalizeBlock)), 1},
       reinterpret_cast<CUstream>(c10::cuda::getCurrentCUDAStream(device_).stream()));
+#endif
   return output;
 }
 

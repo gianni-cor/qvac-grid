@@ -1,3 +1,6 @@
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+#include "qvac_grid/kernels/native_moe.h"
+#endif
 #include "qvac_grid/layers/norm/fused_norm_gate.h"
 #include "qvac_grid/kernels/cuda_kernel_capabilities.h"
 
@@ -60,6 +63,10 @@ at::Tensor FusedRMSNormGated::forward(const at::Tensor& x_in, const at::Tensor& 
   if (g_strided ? g.size(-3) * g_heads != rows : g.size(0) != rows)
     throw std::invalid_argument("FusedRMSNormGated gate rows do not match x");
   if (!rows) return x.view(x_in.sizes());
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  native_moe::gated_norm(x, g.contiguous(), weight_, eps_, activation_ == "sigmoid");
+  return x.view(x_in.sizes());
+#endif
   auto rstd = at::empty({rows}, x.options().dtype(at::kFloat));
   std::int64_t block_d = 1;
   while (block_d < hidden_) block_d *= 2;

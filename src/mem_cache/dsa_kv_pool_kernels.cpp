@@ -1,3 +1,6 @@
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+#include "qvac_grid/kernels/native_moe.h"
+#endif
 #include "qvac_grid/mem_cache/dsa_kv_pool.h"
 #include "qvac_grid/kernels/package_kernels.h"
 #include "qvac_grid/kernels/tvm_ffi_call.h"
@@ -47,6 +50,9 @@ void DSATokenToKVPool::set_mla_kv_buffer(const PackageKernels& kernels,
     throw std::invalid_argument("DSA KV writer package is bound to another CUDA device");
   if (!loc.numel()) return;
   const c10::cuda::CUDAGuard guard(buffer.device());
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  native_moe::cache_latent(buffer, key, loc, descriptor_.kv_lora_rank);
+#else
   std::int64_t block = 1;
   while (block < descriptor_.kv_lora_rank) block *= 2;
   // set_mla_kv_buffer_kernel_norope takes reserved_skip_index; the package
@@ -75,6 +81,7 @@ void DSATokenToKVPool::set_mla_kv_buffer(const PackageKernels& kernels,
       use_gdc ? "{'launch_pdl': True, 'debug': False, 'instrumentation_mode': ''}"
               : "{'debug': False, 'instrumentation_mode': ''}",
       {static_cast<std::uint32_t>(loc.numel()), 1, 1}, stream(buffer));
+#endif
 }
 void DSATokenToKVPool::set_mla_kv_buffer(const PackageKernels& kernels,
     std::int64_t id, const at::Tensor& loc, const at::Tensor& nope_in,

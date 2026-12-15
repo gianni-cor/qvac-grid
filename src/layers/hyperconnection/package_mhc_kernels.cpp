@@ -1,3 +1,6 @@
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+#include "qvac_grid/kernels/native_moe.h"
+#endif
 #include "qvac_grid/layers/hyperconnection/package_mhc_kernels.h"
 #include "qvac_grid/kernels/deep_gemm_aot.h"
 #include "qvac_grid/entrypoints/http_json.h"
@@ -48,11 +51,15 @@ class Kernels final : public MhcKernels {
         out.device() != r.device())
       throw std::invalid_argument("mHC post output must be a contiguous tensor shaped like the residual");
     if (!r.size(0)) return;
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+    native_moe::mhc_post(x, r, post, combine, out);
+#else
     auto& op = module("mhc_post_tilelang", 5, {integer(p.hc_mult),integer(p.hidden_size)},
         {{"n_thr",integer(128)},{"h_blk",integer(1024)},{"num_h_blocks",integer(blocks)}});
     tvm_bridge::StreamScope stream(r.device());
     tvm_bridge::DlView c(combine), residual(r), s(post), branch(x), output(out);
     op.function(c.view(),residual.view(),s.view(),branch.view(),output.view());
+#endif
   }
   MhcBoundaryOutput fused(const at::Tensor& x, const at::Tensor& r,
       const at::Tensor& post, const at::Tensor& combine, const at::Tensor& fn,
@@ -67,6 +74,9 @@ class Kernels final : public MhcKernels {
     auto partial = at::empty({splits,r.size(0),width},scale.options());
     auto square = at::empty({splits,r.size(0)},scale.options());
     auto current = at::empty_like(r);
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+    native_moe::mhc_post_project(x, r, post, combine, fn, current, partial, square);
+#else
     auto& op = module("mhc_fused_post_pre_fma_tilelang", 8,
         {integer(p.hc_mult),integer(p.hidden_size),integer(width)},
         {{"tile_mix_outputs",integer(tile)},{"split_k",integer(splits)}});
@@ -74,6 +84,7 @@ class Kernels final : public MhcKernels {
     tvm_bridge::DlView c(combine), residual(r), s(post), branch(x),
         f(fn.view({width,p.hc_mult,p.hidden_size})), mul(partial), sq(square), out(current);
     op.function(c.view(),residual.view(),s.view(),branch.view(),f.view(),mul.view(),sq.view(),out.view());
+#endif
     return {current,mix(partial,square,current,scale,base,norm,splits,p)};
   }
  private:
@@ -95,6 +106,13 @@ class Kernels final : public MhcKernels {
     // mhc_pre_big_fuse_with_norm_tilelang with the fused output norm, else
     // mhc_pre_big_fuse_tilelang (same arguments less the norm weight and its
     // eps).
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+    auto post = at::empty({r.size(0),p.hc_mult},scale.options());
+    auto combine = at::empty({r.size(0),p.hc_mult*p.hc_mult},scale.options());
+    auto input = at::empty({r.size(0),p.hidden_size},r.options());
+    native_moe::mhc_mix(mul, sq, r, scale, base, norm, input, post, combine,
+                        p.rms_norm_eps, p.hc_eps, p.post_mult_value, p.sinkhorn_iters);
+#else
     const bool with_norm = norm.defined();
     json::Value::Array args{integer(p.hidden_size),json::Value(p.rms_norm_eps),json::Value(p.hc_eps),
         json::Value(p.hc_eps),json::Value(p.post_mult_value),integer(p.sinkhorn_iters)};
@@ -114,6 +132,7 @@ class Kernels final : public MhcKernels {
     } else {
       op.function(a.view(),b.view(),c.view(),d.view(),e.view(),f.view(),g.view(),h.view());
     }
+#endif
     return {input,post,combine.view({r.size(0),p.hc_mult,p.hc_mult})};
   }
   const PackageKernels& package_;

@@ -1,3 +1,6 @@
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+#include "qvac_grid/kernels/native_moe.h"
+#endif
 #include "qvac_grid/layers/attention/dsa_kpool_plan.h"
 #include "qvac_grid/utils/confidential_compute.h"
 #include "qvac_grid/mem_cache/dsa_kv_pool.h"
@@ -11,6 +14,16 @@
 #include <stdexcept>
 
 namespace qvac_grid {
+namespace {
+bool has_dsa_backend(const PackageKernels& kernels) {
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  return kernels.device_index() >= 0;
+#else
+  return kernels.runtime_compile_enabled();
+#endif
+}
+} // namespace
+
 namespace {
 constexpr const char* kOptions = "{'debug': False, 'instrumentation_mode': ''}";
 const std::string kModule = "sglang.srt.layers.attention.dsa.kpool_fp8_index.";
@@ -43,7 +56,7 @@ void compression_inputs(const DSATokenToKVPool& pool, const PackageKernels& kern
   const auto& d = pool.descriptor();
   const auto& buf = pool.get_index_k_with_scale_buffer(id);
   if (!d.index_kpool_compress || !buf.is_cuda() || !buf.size(0) ||
-      kernels.device_index() != buf.get_device() || !kernels.runtime_compile_enabled())
+      kernels.device_index() != buf.get_device() || !has_dsa_backend(kernels))
     throw std::invalid_argument("DSA compression requires an owned CUDA index cache and compile-sidecar package");
   if (!key.defined() || !score.defined() || !ape.defined() ||
       key.device() != buf.device() || score.device() != buf.device() || ape.device() != buf.device() ||
@@ -77,7 +90,7 @@ void update_kpool_write_plan(const PackageKernels& kernels, KPoolWritePlan& p,
     std::int64_t kpool, const at::Tensor& effective) {
   const auto bs = p.req.numel(), width = p.num_draft_tokens;
   if (bs <= 0 || width <= 0 || kpool <= 1 || 64 % kpool || !start.is_cuda() ||
-      kernels.device_index() != start.get_device() || !kernels.runtime_compile_enabled())
+      kernels.device_index() != start.get_device() || !has_dsa_backend(kernels))
     throw std::invalid_argument("DSA speculative plan update requires an initialized CUDA plan");
   vector(start, start, bs, at::kInt); vector(req, start, bs, at::kLong);
   vector(p.req, start, bs, at::kLong);
@@ -95,6 +108,10 @@ void update_kpool_write_plan(const PackageKernels& kernels, KPoolWritePlan& p,
     p.effective_n_per_batch.copy_(effective);
   }
   const c10::cuda::CUDAGuard guard(start.device());
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  native_moe::pool_plan(start, req, pages, p.req, p.write_start, p.tail_logical_start, p.write_loc,
+                        p.seqlens_per_q, p.pool_seqlens_per_q, width, kpool);
+#else
   TritonLaunchArgs args;
   args.pointer(start).pointer(req).pointer(pages).pointer(p.req).pointer(p.write_start)
       .pointer(p.tail_logical_start).pointer(p.write_loc).pointer(p.pool_seqlens_per_q)
@@ -103,6 +120,7 @@ void update_kpool_write_plan(const PackageKernels& kernels, KPoolWritePlan& p,
       .constexpr_int(p.write_loc.size(1)).constexpr_bool(true);
   kernels.launch_triton(kModule + "_update_kpool_write_plan_kernel", args, kOptions,
       {static_cast<std::uint32_t>(bs), 1, 1}, stream(start));
+#endif
 }
 
 void DSATokenToKVPool::compress_index_speculative(const PackageKernels& kernels,
@@ -125,6 +143,10 @@ void DSATokenToKVPool::compress_index_speculative(const PackageKernels& kernels,
   const auto& buf = get_index_k_with_scale_buffer(id);
   const auto& tk = compress_tail_k(id); const auto& ts = compress_tail_score(id);
   auto k = key.contiguous(), s = score.contiguous(), a = ape.contiguous();
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  native_moe::pool_commit(tk, ts, k, s, p.req, p.write_start, p.tail_logical_start, p.write_loc,
+                          loc, p.effective_n_per_batch, a, buf, width, round_scale);
+#else
   TritonLaunchArgs args;
   args.pointer(k).pointer(s).pointer(tk).pointer(ts).pointer(a).pointer(p.req).pointer(p.write_start)
       .pointer(p.tail_logical_start).pointer(p.write_loc).pointer(loc)
@@ -139,13 +161,16 @@ void DSATokenToKVPool::compress_index_speculative(const PackageKernels& kernels,
       .constexpr_int(p.write_loc.size(1));
   kernels.launch_triton(kModule + "_kpool_write_tail_and_maybe_compress_kernel", args, kOptions,
       {static_cast<std::uint32_t>(bs), 1, 1}, stream(key));
+#endif
 }
 
 void warmup_kpool_extend_plan(const PackageKernels& kernels, std::int64_t max_requests,
     std::int64_t max_context_length, std::int64_t index_page_size, std::int64_t kpool) {
+#ifndef QVAC_GRID_NATIVE_MOE_CUDA
   for (const auto& signature : kpool_ragged_layout_warmup_signatures(
            max_requests, max_context_length, index_page_size, kpool))
     kernels.prepare_triton(kModule + "_kpool_build_ragged_layout_kernel", signature + kOptions);
+#endif
 }
 
 TritonLaunchArgs kpool_tail_updates_args(const at::Tensor& k, const at::Tensor& s,
@@ -186,12 +211,14 @@ std::vector<std::string> kpool_tail_updates_warmup_keys(const at::Tensor& tail_k
 
 void warmup_kpool_tail_updates(const PackageKernels& kernels, const DSATokenToKVPool& pool,
     std::int64_t max_requests) {
+#ifndef QVAC_GRID_NATIVE_MOE_CUDA
   const auto& d = pool.descriptor();
   if (!d.index_kpool_compress || d.layer_ids.empty()) return;
   for (const auto& key : kpool_tail_updates_warmup_keys(pool.compress_tail_k(d.layer_ids.front()),
            pool.compress_tail_score(d.layer_ids.front()), max_requests, d.index_kpool,
            d.index_head_dim))
     kernels.prepare_triton(kModule + "_scatter_kpool_tail_updates_kernel", key);
+#endif
 }
 
 KPoolExtendPlan make_kpool_extend_plan(const PackageKernels& kernels, const KPoolCpuPlan& cpu,
@@ -202,7 +229,7 @@ KPoolExtendPlan make_kpool_extend_plan(const PackageKernels& kernels, const KPoo
   if (!pages.is_cuda() || pages.scalar_type() != at::kInt || pages.dim() != 2 || !pages.is_contiguous() ||
       !expanded.defined() || expanded.device() != pages.device() || expanded.scalar_type() != at::kInt ||
       expanded.dim() != 1 || !expanded.is_contiguous() || pages.size(0) != nr ||
-      kernels.device_index() != pages.get_device() || !kernels.runtime_compile_enabled() ||
+      kernels.device_index() != pages.get_device() || !has_dsa_backend(kernels) ||
       index_page != 64 || kpool <= 1 || 64 % kpool ||
       cpu.pool_pool_id.size() != n || cpu.pool_chunk_src.size() != n || cpu.pool_batch_idx.size() != n ||
       cpu.pool_n_from_tail.size() != n || cpu.pool_tail_logical_base.size() != n ||
@@ -252,6 +279,10 @@ KPoolExtendPlan make_kpool_extend_plan(const PackageKernels& kernels, const KPoo
   p.ragged_concat_page_table = at::empty({cpu.total_pool_pages}, pages.options());
   p.ragged_q_ks = at::empty_like(expanded); p.ragged_q_ke = at::empty_like(expanded);
   if (nr) {
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+    native_moe::pool_layout(pages, cu_pages, pool_pages, cu_q, q_len, p.pooled_seq_lens_expanded,
+                            p.ragged_concat_page_table, p.ragged_q_ks, p.ragged_q_ke, kpool);
+#else
     TritonLaunchArgs args;
     args.pointer(pages).pointer(cu_pages).pointer(pool_pages).pointer(cu_q).pointer(q_len)
         .pointer(p.pooled_seq_lens_expanded).pointer(p.ragged_concat_page_table)
@@ -259,6 +290,7 @@ KPoolExtendPlan make_kpool_extend_plan(const PackageKernels& kernels, const KPoo
         .constexpr_int(index_page).constexpr_int(kpool).constexpr_int(128).constexpr_int(128);
     kernels.launch_triton(kModule + "_kpool_build_ragged_layout_kernel", args, kOptions,
         {static_cast<std::uint32_t>(nr), 1, 1}, stream(pages));
+#endif
   }
   return p;
 }
@@ -268,7 +300,7 @@ void DSATokenToKVPool::gather_index_prefix(const PackageKernels& kernels, std::i
   const auto& d = descriptor();
   const auto& buf = get_index_k_with_scale_buffer(id);
   if (!buf.is_cuda() || kernels.device_index() != buf.get_device() ||
-      !kernels.runtime_compile_enabled() || !buf.size(0) ||
+      !has_dsa_backend(kernels) || !buf.size(0) ||
       pages.device() != buf.device() || pages.scalar_type() != at::kInt ||
       pages.dim() != 1 || !pages.is_contiguous() || key.device() != buf.device() ||
       key.scalar_type() != at::kByte || key.dim() != 2 || key.size(1) != d.index_head_dim ||
@@ -278,12 +310,16 @@ void DSATokenToKVPool::gather_index_prefix(const PackageKernels& kernels, std::i
     throw std::invalid_argument("DSA pooled gather requires owned CUDA cache, int32 pages and contiguous byte keys/FP32 scales");
   if (!key.size(0)) return;
   const c10::cuda::CUDAGuard guard(buf.device());
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  native_moe::pool_gather(buf, pages, key, scale);
+#else
   TritonLaunchArgs args;
   args.pointer(buf).pointer(buf.view(at::kFloat)).pointer(pages).pointer(key).pointer(scale)
       .constexpr_int(d.index_page_size()).constexpr_int(buf.size(1)).constexpr_int(d.index_head_dim)
       .constexpr_int(d.index_page_size() * d.index_head_dim).constexpr_int(0).constexpr_int(128);
   kernels.launch_triton(kModule + "_gather_index_k_scale_prefix_into_kernel", args, kOptions,
       {static_cast<std::uint32_t>(key.size(0)), 1, 1}, stream(buf));
+#endif
 }
 
 void DSATokenToKVPool::compress_index_extend(const PackageKernels& kernels, std::int64_t id,
@@ -301,6 +337,10 @@ void DSATokenToKVPool::compress_index_extend(const PackageKernels& kernels, std:
   const c10::cuda::CUDAGuard guard(key.device());
   auto k = key.contiguous(), s = score.contiguous(), a = ape.contiguous();
   if (n) {
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+    native_moe::pool_extend(tk, ts, k, s, p.req, p.n_from_tail, p.chunk_src, p.tail_logical_base,
+                            a, buf, p.write_loc, round_scale);
+#else
     auto mask = at::empty({1}, key.options().dtype(at::kBool));
     TritonLaunchArgs args;
     args.pointer(buf.view(at::kFloat8_e4m3fn)).pointer(buf.view(at::kFloat))
@@ -313,13 +353,19 @@ void DSATokenToKVPool::compress_index_extend(const PackageKernels& kernels, std:
         .constexpr_int(128).constexpr_int(d.index_page_size());
     kernels.launch_triton(kModule + "_kpool_assemble_softmax_rotate_write_cache_kernel", args, kOptions,
         {static_cast<std::uint32_t>(n), 1, 1}, stream(key));
+#endif
   }
   // Read old tails to assemble complete groups before scattering new tails.
   if (nt) {
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+    native_moe::pool_scatter(tk, ts, k, s, p.tail_req, p.tail_dst_logical_start, p.tail_chunk_src,
+                             p.tail_n_write, d.index_kpool);
+#else
     TritonLaunchArgs args = kpool_tail_updates_args(k, s, tk, ts, p.tail_req,
         p.tail_dst_logical_start, p.tail_chunk_src, p.tail_n_write, d.index_kpool, d.index_head_dim);
     kernels.launch_triton(kModule + "_scatter_kpool_tail_updates_kernel", args, kOptions,
         {static_cast<std::uint32_t>(nt), static_cast<std::uint32_t>(d.index_kpool), 1}, stream(key));
+#endif
   }
 }
 

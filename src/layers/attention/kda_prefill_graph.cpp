@@ -1,5 +1,8 @@
 #include "qvac_grid/utils/word_copy.h"
 #include "qvac_grid/layers/attention/kda_prefill_graph.h"
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+#include "qvac_grid/kernels/native_moe.h"
+#endif
 #include "qvac_grid/kernels/package_kernels.h"
 #include "qvac_grid/kernels/tvm_ffi_call.h"
 #include "qvac_grid/utils/host_tensor.h"
@@ -129,6 +132,16 @@ at::Tensor KDAPrefillGraphMetadata::forward(const PackageKernels& kernels,
         .integer(input.stride(0)).integer(conv.size(2)).constexpr_int(conv.size(1)).constexpr_int(1024);
     launch("_kda_track_conv_window_kernel",x,{u(max_seqs),u(cd(conv.size(2),1024)),1});
   }
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  auto x=input.transpose(0,1), out=at::empty_like(x), cache=conv.transpose(-1,-2);
+  native_moe::kda_prompt(x, weight, cache, batch.cache_indices, batch.has_initial_state,
+                         batch.query_start_loc, conv_block_table, out, num_tokens);
+  auto qkv=out.transpose(0,1);
+  const auto H=state.size(1),V=state.size(2),K=state.size(3);
+  auto q=qkv.narrow(1,0,H*K).view({1,num_tokens,H,K});
+  auto k=qkv.narrow(1,H*K,H*K).view({1,num_tokens,H,K});
+  auto v=qkv.narrow(1,2*H*K,H*V).view({1,num_tokens,H,V});
+#else
   const auto H=state.size(1),V=state.size(2),K=state.size(3);
   // Q, K and V of equal width leave the convolution as three contiguous
   // planes, so the recurrence reads them without copies.
@@ -164,6 +177,7 @@ at::Tensor KDAPrefillGraphMetadata::forward(const PackageKernels& kernels,
     return (plane ? out[i] : out.transpose(0,1).narrow(1,i*H*K,H*width)).view({1,num_tokens,H,width});
   };
   auto q=part(0,K), k=part(1,K), v=part(2,V);
+#endif
   auto snapshots=track?at::empty({max_seqs,H,V,K},state.options()):at::Tensor();
   at::Tensor result;
   if(prefill) {

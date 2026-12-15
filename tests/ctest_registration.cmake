@@ -72,6 +72,17 @@ function(qvac_grid_ctest target)
   endif()
 endfunction()
 
+if(TARGET qvac_grid_native_humming_test)
+  qvac_grid_ctest(qvac_grid_native_humming_test GPUS 1 TIMEOUT 120
+    LABELS gpu kernels deepseek moe
+    ENV CUDA_DISABLE_PTX_JIT=1 CUDA_CACHE_DISABLE=1 QVAC_GRID_TRITON_COMPILE_PYTHON=/nonexistent)
+  set_tests_properties(qvac_grid_native_humming_test PROPERTIES SKIP_RETURN_CODE 77)
+endif()
+
+qvac_grid_ctest(qvac_grid_native_moe_test GPUS 1 TIMEOUT 90
+  LABELS gpu kernels deepseek glm5_next
+  ENV CUDA_CACHE_DISABLE=1 QVAC_GRID_TRITON_COMPILE_PYTHON=/nonexistent)
+
 set(DS_ARGS @DS_MODEL@ @DS_PKG@/manifest.json @DS_PKG@ @DEVICE@)
 qvac_grid_ctest(qvac_grid_vision_attention_options LABELS cpu multimodal ARGS --self-test)
 qvac_grid_ctest(qvac_grid_vision_attention_backend LABELS cpu multimodal attention)
@@ -1063,6 +1074,19 @@ qvac_grid_ctest(qvac_grid_swa_prefix_cache_replay
 # FlashInfer's GDN prefill (context-parallel and non-CP, with state
 # checkpoints) bit-identical to the pinned FlashInfer release, for the
 # 8/24 per-rank head layout (Qwen4Exp, Qwen3.5 TP2) and Qwen3.5 TP1's 16/48.
+if(QVAC_GRID_NATIVE_CUDA)
+  # Generate fixtures with FlashInfer, then replay them in the compiled
+  # executable with no usable Python compiler or cached DSL module.
+  qvac_grid_ctest(qvac_grid_flashinfer_gdn_prefill_smoke
+    NAME qvac_grid_native_cuda_gdn_differential GPUS 1 LABELS gpu qwen3_5 upstream differential
+    EXE "${QVAC_GRID_TEST_PYTHON}"
+    ENV QVAC_GRID_TRITON_COMPILE_PYTHON=/nonexistent/grid-python
+    ARGS ${CMAKE_CURRENT_SOURCE_DIR}/kernels/flashinfer_gdn_prefill_differential.py
+      @UPSTREAM_VENV@ $<TARGET_FILE:qvac_grid_flashinfer_gdn_prefill_smoke>
+      ${PROJECT_SOURCE_DIR}/tools/upstream_reference/gdn_prefill_fixture.py
+      @QWEN3_5_PKG@/manifest.json @DEVICE@)
+endif()
+
 if(TARGET qvac_grid_flashinfer_gdn_prefill_smoke)
   qvac_grid_ctest(qvac_grid_flashinfer_gdn_prefill_smoke
     NAME qvac_grid_flashinfer_gdn_prefill_differential GPUS 1 LABELS gpu qwen upstream

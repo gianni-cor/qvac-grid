@@ -1,4 +1,7 @@
 #include "qvac_grid/distributed/dp_row_transport.h"
+#ifdef QVAC_GRID_NATIVE_CUDA
+#include "qvac_grid/kernels/native_cuda.h"
+#endif
 #include "qvac_grid/distributed/custom_all_reduce_v2.h"
 #include "qvac_grid/distributed/nccl_group.h"
 #include "qvac_grid/kernels/package_kernels.h"
@@ -23,6 +26,7 @@ class NVLinkDpRowTransport final : public DpRowTransport {
         reduce_scatter_(reduce_scatter), stage_(stage), ring_(ring), ring_stage_(ring_stage), sparse_(sparse), sparse_by_ids_(sparse_by_ids), width_(width), dtype_(dtype),
         any_size_(any_size) {
     symmetric_ = group_->symmetric_memory();
+    pad_bytes_ = SymmetricMemoryGroup::signal_pad_size();
     allocation_ = symmetric_->empty({group_->world_size() * max_rows, width}, dtype);
     multicast_ = reinterpret_cast<std::int64_t>(allocation_.handle->get_multicast_ptr());
     if (!multicast_) throw std::runtime_error("DP row transport: symmetric buffer has no multicast alias");
@@ -57,6 +61,27 @@ class NVLinkDpRowTransport final : public DpRowTransport {
     ++gathers_;
     return all;
   }
+#ifdef QVAC_GRID_NATIVE_CUDA
+  std::optional<at::Tensor> gather_packed(const at::Tensor& local, const at::Tensor& counts,
+                                          std::int64_t rows) override {
+    validate(local);
+    const int world = group_->world_size();
+    if (rows <= 0 || rows > allocation_.tensor.size(0) || !local.size(0) ||
+        !counts.defined() || counts.device() != local.device() || counts.scalar_type() != at::kLong ||
+        counts.dim() != 1 || counts.numel() != world || !counts.is_contiguous() ||
+        reinterpret_cast<std::uintptr_t>(local.data_ptr()) % 16)
+      return std::nullopt;
+    // One barrier word per peer and CTA. Every rank launches the same
+    // bounded grid, including ranks that have no live rows on replay.
+    const auto blocks = std::min<std::int64_t>({64, (rows * width_ + 2047) / 2048,
+        static_cast<std::int64_t>(pad_bytes_ / (sizeof(unsigned) * world))});
+    if (blocks <= 0 || world > 256) return std::nullopt;
+    native_cuda::gather_packed(local, counts, reinterpret_cast<void*>(multicast_),
+        allocation_.handle->get_signal_pad_ptrs_dev(), group_->rank(), world, rows, blocks);
+    ++gathers_;
+    return allocation_.tensor.narrow(0, 0, rows);
+  }
+#endif
   bool reduce_scatter(at::Tensor& local, const at::Tensor& global) override {
     validate(local);
     validate(global);
@@ -195,6 +220,7 @@ class NVLinkDpRowTransport final : public DpRowTransport {
   at::ScalarType dtype_;
   std::shared_ptr<SymmetricMemoryGroup> symmetric_;
   SymmetricMemoryGroup::Allocation allocation_;
+  std::size_t pad_bytes_ = 0;
   std::int64_t multicast_ = 0;
   bool any_size_ = false;
   std::uint64_t gathers_ = 0, reduce_scatters_ = 0, ring_reduce_scatters_ = 0;

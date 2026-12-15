@@ -1,3 +1,4 @@
+#include "qvac_grid/kernels/native_cuda.h"
 #include "qvac_grid/distributed/multimem_all_gather.h"
 
 #include "qvac_grid/distributed/nccl_group.h"
@@ -111,6 +112,12 @@ at::Tensor multimem_all_gather_inner(const PackageKernels& kernels,
   require(hidden_states.size(1) == local_hidden, "input hidden != this rank's shard");
   require(total_tokens <= state.max_token_num, "total_tokens exceeds max_token_num");
 
+#ifdef QVAC_GRID_NATIVE_CUDA
+  native_cuda::gather(hidden_states, state.symm_mem_hdl->get_multicast_ptr(),
+      state.symm_mem_hdl->get_signal_pad_ptrs_dev(), state.rank_in_group, world_size,
+      state.hidden_dim, kMultimemAllGatherMinBlocks, skip_entry_sync);
+  return state.comm_buff.narrow(0, 0, total_tokens).narrow(1, 0, tp_hidden_dim);
+#endif
   TritonLaunchArgs args =
       multimem_all_gather_args(state, hidden_states, tp_hidden_dim, skip_entry_sync);
   kernels.launch_triton(
@@ -176,6 +183,7 @@ MultimemAllGatherer::Status MultimemAllGatherer::build(const at::Tensor& x) {
     state_ = MultimemAllGatherState{};
     return Status::kDisabled;
   }
+#ifndef QVAC_GRID_NATIVE_CUDA
   // The token count is the only launch value that changes the key: compile
   // its classes (1, a multiple of 16, other) now rather than on the first
   // served batch of each.
@@ -185,6 +193,7 @@ MultimemAllGatherer::Status MultimemAllGatherer::build(const at::Tensor& x) {
           multimem_all_gather_args(state_, triton_key_tensor(at::kBFloat16, {tokens, x.size(-1)}),
                                    x.size(-1) * group_->world_size(), skip_entry_sync_)
               .key(kLaunchOptions));
+#endif
   return Status::kReady;
 }
 

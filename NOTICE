@@ -13,6 +13,25 @@ to registration, bindings and kernel extraction. Source inventory and
 attribution are described in third_party/README.md.
 See kernels/licenses/sglang.txt.
 
+The optional SM90 CUDA operators in src/kernels/native_cuda.cu include
+ports of SGLang, Flash Linear Attention, causal-conv1d and FlashInfer
+operations. See kernels/licenses/sglang.txt, flash-linear-attention.txt,
+causal-conv1d.txt, flashinfer.txt and flashinfer-NOTICE.txt.
+The native GDN implementation uses modified FlashInfer SM90 headers
+(Copyright 2025 FlashInfer team, Apache-2.0) and a CUDA C++ port of the
+FlashInfer 0.7.4 context-parallel recurrence. See
+third_party/flashinfer-gdn/README.md and third_party/flashinfer-gdn/LICENSE.
+
+The optional SM90 kernels in src/kernels/native_moe.cu include CUDA C++
+ports and modifications of SGLang, FlashInfer, Flash Linear Attention,
+causal-conv1d and the vLLM paged indexer. See kernels/licenses/sglang.txt,
+flashinfer.txt, flashinfer-NOTICE.txt, flash-linear-attention.txt,
+causal-conv1d.txt and vllm.txt. Native DeepGEMM instantiations compile
+the upstream C++ headers. See kernels/licenses/deepgemm.txt.
+The native KDA tile implementation adapts SGLang and Flash Linear
+Attention. Native pooled selection specializes SGLang TopKV2. The
+native Marlin projection uses a modified SGLang Marlin template.
+
 The V4.1 CPU image resampler follows Pillow 13.0.0's bicubic algorithm.
 Pillow is distributed under MIT-CMU; see kernels/licenses/pillow.txt and
 https://github.com/python-pillow/Pillow/tree/13.0.0.
@@ -28,10 +47,12 @@ BLAKE3 C library1.8.2, linked into the multimodal processor, is used under
 Apache-2.0: https://github.com/BLAKE3-team/BLAKE3/tree/1.8.2
 See kernels/licenses/blake3.txt.
 
-The humming MoE launcher (src/layers/moe/humming_launcher.cpp) is ported from
-the csrc/launcher sources of humming-kernels 0.1.18, used under Apache-2.0:
-https://github.com/vllm-project/humming (kernels compile at run time from the
-installed release). See kernels/licenses/humming.txt.
+The Humming MoE launcher, native CUDA configurations, matrix instructions,
+input transforms and H100 tuning data in src/layers/moe and kernels/specs
+adapt humming-kernels 0.1.18 (https://github.com/vllm-project/humming).
+Native builds compile its CUDA headers into the executables, including
+a modified epilogue for ordered NVFP4 Stream-K reductions.
+Used under Apache-2.0. See kernels/licenses/humming.txt.
 
 The DeepSeek V4.1 MegaAttention prefill follows vLLM 0.35.0, used under
 Apache-2.0: the FlashMLA MegaAttention Q and O weight layouts in

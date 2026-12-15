@@ -1,3 +1,6 @@
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+#include "qvac_grid/kernels/native_moe.h"
+#endif
 #include "qvac_grid/layers/dp_attention.h"
 #include "qvac_grid/kernels/package_kernels.h"
 #include "qvac_grid/model_executor/forward_batch.h"
@@ -86,6 +89,9 @@ void write_dp_token_counts(at::Tensor& output, std::span<const std::int64_t> cou
   }
   if (!output.is_cuda() || !kernels)
     throw std::invalid_argument("CUDA DP token counts require the kernel package");
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  native_moe::token_counts(output, counts.data(), counts.size());
+#else
   std::vector<TritonLaunchArgs> encoded_row;
   encoded_row.reserve(counts.size());
   for (const auto value : counts) {
@@ -100,6 +106,7 @@ void write_dp_token_counts(at::Tensor& output, std::span<const std::int64_t> cou
   kernels->launch_triton("sglang.kernels.ops.memory.small_copy._write_host_ints_kernel", args,
       "{'num_warps': 1, 'debug': False, 'instrumentation_mode': ''}", {1, 1, 1},
       reinterpret_cast<CUstream>(c10::cuda::getCurrentCUDAStream(output.get_device()).stream()));
+#endif
 }
 
 std::pair<at::Tensor, at::Tensor> get_dp_local_info(
@@ -145,6 +152,9 @@ void copy_rows(at::Tensor& dst, const at::Tensor& src, const at::Tensor& offset,
     throw std::invalid_argument("CUDA DP row transport requires device counts and the kernel package");
   const auto max_size = std::min(src.numel(), dst.numel());
   if (!max_size) return;
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  native_moe::copy_rows(dst, src, offset, count, offset_src);
+#else
   std::int64_t chunk_size = 1;
   for (auto dimension : src.sizes().slice(1)) chunk_size *= dimension;
   constexpr std::int64_t block = 8192;  // memcpy_triton's launch contract.
@@ -156,6 +166,7 @@ void copy_rows(at::Tensor& dst, const at::Tensor& src, const at::Tensor& offset,
       "{'num_warps': 4, 'num_stages': 3}",
       {static_cast<unsigned>((max_size + block - 1) / block), 1, 1},
       reinterpret_cast<CUstream>(c10::cuda::getCurrentCUDAStream(src.get_device()).stream()));
+#endif
 }
 void dp_gather(at::Tensor& global, at::Tensor& local, ForwardBatch& batch,
                const DpAttentionConfig& config, NcclGroup& tp, NcclGroup& attention,
@@ -206,7 +217,11 @@ void dp_scatter(at::Tensor& local, const at::Tensor& global, ForwardBatch& batch
     const DpAttentionConfig& config, const PackageKernels* kernels) {
   validate_rows(global, local);
   const auto [start, count] = get_dp_local_info(batch, config);
-  local.zero_();
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  // The native scatter fills the entire destination, including padding.
+  if (!local.is_cuda() || !global.numel())
+#endif
+    local.zero_();
   if (local.size(0) > 0) copy_rows(local, global, start, count, true, kernels);
 }
 void dp_reduce_scatter_tensor(at::Tensor& output, at::Tensor& input,

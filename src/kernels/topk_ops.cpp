@@ -5,6 +5,12 @@
 #include <algorithm>
 #include <tuple>
 
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+extern "C" {
+std::remove_pointer_t<TVMFFISafeCallType> __tvm_ffi_grid_ordered_kpool;
+std::remove_pointer_t<TVMFFISafeCallType> __tvm_ffi_grid_ordered_kpool_ragged;
+}
+#endif
 namespace qvac_grid {
 namespace {
 const KernelArtifactRecord& unique_artifact(const AotKernelPackage& package,
@@ -142,7 +148,12 @@ void TopkV2Ops::transform_kpool(const at::Tensor& scores,
     return t.defined() ? tvm::ffi::Optional<tvm::ffi::Tensor>(tvm_bridge::owning_tensor(t))
                        : tvm::ffi::Optional<tvm::ffi::Tensor>();
   };
-  const auto fn = [&](const char* symbol) {
+  const auto fn = [&](const char* symbol) -> TVMFFISafeCallType {
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+    // The ordered selector uses a 20-bit logical pool index.
+    if (pool_size > 0 && out.size(1) / pool_size == 512 && scores.size(1) <= (1 << 20))
+      return plan.defined() ? __tvm_ffi_grid_ordered_kpool : __tvm_ffi_grid_ordered_kpool_ragged;
+#endif
     return reinterpret_cast<TVMFFISafeCallType>(library_->symbol(symbol));
   };
   if (plan.defined()) {

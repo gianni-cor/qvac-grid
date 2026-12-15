@@ -1,3 +1,6 @@
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+#include "qvac_grid/kernels/native_moe.h"
+#endif
 #include "qvac_grid/kernels/fused_kv_materialize.h"
 #include "qvac_grid/kernels/batch_invariant_ops.h"
 #include "qvac_grid/kernels/package_kernels.h"
@@ -56,11 +59,15 @@ std::pair<at::Tensor, at::Tensor> fused_norm_rope_stacked(
   for (const auto& out : {k, v})
     if (out.sizes() != at::IntArrayRef(shape) || out.device() != kv.device() || out.scalar_type() != kv.scalar_type())
       throw std::invalid_argument("Invalid output shape/device/dtype for fused KV materialization");
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  native_moe::stacked_rope(kv, norm, eps, table, pos, k, v, rotary_dim);
+#else
   TritonLaunchArgs args = fused_norm_rope_stacked_args(kv, norm, eps, table, pos, heads, dim,
                                                        rotary_dim, k, v);
   kernels.launch_triton(kNormRopeKernel, args, kNormRopeOptions,
       {static_cast<std::uint32_t>(tokens), static_cast<std::uint32_t>(heads), static_cast<std::uint32_t>(layers)},
       reinterpret_cast<CUstream>(c10::cuda::getCurrentCUDAStream(kv.get_device()).stream()));
+#endif
   return {k, v};
 }
 
@@ -139,10 +146,12 @@ std::vector<std::string> fused_norm_rope_stacked_warmup_keys(at::ScalarType dtyp
 }
 
 void FusedKVMaterializeHelper::prepare_kernels(std::int64_t max_tokens) {
+#ifndef QVAC_GRID_NATIVE_MOE_CUDA
   for (const auto& key : fused_norm_rope_stacked_warmup_keys(flat_kv_weight_t_.scalar_type(),
            n_layers_, num_kv_heads_, head_dim_, rotary_dim_, k_norm_weights_, eps_values_,
            rotary_->cos_sin_cache, max_tokens))
     kernels_.prepare_triton(kNormRopeKernel, key);
+#endif
 }
 
 void FusedKVMaterializeHelper::materialize(at::Tensor hidden, at::Tensor positions, const WriteLayerKV& write) {
