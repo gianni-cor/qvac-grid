@@ -6,6 +6,7 @@
 #include "qvac_grid/layers/quantization/nvfp4_marlin.h"
 #include <ATen/ATen.h>
 #include <iostream>
+#include <utility>
 #include "qvac_grid/kernels/aot_kernel_package.h"
 #include "qvac_grid/kernels/package_kernels.h"
 #include "qvac_grid/kernels/deep_gemm_aot.h"
@@ -729,12 +730,18 @@ int main(int argc, char** argv) try {
                     "HC decode stats mismatch for rows=", rows, ", split=", split);
       }
     }
-    auto rhs = (at::randn({1280, 5120}, b) * 0.1).to(at::kFloat8_e4m3fn);
-    for (int rows : {16, 128, 512}) {
-      auto lhs = (at::randn({rows, 5120}, b) * 0.1).to(at::kFloat8_e4m3fn);
-      auto y = gemm.fp8_gemm(lhs, at::ones({160, rows}, f).t(), rhs, at::ones({40, 160}, f), 32);
-      auto ref = at::mm(lhs.to(at::kFloat), rhs.to(at::kFloat).t()).to(at::kBFloat16);
-      compare("DeepGEMM FP8", y, ref, 0.03125);
+    // Exercise every kernel selected at startup for the full-width DeepSeek
+    // shared expert projections as well as a representative attention GEMM.
+    gemm.set_fp8_precompile(qvac_grid::deep_gemm_precompile_m_list(8192, false));
+    for (auto [n, k] : {std::pair{1280, 5120}, std::pair{4608, 5120}, std::pair{5120, 2304}}) {
+      auto rhs = (at::randn({n, k}, b) * 0.1).to(at::kFloat8_e4m3fn);
+      for (int rows : {16, 128, 512}) {
+        auto lhs = (at::randn({rows, k}, b) * 0.1).to(at::kFloat8_e4m3fn);
+        auto y = gemm.fp8_gemm(lhs, at::ones({k / 32, rows}, f).t(), rhs,
+                               at::ones({n / 32, k / 32}, f), 32);
+        auto ref = at::mm(lhs.to(at::kFloat), rhs.to(at::kFloat).t()).to(at::kBFloat16);
+        compare("DeepGEMM FP8", y, ref, 0.03125);
+      }
     }
   }
   {

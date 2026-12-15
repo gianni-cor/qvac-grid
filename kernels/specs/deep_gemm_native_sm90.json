@@ -62,7 +62,17 @@
     ["cute::UMMA::Major::K", "0", "576", "5120", "1", "64", "128", "128", "128", "128", "128", "8", "128", "128", "1", "false", "132", "GemmType::Normal", "cutlass::bfloat16_t", "epilogue::transform::EpilogueIdentity", "32"],
     ["cute::UMMA::Major::K", "0", "576", "5120", "1", "64", "32", "128", "128", "128", "64", "16", "128", "128", "1", "false", "132", "GemmType::Normal", "cutlass::bfloat16_t", "epilogue::transform::EpilogueIdentity", "32"],
     ["cute::UMMA::Major::K", "0", "576", "5120", "1", "64", "64", "128", "128", "128", "128", "12", "128", "128", "1", "false", "132", "GemmType::Normal", "cutlass::bfloat16_t", "epilogue::transform::EpilogueIdentity", "32"],
-    ["cute::UMMA::Major::K", "0", "576", "5120", "1", "64", "96", "128", "128", "128", "64", "10", "128", "128", "1", "false", "132", "GemmType::Normal", "cutlass::bfloat16_t", "epilogue::transform::EpilogueIdentity", "32"]
+    ["cute::UMMA::Major::K", "0", "576", "5120", "1", "64", "96", "128", "128", "128", "64", "10", "128", "128", "1", "false", "132", "GemmType::Normal", "cutlass::bfloat16_t", "epilogue::transform::EpilogueIdentity", "32"],
+    ["cute::UMMA::Major::K", "0", "4608", "5120", "1", "64", "64", "128", "128", "128", "128", "12", "128", "128", "1", "false", "132", "GemmType::Normal", "cutlass::bfloat16_t", "epilogue::transform::EpilogueIdentity", "32"],
+    ["cute::UMMA::Major::K", "0", "4608", "5120", "1", "64", "96", "128", "128", "128", "64", "10", "128", "128", "1", "false", "132", "GemmType::Normal", "cutlass::bfloat16_t", "epilogue::transform::EpilogueIdentity", "32"],
+    ["cute::UMMA::Major::K", "0", "4608", "5120", "1", "64", "128", "128", "128", "128", "128", "8", "128", "128", "1", "false", "132", "GemmType::Normal", "cutlass::bfloat16_t", "epilogue::transform::EpilogueIdentity", "32"],
+    ["cute::UMMA::Major::K", "0", "4608", "5120", "1", "128", "96", "128", "128", "128", "64", "6", "128", "256", "1", "false", "132", "GemmType::Normal", "cutlass::bfloat16_t", "epilogue::transform::EpilogueIdentity", "32"],
+    ["cute::UMMA::Major::K", "0", "4608", "5120", "1", "128", "128", "128", "128", "128", "128", "5", "128", "256", "1", "false", "132", "GemmType::Normal", "cutlass::bfloat16_t", "epilogue::transform::EpilogueIdentity", "32"],
+    ["cute::UMMA::Major::K", "0", "5120", "2304", "1", "64", "64", "128", "128", "128", "128", "12", "128", "128", "1", "false", "132", "GemmType::Normal", "cutlass::bfloat16_t", "epilogue::transform::EpilogueIdentity", "32"],
+    ["cute::UMMA::Major::K", "0", "5120", "2304", "1", "64", "96", "128", "128", "128", "64", "10", "128", "128", "1", "false", "132", "GemmType::Normal", "cutlass::bfloat16_t", "epilogue::transform::EpilogueIdentity", "32"],
+    ["cute::UMMA::Major::K", "0", "5120", "2304", "1", "64", "128", "128", "128", "128", "128", "8", "128", "128", "1", "false", "132", "GemmType::Normal", "cutlass::bfloat16_t", "epilogue::transform::EpilogueIdentity", "32"],
+    ["cute::UMMA::Major::K", "0", "5120", "2304", "1", "128", "96", "128", "128", "128", "64", "6", "128", "256", "1", "false", "132", "GemmType::Normal", "cutlass::bfloat16_t", "epilogue::transform::EpilogueIdentity", "32"],
+    ["cute::UMMA::Major::K", "0", "5120", "2304", "1", "128", "128", "128", "128", "128", "128", "5", "128", "256", "1", "false", "132", "GemmType::Normal", "cutlass::bfloat16_t", "epilogue::transform::EpilogueIdentity", "32"]
   ],
   "sm90_fp8_mqa_logits": [
     ["32", "128", "false", "true", "4", "256", "3", "3", "132", "128", "512", "float"]
