@@ -71,6 +71,7 @@ void conv_scatter(const Tensor& src, const Tensor& dst, const Tensor& ids, const
 void dspark_window(const Tensor& lens, const Tensor& requests, const Tensor& valid, const Tensor& table,
                    const Tensor& map, const Tensor& loc, const Tensor& output, const Tensor& lengths,
                    int block, int window);
+void query_rope_tail(const Tensor& tail, const Tensor& freqs, const Tensor& positions);
 void table_rope(const Tensor& qkv, const Tensor& q, const Tensor& k, const Tensor& table, const Tensor& pos,
                 const Tensor& axes, int nq, int nk, int dim, float eps, bool match);
 void stacked_rope(const Tensor& kv, const Tensor& norm, const Tensor& eps, const Tensor& table,

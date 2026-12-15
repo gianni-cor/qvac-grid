@@ -1900,7 +1900,7 @@ __global__ void prepare_recurrence(StateStep p, Indices rings, int sequences, fl
     packed[dest + 128 + lane * 4 + i] = k[i] * ki;
   }
 }
-template <int V, bool Verify, int Unroll>
+template <int V, bool Verify, int Unroll, bool VectorState = false>
 __global__ void prompt_recurrence(StateStep p, Indices slots, const float* __restrict__ packed) {
   static_assert(V % 4 == 0);
   int h = blockIdx.z, b = blockIdx.y, lane = threadIdx.x % 32;
@@ -1912,8 +1912,17 @@ __global__ void prompt_recurrence(StateStep p, Indices slots, const float* __res
   float state[V][4];
 #pragma unroll
   for (int j = 0; j < V; ++j) {
+    if constexpr (VectorState) {
+      // The row pitch is 128 floats and each lane owns four consecutive keys.
+      const float4 v = live ? *reinterpret_cast<const float4*>(p.state + base + j * 128) : float4{};
+      state[j][0] = v.x;
+      state[j][1] = v.y;
+      state[j][2] = v.z;
+      state[j][3] = v.w;
+    } else {
 #pragma unroll
-    for (int i = 0; i < 4; ++i) state[j][i] = live ? p.state[base + j * 128 + i] : 0.f;
+      for (int i = 0; i < 4; ++i) state[j][i] = live ? p.state[base + j * 128 + i] : 0.f;
+    }
   }
   const BF* __restrict__ val = p.v;
   const BF* __restrict__ rate = p.beta;
@@ -2232,7 +2241,10 @@ void kda(const Tensor& q, const Tensor& k, const Tensor& v, const Tensor& a, con
     if (replay) {
       prepare_recurrence<true><<<grid, 128, 0, stream(q)>>>(p, Indices(scratch), n, packed);
       C10_CUDA_KERNEL_LAUNCH_CHECK();
-      prompt_recurrence<8, true, 1><<<dim3(16, n, heads), 32, 0, stream(q)>>>(p, Indices(slots), packed);
+      // Pipeline the next draft's loads with the current warp reductions.
+      // Contiguous views can still have an unaligned storage offset.
+      auto verify = aligned8(state) ? prompt_recurrence<8, true, 2, true> : prompt_recurrence<8, true, 1>;
+      verify<<<dim3(16, n, heads), 32, 0, stream(q)>>>(p, Indices(slots), packed);
     } else {
       prepare_recurrence<false><<<grid, 128, 0, stream(q)>>>(p, Indices(slots), n, packed);
       C10_CUDA_KERNEL_LAUNCH_CHECK();
@@ -3005,6 +3017,42 @@ void swa_combine(const Tensor& top, const Tensor& start, const Tensor& pos, cons
       top.data_ptr<int>(), start.data_ptr<int>(), pos.data_ptr<int>(), seq.data_ptr<int>(),
       gather.data_ptr<int>(), base.data_ptr<int>(), sw.data_ptr<int>(), out.data_ptr<int>(),
       lens.data_ptr<int>(), seq.numel(), top.stride(0), out.size(1), k, ratio, window);
+  C10_CUDA_KERNEL_LAUNCH_CHECK();
+}
+
+namespace {
+// Each warp rotates one head. Only the rotary suffix is read and written.
+// Match _inverse_rope_tail(INVERSE=False): round both sine products before
+// the cosine FMAs. Contracting the other product can change a BF16 result.
+__global__ void rotate_query(BF* x, const float* table, Indices positions, I row_stride,
+                             I head_stride, I heads, I width, I table_rows) {
+  const I t = blockIdx.x;
+  const I h = blockIdx.y * (blockDim.x / 32) + threadIdx.x / 32;
+  if (h >= heads) return;
+  const I pos = positions[t];
+  if (pos < 0 || pos >= table_rows) return;
+  BF* tail = x + t * row_stride + h * head_stride;
+  const float* freq = table + pos * width;
+  for (I j = 2 * (threadIdx.x % 32); j < width; j += 64) {
+    const float a = float(tail[j]), b = float(tail[j + 1]);
+    const float c = freq[j], s = freq[j + 1];
+    tail[j] = BF(fmaf(a, c, -__fmul_rn(b, s)));
+    tail[j + 1] = BF(fmaf(b, c, __fmul_rn(a, s)));
+  }
+}
+}  // namespace
+
+void query_rope_tail(const Tensor& tail, const Tensor& freqs, const Tensor& positions) {
+  const c10::cuda::CUDAGuard guard(tail.device());
+  same_device(tail, {&freqs, &positions});
+  TORCH_CHECK(tail.dim() == 3 && tail.stride(2) == 1 && tail.size(2) % 2 == 0 &&
+              tail.stride(1) >= tail.size(2) && tail.stride(0) >= tail.size(1) * tail.stride(1) &&
+              freqs.dim() == 2 && freqs.size(1) == tail.size(2) &&
+              positions.dim() == 1 && positions.size(0) == tail.size(0));
+  if (!tail.numel()) return;
+  rotate_query<<<dim3(tail.size(0), (tail.size(1) + 3) / 4), 128, 0, stream(tail)>>>(
+      bf(tail), freqs.data_ptr<float>(), Indices(positions), tail.stride(0), tail.stride(1),
+      tail.size(1), tail.size(2), freqs.size(0));
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 

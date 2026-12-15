@@ -4,6 +4,9 @@
 #include "qvac_grid/layers/rotary_embedding.h"
 #include "qvac_grid/layers/attention/attention_head_padding.h"
 #include "qvac_grid/kernels/triton_specialization.h"
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+#include "qvac_grid/kernels/native_moe.h"
+#endif
 #include "qvac_grid/kernels/deep_gemm_aot.h"
 #include "qvac_grid/kernels/package_kernels.h"
 #include "qvac_grid/layers/quantization/fp8.h"
@@ -154,9 +157,14 @@ void DeepseekV41MqaProjections::compute_q_b(const at::Tensor& positions,
     auto output=(parent_rows>0 ? padding->output_rows(result.q,padded_sink_.numel(),parent_rows,start)
                                : padding->output(result.q,padded_sink_.numel())).narrow(1,0,heads_);
     // In place (no head padding): rotate only the RoPE tail, not all of Q.
-    if(triton_inv_rope_ && output.data_ptr()==result.q.data_ptr() &&
-       output.strides()==result.q.strides())
+    const bool inplace=output.data_ptr()==result.q.data_ptr() && output.strides()==result.q.strides();
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+    if(inplace && (heads_&(heads_-1))==0 && (rope_&(rope_-1))==0)
+      native_moe::query_rope_tail(output.narrow(2,dim_-rope_,rope_),freqs_,positions);
+#else
+    if(triton_inv_rope_ && inplace)
       rope_tail_triton(output.narrow(2,dim_-rope_,rope_),positions,false);
+#endif
     else if(fused_q_rope_)fused_->q_rope_out(result.q,output,freqs_,positions);
     else complex_rope_out(ops_->kernels(),result.q,output,freqs_,positions);
     result.q=output;

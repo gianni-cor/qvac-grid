@@ -375,6 +375,23 @@ int main(int argc, char** argv) try {
     }
   }
   {
+    // A cancellation tie in each component distinguishes which product
+    // was rounded before the FMA. Check padding and both index dtypes.
+    auto table = at::tensor({1.f, 0.f, 1.f, 0.f, 0.9613900780677795f, -0.2751893103122711f,
+                             -0.9069072604179382f, 0.4213303327560425f}, f).view({2, 4});
+    auto pairs = at::tensor({0.5859375f, -2.046875f, 0.5234375f, 0.2431640625f}, f).to(at::kBFloat16);
+    for (auto type : {at::kInt, at::kLong}) {
+      auto q = at::ones({2, 5, 12}, b);
+      auto tail = q.slice(2, 8);
+      tail.copy_(pairs);
+      query_rope_tail(tail, table, at::tensor({1, 0}, f.dtype(type)));
+      TORCH_CHECK(q.slice(2, 0, 8).eq(1).all().item<bool>() && tail[1].equal(pairs.expand({5, 4})) &&
+                  tail[0].select(1, 0).eq(3.647804260253906e-05).all().item<bool>() &&
+                  tail[0].select(1, 3).eq(1.2814998626708984e-05).all().item<bool>(),
+                  "in-place query RoPE rounding or stride mismatch");
+    }
+  }
+  {
     const int n = 8, h = 2, d = 128;
     auto i32 = f.dtype(at::kInt), i64 = f.dtype(at::kLong);
     auto seq = at::tensor({0, n}, i32), slots = at::ones({1}, i32), rows = at::zeros({1}, i32);
@@ -387,6 +404,13 @@ int main(int argc, char** argv) try {
     auto gate = at::empty({1, h, 16, d}, f), rates = at::empty({1, h, 16}, f);
     kda(q, k, v, a, beta, al, dt, state, slots, seq, out, true, -5.f, rows, {}, rv, rk, gate, rates, {}, {});
     compare("kda_verify_state", state, saved);
+    // Compare the vector loads against the same recurrence on an offset view.
+    auto offset = at::empty({state.numel() + 1}, f).slice(0, 1).view_as(state);
+    offset.copy_(saved);
+    auto scalar = at::empty_like(out);
+    kda(q, k, v, a, beta, al, dt, offset, slots, seq, scalar, true, -5.f, rows, {},
+        at::empty_like(rv), at::empty_like(rk), at::empty_like(gate), at::empty_like(rates), {}, {});
+    TORCH_CHECK(at::equal(out, scalar) && at::equal(offset, saved), "unaligned KDA verification mismatch");
     // Two short sequences use the scalar replay path individually. Pack
     // them with empty rows and reversed ring IDs to exercise the fast path.
     {
@@ -662,6 +686,26 @@ int main(int argc, char** argv) try {
                           " tied=", tied, " paged=", paged);
             }
           }
+        }
+      }
+      // Selected IDs need not be adjacent or in score order. Check
+      // bitmap boundaries, sparse words and the comparison-sort fallback.
+      for (int count : {1024, 4128, 32768, 32800}) {
+        const int rows = 64;
+        auto lengths = at::full({rows}, count, opts);
+        auto plan = selector.plan(lengths);
+        auto scores = at::randperm(count, opts).to(at::kFloat).repeat({rows, 1});
+        auto ids = std::get<1>(scores.topk(512, 1));
+        auto logical = std::get<0>(ids.sort(1)).to(at::kInt);
+        auto expected = (logical.unsqueeze(2) * 4 + at::arange(4, opts)).reshape({rows, 2048});
+        for (bool paged : {false, true}) {
+          auto out = at::empty({rows, 2051}, opts);
+          auto pages = at::arange(count * 4, opts).flip({0}).repeat({rows, 1});
+          selector.transform_kpool(scores.clone(), lengths, out, 4, lengths * 4,
+              paged ? pages : Tensor{}, {}, {}, {}, paged ? plan : Tensor{});
+          auto ref = paged ? count * 4 - 1 - expected : expected;
+          TORCH_CHECK(out.slice(1, 0, 2048).equal(ref) && out.slice(1, 2048).eq(-1).all().item<bool>(),
+                      "scattered pooled indices changed, count=", count, " paged=", paged);
         }
       }
       std::cout << "ordered pooled attention passed" << std::endl;
