@@ -2,6 +2,14 @@ if(QVAC_GRID_NATIVE_CUDA)
   if(NOT QVAC_GRID_CUDA_ARCH MATCHES "^90a?$" OR NOT QVAC_GRID_FLASHINFER_ROOT OR NOT QVAC_GRID_TVM_FFI_ROOT)
     message(FATAL_ERROR "QVAC_GRID_NATIVE_CUDA requires SM90, FlashInfer sources and TVM-FFI")
   endif()
+  find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  set(native_generated "${CMAKE_CURRENT_BINARY_DIR}/native-generated")
+  set(generator "${PROJECT_SOURCE_DIR}/tools/aot/native_specializations.py")
+  file(GLOB spec_files CONFIGURE_DEPENDS "${native_specs}/*.json")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${generator}" ${spec_files})
+  execute_process(COMMAND "${Python3_EXECUTABLE}" "${generator}" "${native_specs}" "${native_generated}"
+                  COMMAND_ERROR_IS_FATAL ANY)
+  target_include_directories(qvac_grid_libtorch_runtime PRIVATE "${native_generated}")
   # Compile only the communication entry points Grid calls. No JIT module,
   # Python extension, or generated source is involved in this target.
   set(fi_data "${QVAC_GRID_FLASHINFER_ROOT}/data")
@@ -27,7 +35,7 @@ if(QVAC_GRID_NATIVE_CUDA)
     add_custom_command(OUTPUT "${kernel_object}"
       COMMAND "${QVAC_GRID_NVCC_EXECUTABLE}" -std=c++20 -O3 -Xcompiler=-fPIC
         --expt-relaxed-constexpr -gencode=arch=compute_90a,code=sm_90a -use_fast_math -DNDEBUG -DFLAT_SM90A_ENABLED
-        "-I${CMAKE_CURRENT_SOURCE_DIR}/include"
+        "-I${CMAKE_CURRENT_SOURCE_DIR}/include" "-I${native_generated}"
         "-I${CMAKE_CURRENT_SOURCE_DIR}/third_party/flashinfer-gdn/include"
         "-I${fi_data}/cutlass/include" "-I${fi_data}/cutlass/tools/util/include"
         -MD -MF "${kernel_object}.d"
@@ -45,9 +53,9 @@ if(QVAC_GRID_NATIVE_CUDA)
   add_custom_command(OUTPUT "${native_cuda_object}"
     COMMAND "${QVAC_GRID_NVCC_EXECUTABLE}" -std=c++20 -O3 -Xcompiler=-fPIC
       --expt-relaxed-constexpr "-gencode=arch=compute_${QVAC_GRID_CUDA_ARCH},code=sm_${QVAC_GRID_CUDA_ARCH}"
-      "-I${CMAKE_CURRENT_SOURCE_DIR}/include" ${native_includes}
+      "-I${CMAKE_CURRENT_SOURCE_DIR}/include" "-I${native_generated}" ${native_includes}
       -c "${native_dir}/native_cuda.cu" -o "${native_cuda_object}"
-    DEPENDS ${native_dir}/native_cuda.cu include/qvac_grid/kernels/native_cuda.h
+    DEPENDS "${native_generated}/native_shapes.h" ${native_dir}/native_cuda.cu include/qvac_grid/kernels/native_cuda.h
     VERBATIM)
   target_sources(qvac_grid_libtorch_runtime PRIVATE "${native_cuda_object}")
   target_compile_definitions(qvac_grid_libtorch_runtime PRIVATE QVAC_GRID_NATIVE_CUDA=1)
@@ -60,20 +68,13 @@ if(QVAC_GRID_NATIVE_MOE_CUDA)
   if(NOT QVAC_GRID_CUDA_ARCH STREQUAL "90a")
     message(FATAL_ERROR "Native MoE currently requires SM90a")
   endif()
-  find_package(Python3 REQUIRED COMPONENTS Interpreter)
-  set(native_generated "${CMAKE_CURRENT_BINARY_DIR}/native-generated")
-  set(generator "${PROJECT_SOURCE_DIR}/tools/aot/native_specializations.py")
-  file(GLOB spec_files CONFIGURE_DEPENDS "${native_specs}/*.json")
-  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${generator}" ${spec_files})
-  execute_process(COMMAND "${Python3_EXECUTABLE}" "${generator}" "${native_specs}" "${native_generated}"
-                  COMMAND_ERROR_IS_FATAL ANY)
   set(moe_object "${CMAKE_CURRENT_BINARY_DIR}/native_moe.o")
   add_custom_command(OUTPUT "${moe_object}"
     COMMAND "${QVAC_GRID_NVCC_EXECUTABLE}" -std=c++20 -O3 -Xcompiler=-fPIC
       --expt-relaxed-constexpr -gencode=arch=compute_90a,code=sm_90a
-      "-I${CMAKE_CURRENT_SOURCE_DIR}/include" ${native_includes} "-I${native_generated}"
+      "-I${CMAKE_CURRENT_SOURCE_DIR}/include" "-I${native_generated}" ${native_includes}
       -c "${native_dir}/native_moe.cu" -o "${moe_object}"
-    DEPENDS "${native_generated}/mix4.inc" "${native_generated}/rms.inc" ${native_dir}/native_moe.cu ${native_dir}/native_kda_tile.cuh
+    DEPENDS "${native_generated}/native_shapes.h" "${native_generated}/mix4.inc" "${native_generated}/rms.inc" ${native_dir}/native_moe.cu ${native_dir}/native_kda_tile.cuh
             include/qvac_grid/kernels/native_moe.h
     VERBATIM)
   target_sources(qvac_grid_libtorch_runtime PRIVATE "${moe_object}")
@@ -92,7 +93,7 @@ if(QVAC_GRID_NATIVE_MOE_CUDA)
   set(marlin_object "${CMAKE_CURRENT_BINARY_DIR}/native_marlin.o")
   add_custom_command(OUTPUT "${marlin_object}"
     COMMAND "${QVAC_GRID_NVCC_EXECUTABLE}" ${QVAC_GRID_TVM_FFI_CUDA_FLAGS}
-      "-I${CMAKE_CURRENT_SOURCE_DIR}/include" ${native_includes}
+      "-I${CMAKE_CURRENT_SOURCE_DIR}/include" "-I${native_generated}" ${native_includes}
       "-I${QVAC_GRID_TVM_FFI_INCLUDE_DIR}" "-I${QVAC_GRID_JIT_KERNEL_ROOT}/include"
       "-I${QVAC_GRID_JIT_KERNEL_ROOT}/csrc" "-I${marlin_dir}" "-I${CMAKE_CURRENT_BINARY_DIR}"
       -MD -MF "${marlin_object}.d"

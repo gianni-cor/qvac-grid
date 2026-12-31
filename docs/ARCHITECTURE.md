@@ -147,12 +147,18 @@ and its data under `kernels/specs/` using the package target. The build rejects
 a missing implementation. At startup the linked target and the package target
 must both match the device. The default build keeps its compile sidecar.
 
-The [native specification](../kernels/specs/README.md#experimental-native-cuda)
-drives striped RMSNorm and four-way residual mixing, including the split counts
-and small-batch prefetch policy. The generated switches dispatch on actual
-dimensions and alignment. The general implementations in the same operators
-continue to handle the rest of their supported domain. Fixed-layout algorithms
-such as the 128-wide GDN path live in the target implementation.
+The [model profiles](../kernels/specs/README.md#experimental-native-cuda)
+describe supported shapes and tuning for each operator. The generator combines
+them into one registry per target. The generated `native_shapes.h` supplies
+the same dimensions and split policies to the C++ model code and CUDA
+launchers. Projection, reduction and Engram kernels specialize on width at
+compile time. At runtime the launchers match actual dimensions, row counts,
+splits and alignment. The general implementations in the same operators
+continue to handle the rest of their supported domain.
+
+The build validates the layout requirements of fixed CUDA tiles, including
+the GDN and KDA state dimensions. The native KV unpacker also checks the
+cache layout against the package before use.
 
 ### Native Humming on H100
 

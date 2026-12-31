@@ -280,16 +280,17 @@ CUDA_DISABLE_PTX_JIT=1 CUDA_CACHE_DISABLE=1 build-moe-sm90/qvac_grid_route_permu
 ```
 
 CMake loads `kernels/native/<target>/build.cmake` for the selected package
-target. The experimental implementation currently covers `sm90`. For native
-MoE, Python runs [the generator](../tools/aot/native_specializations.py) at
+target. The experimental implementation currently covers `sm90`. Python runs [the generator](../tools/aot/native_specializations.py) at
 configure time. It reads [the target specifications](../kernels/specs/README.md#experimental-native-cuda)
-and writes launch cases and plan metadata to `<build>/native-generated/`.
+and writes the shared shape header, launch cases and plan metadata to `<build>/native-generated/`.
 Changes to these specifications trigger reconfiguration.
 
 NVCC compiles the CUDA C++ code and FlashInfer translation units directly.
-CMake instantiates the DeepGEMM templates listed in
-`kernels/specs/sm90/deep_gemm.json`. This list covers only observed
-specializations. The file contains template arguments, without compiled code.
+For native MoE, CMake instantiates the DeepGEMM templates in the generated
+`deep_gemm.json`. Its source lists are
+`kernels/specs/sm90/deep_gemm_deepseek.json` and
+`kernels/specs/sm90/deep_gemm_glm.json`. They contain template arguments
+for the supported shapes.
 The regular AOT shared libraries are built from source and remain required.
 
 GLM uses a 64-token CUDA KDA prefill for bounded gates and 128-wide

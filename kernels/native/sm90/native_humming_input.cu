@@ -9,7 +9,7 @@
 
 namespace qvac_grid::humming {
 namespace {
-template <int Scatter, int Width, bool Down>
+template <int Scatter, int Width, bool Down, int Limit>
 struct Input {
   using SourceType = __nv_bfloat16;
   using TargetType = Float8E4M3;
@@ -18,8 +18,8 @@ struct Input {
     static constexpr auto kType = Down ? ActivationType::BinarySplit : ActivationType::None;
     CUDA_INLINE static float apply(float a, float b) {
       // Preserve the two BF16 roundings of the unfused SiLU and multiply.
-      const float gate = fminf(a, 10.0f);
-      const float up = fmaxf(fminf(b, 10.0f), -10.0f);
+      const float gate = fminf(a, float(Limit));
+      const float up = fmaxf(fminf(b, float(Limit)), -float(Limit));
       const float silu = __bfloat162float(__float2bfloat16_rn(gate * (1.f / (1.f + expf(-gate)))));
       return __bfloat162float(__float2bfloat16_rn(silu * up));
     }
@@ -39,9 +39,9 @@ struct Tile {
   static constexpr bool kSeparateOutputs = Separate, kUseTilePartition = true, kUsePdl = false;
 };
 
-template <int Scatter, int Width, int Columns, int Threads, bool Separate, bool Down>
+template <int Scatter, int Width, int Columns, int Threads, bool Separate, bool Down, int Limit>
 const void* input_kernel() {
-  return reinterpret_cast<const void*>(&process_input_kernel<Input<Scatter, Width, Down>, Tile<Threads, Columns, Separate>,
+  return reinterpret_cast<const void*>(&process_input_kernel<Input<Scatter, Width, Down, Limit>, Tile<Threads, Columns, Separate>,
                                                             ProcessInputQuantizationPhase::Fused>);
 }
 }  // namespace

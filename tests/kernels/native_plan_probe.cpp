@@ -1,4 +1,5 @@
 // Feed the real selector generated tuning without linking CUDA kernels.
+#include "native_shapes.h"
 #include "qvac_grid/layers/moe/native_humming.h"
 #include "qvac_grid/utils/json.h"
 
@@ -13,6 +14,19 @@ const char* native_tuning() { return tuning.c_str(); }
 
 int main(int argc, char** argv) {
   using namespace qvac_grid::humming;
+  namespace shapes = qvac_grid::native_shapes;
+  const auto* policy = shapes::projection(20480);
+  if (!policy || policy->decode_splits() != 80 || shapes::projection(20481)) return 1;
+  bool matched = false;
+  shapes::tensor(5120, [&]<int H>(const auto& p, bool valid) {
+    matched = H == 5120 && valid && p.prefill_rows == 128;
+  }, 16);
+  if (!matched) return 1;
+  matched = false;
+  shapes::columns(4096, 4, [&]<int H, int S, int B>() {
+    matched = H == 4096 && S == 4 && B == 128;
+  });
+  if (!matched || !shapes::separate(4096, 64) || shapes::separate(4096, 65)) return 1;
   if (argc != 2) return 1;
   std::ifstream file(argv[1]);
   tuning.assign(std::istreambuf_iterator<char>(file), {});

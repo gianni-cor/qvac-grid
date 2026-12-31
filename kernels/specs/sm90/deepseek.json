@@ -1,0 +1,15 @@
+{
+  "deep_gemm": "deep_gemm_deepseek.json",
+  "humming": {"plans": "humming_deepseek.json", "input_limit": 10},
+  "rms_striped": [
+    {"width": 1280, "threads": 32},
+    {"width": 5120, "threads": 64}
+  ],
+  "hc_tensor": [
+    {"width": 5120, "decode_rows": 32, "prefill_rows": 128, "triplet_splits": [16, 64],
+     "combine_small_rows": 96, "combine_prefill_range": [4096, 65536],
+     "tf32_switch_rows": 512, "tf32_splits": [16, 8]}
+  ],
+  "indexer": {"heads": 32, "head_dim": 128},
+  "kv_page": {"head_dim": 512, "rotary_dim": 64, "scale_group": 64}
+}

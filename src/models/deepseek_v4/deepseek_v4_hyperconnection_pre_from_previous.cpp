@@ -1,4 +1,5 @@
 #ifdef QVAC_GRID_NATIVE_MOE_CUDA
+#include "native_shapes.h"
 #include "qvac_grid/kernels/native_moe.h"
 #endif
 #include "qvac_grid/models/deepseek_v4/deepseek_v4_hyperconnection.h"
@@ -74,10 +75,15 @@ DeepseekV4Hyperconnection::DeepseekV4Hyperconnection(
       throw std::invalid_argument("invalid hyperconnection parameter dtype/device/strides");
   // These two kernels have a fixed ABI; capability selection must
   // come from the package, and a mismatched capability is rejected.
-  if ((fused && (p.hc_mult!=4 || p.hidden_size!=5120)) || (split && p.hc_mult!=4))
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  const bool fused_width = native_shapes::projection(k) != nullptr;
+#else
+  const bool fused_width = p.hidden_size == 5120;
+#endif
+  if ((fused && (p.hc_mult != 4 || !fused_width)) || (split && p.hc_mult != 4))
     throw std::invalid_argument("HC package capability does not cover checkpoint dimensions");
 #ifdef QVAC_GRID_NATIVE_MOE_CUDA
-  if (k == 20480 && mix == 24) {
+  if (native_shapes::projection(k) && mix == 24) {
     // BF16 residuals are exactly representable in TF32. Retain the low
     // bits of the FP32 mixing weights in a second projection.
     tf32_parts_[0] = at::bitwise_and(fn_.view(at::kInt), -8192).view(at::kFloat);
@@ -160,14 +166,15 @@ DeepseekHcTriplet DeepseekV4Hyperconnection::mix_stats(const at::Tensor& x,
   if (s<m)throw std::invalid_argument("HC parent rows must cover the slice");
 #ifdef QVAC_GRID_NATIVE_MOE_CUDA
   at::Tensor partial, square;
+  const auto* policy = native_shapes::projection(k);
   const auto* range = projection_policy_.select(s);
   if (range && range->backend == DeepseekHcProjectionPolicy::Backend::bf16x3 &&
-      k == 20480 && mix == 24 && parts_[0].defined()) {
+      policy && mix == 24 && parts_[0].defined()) {
     partial = at::empty({range->slices, m, mix}, fn_.options());
     square = at::empty({range->slices, m}, fn_.options());
     native_moe::hc_project(x, parts_[0], parts_[1], parts_[2], partial, square);
-  } else if (m > 32 && k == 20480 && mix == 24) {
-    const int splits = m > 512 ? 8 : 16;
+  } else if (policy && m > policy->decode_rows && mix == 24) {
+    const int splits = m > policy->tf32_switch_rows ? policy->large_splits : policy->small_splits;
     auto& gemm = kernels_->deep_gemm();
     const auto flat = x.view({m, k});
     auto high = gemm.hc_prenorm(flat, tf32_parts_[0], splits);
@@ -175,7 +182,7 @@ DeepseekHcTriplet DeepseekV4Hyperconnection::mix_stats(const at::Tensor& x,
     partial = high.dot.add_(low.dot);
     square = std::move(high.square_sum);
   } else {
-    const int splits = k == 20480 && m <= 32 ? 80 : (m <= 8 ? 32 : 8);
+    const int splits = policy && m <= policy->decode_rows ? policy->decode_splits() : (m <= 8 ? 32 : 8);
     partial = at::empty({splits, m, mix}, fn_.options());
     square = at::empty({splits, m}, fn_.options());
     native_moe::mhc_dot(x, fn_, partial, square);
@@ -266,8 +273,10 @@ at::Tensor DeepseekV4Hyperconnection::combine(const DeepseekHcState& state,
   if (s<m)throw std::invalid_argument("HC parent rows must cover the slice");
 #ifdef QVAC_GRID_NATIVE_MOE_CUDA
   auto out = into.defined() ? into : at::empty({m,h},x.options());
-  const bool prefill = s >= 4096 && s <= 65536;
-  if (fused_combine_ && (m <= 96 || prefill || projection_policy_.fused_combine_all_rows)) {
+  const auto* policy = native_shapes::projection(4 * h);
+  if (fused_combine_ && policy &&
+      (m <= policy->combine_small_rows || (s >= policy->combine_first && s <= policy->combine_last) ||
+       projection_policy_.fused_combine_all_rows)) {
     native_moe::hc_combine(x, pre, out, norm_, params_.rms_norm_eps);
   } else {
     native_moe::hc_combine(x, pre, out);

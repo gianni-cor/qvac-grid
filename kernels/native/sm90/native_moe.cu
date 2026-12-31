@@ -1,5 +1,6 @@
 // CUDA C++ implementations of the SGLang/FlashInfer operators. See NOTICE.
 #include "qvac_grid/kernels/native_moe.h"
+#include "native_shapes.h"
 #include <c10/cuda/CUDAGuard.h>
 #include <c10/cuda/CUDAStream.h>
 #include <c10/cuda/CUDAException.h>
@@ -11,6 +12,11 @@
 #include <algorithm>
 
 namespace qvac_grid::native_moe {
+// The warp mappings in the recurrent and index-score kernels fix these layouts.
+static_assert(native_shapes::kda_head_dim == 128 && native_shapes::kda_chunk_tokens == 64);
+static_assert(native_shapes::pool_head_dim == 128 && native_shapes::pool_page_tokens == 64);
+static_assert(native_shapes::indexer_head_dim == 128 && native_shapes::indexer_heads == 32);
+
 namespace {
 using BF = __nv_bfloat16;
 using I = int64_t;
@@ -347,7 +353,7 @@ __global__ void post4(const BF* x, const BF* r, const float* p, const float* c, 
   }
 }
 
-// The Hopper decode policy uses 80 independent 256-column K splits.
+// The Hopper decode policy uses independent 256-column K splits.
 // BF16 residuals have no TF32 remainder. Each 64-column product starts
 // with the increment from the low bits of the FP32 mixing weights.
 __device__ __forceinline__ void hc_tf(float* d, const unsigned* a, const unsigned* b) {
@@ -356,7 +362,7 @@ __device__ __forceinline__ void hc_tf(float* d, const unsigned* a, const unsigne
                : "+f"(d[0]), "+f"(d[1]), "+f"(d[2]), "+f"(d[3])
                : "r"(a[0]), "r"(a[1]), "r"(a[2]), "r"(a[3]), "r"(b[0]), "r"(b[1]));
 }
-template <bool Aligned>
+template <int K, bool Aligned>
 __global__ void hc_small(const BF* x, const float* w, float* dot, float* square, int m) {
   int lane = threadIdx.x & 31, warp = threadIdx.x / 32;
   int row = blockIdx.x * 16;
@@ -369,7 +375,7 @@ __global__ void hc_small(const BF* x, const float* w, float* dot, float* square,
       float sum = 0;
 #pragma unroll
       for (int b = 0; b < 4; ++b) {
-        const auto* v = x + i * 20480 + start + b * 64;
+        const auto* v = x + i * K + start + b * 64;
         float a = float(v[lane]), c = float(v[32 + lane]);
         float s = a * a, t = c * c;
 #pragma unroll
@@ -394,7 +400,7 @@ __global__ void hc_small(const BF* x, const float* w, float* dot, float* square,
       // Load even and odd columns together, then feed the original MMA
       // instruction sequence. Views with odd offsets use scalar loads.
       int col = start + b * 64 + pair * 16 + j * 8 + (lane % 4) * 2;
-      const float* wp = w + (group * 8 + lane / 4) * 20480 + col;
+      const float* wp = w + (group * 8 + lane / 4) * K + col;
       float2 values;
       if constexpr (Aligned) values = *reinterpret_cast<const float2*>(wp);
       else values = make_float2(wp[0], wp[1]);
@@ -410,7 +416,7 @@ __global__ void hc_small(const BF* x, const float* w, float* dot, float* square,
         const int r = row + p * 8 + lane / 4;
         unsigned bits = 0;
         if (r < m) {
-          const BF* xp = x + r * 20480 + col;
+          const BF* xp = x + r * K + col;
           if constexpr (Aligned) bits = *reinterpret_cast<const unsigned*>(xp);
           else bits = __bfloat16_as_ushort(xp[0]) | (unsigned(__bfloat16_as_ushort(xp[1])) << 16);
         }
@@ -440,10 +446,10 @@ __global__ void hc_small(const BF* x, const float* w, float* dot, float* square,
 // At a fused residual boundary the split is along the hidden axis
 // inside every stream. Preserve the BF16 intermediate and accumulate
 // streams in order, then reduce each warp and finally the eight warps.
-template <int Splits, int Columns>
+template <int H, int Splits, int Columns>
 __global__ void post_project(const BF* x, const BF* r, const float* p, const float* c,
                              const float* fn, BF* out, float* dot, float* square) {
-  constexpr int H = 4096, span = H / Splits;
+  constexpr int span = H / Splits;
   const int row = blockIdx.x, first = blockIdx.y * span, col = blockIdx.z * Columns;
   const int t = threadIdx.x, lane = t % 32, warp = t / 32;
   float acc[Columns + 1] = {};
@@ -491,9 +497,9 @@ __global__ void post_project(const BF* x, const BF* r, const float* p, const flo
 // register accumulators follow dot4's exact FMA and shuffle order. At
 // low occupancy independent column blocks expose more memory parallelism
 // than staging the residual for eight columns behind a block barrier.
-template <int Splits>
+template <int width, int Splits>
 __global__ void dot_columns(const BF* r, const float* fn, float* dot, float* square) {
-  constexpr int width = 16384, count = width / Splits;
+  constexpr int count = width / Splits;
   const int lane = threadIdx.x % 32, column = blockIdx.z * 2 + threadIdx.x / 32;
   const int start = count * blockIdx.y;
   float acc = 0, ss = 0;
@@ -545,12 +551,18 @@ __global__ void dot4(const BF* r, const float* fn, float* dot, float* square, in
 }
 
 // Match the pairwise register tree followed by descending lane shuffles.
-// The 5120-wide prefill reductions use five 1024-element stripes.
+// Each stripe covers 1024 elements.
 __device__ __forceinline__ float reduce8(const float (&v)[8]) {
   return ((v[0] + v[1]) + (v[2] + v[3])) + ((v[4] + v[5]) + (v[6] + v[7]));
 }
-__device__ __forceinline__ float reduce5120(const float (&v)[5], float* buf) {
-  float s = ((v[0] + v[1]) + (v[2] + v[3])) + v[4];
+template<int Stripes>
+__device__ __forceinline__ float reduce_stripes(const float (&v)[Stripes], float* buf) {
+  static_assert(Stripes >= 4 && Stripes <= 8);
+  float s = (v[0] + v[1]) + (v[2] + v[3]);
+  if constexpr (Stripes > 4) s += v[4];
+  if constexpr (Stripes > 5) s += v[5];
+  if constexpr (Stripes > 6) s += v[6];
+  if constexpr (Stripes > 7) s += v[7];
 #pragma unroll
   for (int d = 16; d; d >>= 1) s += __shfl_xor_sync(0xffffffff, s, d);
   if (!(threadIdx.x & 31)) buf[threadIdx.x / 32] = s;
@@ -572,7 +584,7 @@ __device__ float sum4(float v, int stride) {
 
 // Warp 0 normalizes the mixing matrix. Remaining warps compute the
 // weighted residual, preserving the BF16 boundary before output scaling.
-template <bool Decode, int Width = 0, int Parts = 0, bool Prefetch = false>
+template <int Decode, int Width = 0, int Parts = 0, bool Prefetch = false>
 __global__ void mix4(const float* dot, const float* sq, const BF* r, const float* scale, const float* base,
                      const BF* weight, void* input, float* post, float* combine, int h, int splits,
                      float rms_eps, float eps, float factor, int steps, bool split_sinkhorn) {
@@ -615,25 +627,25 @@ __global__ void mix4(const float* dot, const float* sq, const BF* r, const float
     }
   }
   if constexpr (Decode) {
-    // Stage all 80 splits concurrently. Lane 24 reduces the square sums
+    // Stage all decode splits concurrently. Lane 24 reduces the square sums
     // while lanes 0..23 reduce their columns in the same split order.
-    __shared__ float tile[80][25];
+    __shared__ float tile[Decode][25];
     const int lane = i % 32;
 #pragma unroll
-    for (int k = i / 32; k < 80; k += 8) {
+    for (int k = i / 32; k < Decode; k += 8) {
       if (lane < 24) tile[k][lane] = dot[(k * n + t) * 24 + lane];
       if (lane == 24) tile[k][lane] = sq[k * n + t];
     }
     __syncthreads();
     if (i >= 32) return;
 #pragma unroll
-    for (int k = 0; k < 80; ++k) v += tile[k][min(i, 24)];
+    for (int k = 0; k < Decode; ++k) v += tile[k][min(i, 24)];
     s = __shfl_sync(0xffffffff, v, 24);
   }
   if (i < 24) {
     if constexpr (!Decode && !Parts) {
       // Issue loads in groups to hide memory latency for a single active
-      // request. Accumulate in split order even for the 80-way decode case.
+      // request. Accumulate in split order even for decode.
       int k = 0;
       for (; k + 16 <= splits; k += 16) {
 #pragma unroll
@@ -670,7 +682,7 @@ __global__ void mix4(const float* dot, const float* sq, const BF* r, const float
     float v = values[i + 8];
     float peak = fmaxf(v, __shfl_xor_sync(0xffff, v, 1));
     peak = fmaxf(peak, __shfl_xor_sync(0xffff, peak, 2));
-    // The 4096-wide fused RMS kernel and standalone Sinkhorn use
+    // The striped fused RMS kernel and standalone Sinkhorn use
     // CUDA expf and rounded division for each normalization.
     if (Width != 0 || split_sinkhorn) {
       v = expf(v - peak);
@@ -802,22 +814,21 @@ void mhc_post(const Tensor& x, const Tensor& r, const Tensor& post, const Tensor
 void mhc_post_project(const Tensor& x, const Tensor& r, const Tensor& post, const Tensor& combine,
                       const Tensor& fn, const Tensor& out, const Tensor& partial, const Tensor& square) {
   const auto n = r.size(0), h = r.size(-1), splits = square.size(0);
-  if (h != 4096 || (splits != 4 && splits != 8)) {
+  if (!native_shapes::columns(h, splits, [&]<int H, int Parts, int>() {
+      const c10::cuda::CUDAGuard guard(r.device());
+      same_device(r, {&x, &r, &post, &combine, &fn, &out, &partial, &square});
+      TORCH_CHECK(n > 0 && n <= 32 && r.numel() == n * 4 * h && x.numel() == n * h &&
+                  post.numel() == n * 4 && combine.numel() == n * 16 && out.sizes() == r.sizes() &&
+                  fn.numel() == 24 * 4 * h && partial.numel() == splits * n * 24 && square.numel() == splits * n);
+      constexpr int columns = 3;
+      post_project<H, Parts, columns><<<dim3(n, splits, 24 / columns), 256, 0, stream(r)>>>(
+          bf(x), bf(r), post.data_ptr<float>(), combine.data_ptr<float>(), fn.data_ptr<float>(), bf(out),
+          partial.data_ptr<float>(), square.data_ptr<float>());
+      C10_CUDA_KERNEL_LAUNCH_CHECK();
+  })) {
     mhc_post(x, r, post, combine, out);
     mhc_dot(out, fn, partial, square);
-    return;
   }
-  const c10::cuda::CUDAGuard guard(r.device());
-  same_device(r, {&x, &r, &post, &combine, &fn, &out, &partial, &square});
-  TORCH_CHECK(n > 0 && n <= 32 && r.numel() == n * 4 * h && x.numel() == n * h &&
-              post.numel() == n * 4 && combine.numel() == n * 16 && out.sizes() == r.sizes() &&
-              fn.numel() == 24 * 4 * h && partial.numel() == splits * n * 24 && square.numel() == splits * n);
-  constexpr int columns = 3;
-  auto project = splits == 4 ? post_project<4, columns> : post_project<8, columns>;
-  project<<<dim3(n, splits, 24 / columns), 256, 0, stream(r)>>>(
-      bf(x), bf(r), post.data_ptr<float>(), combine.data_ptr<float>(), fn.data_ptr<float>(), bf(out),
-      partial.data_ptr<float>(), square.data_ptr<float>());
-  C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
 void mhc_dot(const Tensor& r, const Tensor& fn, const Tensor& partial, const Tensor& square) {
@@ -826,22 +837,26 @@ void mhc_dot(const Tensor& r, const Tensor& fn, const Tensor& partial, const Ten
   const auto n = r.size(0), width = 4 * r.size(-1), splits = square.size(0);
   TORCH_CHECK(splits > 0 && width <= 8192 * splits && n > 0 && r.numel() == n * width &&
               fn.numel() == width * 24 && partial.numel() == n * 24 * splits && square.numel() == n * splits);
-  if (width == 20480 && splits == 80 && n <= 32) {
+  bool launched = false;
+  native_shapes::tensor(r.size(-1), [&]<int H>(const auto& policy, bool) {
+    if (splits != policy.decode_splits() || n > policy.decode_rows) return;
     const int warps = 4 + (std::min<int64_t>(n, 16) + 2) / 3;
-    auto project = aligned8(r) && aligned8(fn) ? hc_small<true> : hc_small<false>;
-    project<<<dim3((n + 15) / 16, 80, 3), warps * 32, 0, stream(r)>>>(
+    auto project = aligned8(r) && aligned8(fn) ? hc_small<4 * H, true> : hc_small<4 * H, false>;
+    project<<<dim3((n + 15) / 16, splits, 3), warps * 32, 0, stream(r)>>>(
         bf(r), fn.data_ptr<float>(), partial.data_ptr<float>(), square.data_ptr<float>(), n);
-    C10_CUDA_KERNEL_LAUNCH_CHECK();
-    return;
-  }
-  if (width == 16384 && n * splits <= 128 && (splits == 4 || splits == 8)) {
-    auto project = splits == 4 ? dot_columns<4> : dot_columns<8>;
-    project<<<dim3(n, splits, 12), 64, 0, stream(r)>>>(
+    launched = true;
+  });
+  native_shapes::columns(r.size(-1), splits, [&]<int H, int Parts, int Blocks>() {
+    if (n * splits > Blocks) return;
+    dot_columns<4 * H, Parts><<<dim3(n, splits, 12), 64, 0, stream(r)>>>(
         bf(r), fn.data_ptr<float>(), partial.data_ptr<float>(), square.data_ptr<float>());
+    launched = true;
+  });
+  if (launched) {
     C10_CUDA_KERNEL_LAUNCH_CHECK();
     return;
   }
-  const bool separate = width == 16384 && n * splits <= 64;
+  const bool separate = native_shapes::separate(r.size(-1), n * splits);
   auto project = separate ? dot4<1> : dot4<3>;
   project<<<dim3(n, splits, separate ? 3 : 1), 256, ((width + splits - 1) / splits) * sizeof(float), stream(r)>>>(
       bf(r), fn.data_ptr<float>(), partial.data_ptr<float>(), square.data_ptr<float>(), width);
@@ -857,9 +872,10 @@ __device__ __forceinline__ void hc_copy(int4* dst, const int4* src, bool valid) 
   asm volatile("cp.async.cg.shared.global [%0], [%1], 16, %2;"
                :: "r"(addr), "l"(src), "r"(valid ? 16 : 0) : "memory");
 }
+template<int K>
 __device__ __forceinline__ void hc_stage(int4* tile, const int4* x, const int4* high,
                                         const int4* mid, const int4* low, int m, int col) {
-  constexpr int pitch = 20480 / 8;
+  constexpr int pitch = K / 8;
   const int t = threadIdx.x;
 #pragma unroll
   for (int i = 0; i < 4; ++i) {
@@ -889,19 +905,20 @@ __device__ __forceinline__ void hc_wgmma(float* a, unsigned long long x, unsigne
       : "l"(x), "l"(w) : "memory");
 }
 
+template<int K>
 __global__ void hc_triplet(const int4* x, const int4* high, const int4* mid, const int4* low,
                            float* dot, float* square, int m) {
   __shared__ __align__(1024) int4 tiles[2][136 * 8];
   const int t = threadIdx.x, l = t & 31, warp = t >> 5;
   const int row0 = blockIdx.x * 64;
-  const int steps = 320 / gridDim.y;
+  const int steps = (K / 64) / gridDim.y;
   const int begin = blockIdx.y * steps * 8 + (t & 7);
   float acc[3][12] = {}, ss[4] = {};
-  hc_stage(tiles[0], x, high, mid, low, m, begin);
+  hc_stage<K>(tiles[0], x, high, mid, low, m, begin);
   for (int j = 0; j < steps; ++j) {
     int4* tile = tiles[j & 1];
     if (j + 1 < steps) {
-      hc_stage(tiles[(j+1) & 1], x, high, mid, low, m, begin + 8 * (j+1));
+      hc_stage<K>(tiles[(j+1) & 1], x, high, mid, low, m, begin + 8 * (j+1));
       asm volatile("cp.async.wait_group 1;" ::: "memory");
     } else {
       asm volatile("cp.async.wait_group 0;" ::: "memory");
@@ -956,15 +973,20 @@ void hc_project(const Tensor& x, const Tensor& hi, const Tensor& mid, const Tens
   const c10::cuda::CUDAGuard guard(x.device());
   same_device(x, {&x, &hi, &mid, &lo, &dot, &sq});
   const auto n = x.size(0), splits = sq.size(0);
-  TORCH_CHECK(n > 0 && n <= 65536 && (splits == 16 || splits == 64) && x.numel() == n * 20480 &&
-              hi.numel() == 24 * 20480 && mid.sizes() == hi.sizes() && lo.sizes() == hi.sizes() &&
+  TORCH_CHECK(n > 0 && n <= 65536 && x.numel() % (4 * n) == 0);
+  const auto hidden = x.numel() / (4 * n);
+  TORCH_CHECK(hi.numel() == 24 * 4 * hidden && mid.sizes() == hi.sizes() && lo.sizes() == hi.sizes() &&
               dot.numel() == n * splits * 24 && sq.numel() == n * splits);
   auto vec = [](const Tensor& a) {
     TORCH_CHECK(aligned8(a));
     return reinterpret_cast<const int4*>(bf(a));
   };
-  hc_triplet<<<dim3((n + 63) / 64, splits), 128, 0, stream(x)>>>(
-      vec(x), vec(hi), vec(mid), vec(lo), dot.data_ptr<float>(), sq.data_ptr<float>(), n);
+  const bool matched = native_shapes::tensor(hidden, [&]<int H>(const auto&, bool supported) {
+    TORCH_CHECK(supported, "unsupported native HC split count ", splits);
+    hc_triplet<4 * H><<<dim3((n + 63) / 64, splits), 128, 0, stream(x)>>>(
+        vec(x), vec(hi), vec(mid), vec(lo), dot.data_ptr<float>(), sq.data_ptr<float>(), n);
+  }, splits);
+  TORCH_CHECK(matched, "no native HC projection for hidden width ", x.size(-1));
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
@@ -979,8 +1001,12 @@ void mhc_stats(const Tensor& dot, const Tensor& sq, const Tensor& scale, const T
   TORCH_CHECK(n > 0 && splits > 0 && hidden > 0 && post.numel() == n * 4 &&
               pre.numel() == n * 4 && combine.numel() == n * 16 && scale.numel() == 3 &&
               base.numel() == 24 && dot.numel() == n * splits * 24 && sq.numel() == n * splits);
-  const bool decode = splits == 80 && n <= 32;
-  auto kernel = decode ? mix4<true> : mix4<false>;
+  bool decode = false;
+  auto kernel = mix4<false>;
+  native_shapes::tensor(hidden, [&]<int H>(const auto& policy, bool) {
+    decode = splits == policy.decode_splits() && n <= policy.decode_rows;
+    if (decode) kernel = mix4<4 * H / 256>;
+  });
   kernel<<<n, decode ? 256 : 32, 0, stream(dot)>>>(
       dot.data_ptr<float>(), sq.data_ptr<float>(), nullptr, scale.data_ptr<float>(), base.data_ptr<float>(),
       nullptr, pre.data_ptr<float>(), post.data_ptr<float>(), combine.data_ptr<float>(), hidden,
@@ -1517,12 +1543,12 @@ __global__ void commit_pool(Pool a, const I* req, const int* start, const int* b
 }
 Pool pool_data(const Tensor& tk, const Tensor& ts, const Tensor& k, const Tensor& s) {
   same_device(k, {&tk, &ts, &k, &s});
-  TORCH_CHECK(tk.dim() == 3 && tk.size(2) == 128 && tk.sizes() == ts.sizes() && tk.size(1) > 0 &&
-              k.size(1) == 128 && k.sizes() == s.sizes());
+  TORCH_CHECK(tk.dim() == 3 && tk.size(2) == native_shapes::pool_head_dim && tk.sizes() == ts.sizes() && tk.size(1) > 0 &&
+              k.size(1) == native_shapes::pool_head_dim && k.sizes() == s.sizes());
   return {bf(tk), bf(ts), bf(k), bf(s), tk.size(1), tk.size(0)};
 }
 unsigned char* pool_buffer(const Tensor& buf) {
-  TORCH_CHECK(buf.dim() == 2 && buf.is_contiguous() && buf.size(1) >= 64 * 132 && buf.size(1) % 4 == 0);
+  TORCH_CHECK(buf.dim() == 2 && buf.is_contiguous() && buf.size(1) >= native_shapes::pool_page_tokens * (native_shapes::pool_head_dim + 4) && buf.size(1) % 4 == 0);
   return buf.data_ptr<unsigned char>();
 }
 }  // namespace
@@ -1548,7 +1574,7 @@ void pool_plan(const Tensor& start, const Tensor& req, const Tensor& pages, cons
 }
 
 void pool_gather(const Tensor& buf, const Tensor& pages, const Tensor& key, const Tensor& scale) {
-  TORCH_CHECK(key.size(1) == 128);
+  TORCH_CHECK(key.size(1) == native_shapes::pool_head_dim);
   gather_pool<<<key.size(0), 128, 0, stream(buf)>>>(pool_buffer(buf), pages.data_ptr<int>(),
                                                     key.data_ptr<unsigned char>(), scale.data_ptr<float>(),
                                                     buf.size(1), buf.size(0));
@@ -1669,10 +1695,10 @@ void kda_fold(const Tensor& state, const Tensor& v, const Tensor& k, const Tenso
   if (tracks.defined()) same_device(state, {&tracks, &steps});
   const auto n = slots.numel(), l = state.size(0), h = state.size(2), values = state.size(3);
   const auto requests = v.size(1), groups = k.size(2), window = v.size(-2);
-  TORCH_CHECK(state.size(4) == 128 && h % groups == 0 && n <= requests && lengths.numel() >= n &&
+  TORCH_CHECK(state.size(4) == native_shapes::kda_head_dim && h % groups == 0 && n <= requests && lengths.numel() >= n &&
               v.numel() == l * requests * h * window * values &&
-              k.numel() == l * requests * groups * window * 128 &&
-              gate.numel() == l * requests * h * window * 128 && beta.numel() == l * requests * h * window &&
+              k.numel() == l * requests * groups * window * native_shapes::kda_head_dim &&
+              gate.numel() == l * requests * h * window * native_shapes::kda_head_dim && beta.numel() == l * requests * h * window &&
               (!tracks.defined() || (tracks.numel() >= n && steps.numel() >= n)));
   if (!n) return;
   replay_state<<<dim3((values + 7) / 8, n, h * l), 256, 0, stream(state)>>>(
@@ -2165,7 +2191,7 @@ void kda(const Tensor& q, const Tensor& k, const Tensor& v, const Tensor& a, con
          const Tensor& checkpoint) {
   const c10::cuda::CUDAGuard guard(q.device());
   int heads = q.size(2), values = v.size(3), n = slots.numel();
-  TORCH_CHECK(q.size(3) == 128 && q.stride(2) == 128 && k.stride(2) == 128 && v.stride(2) == values &&
+  TORCH_CHECK(q.size(3) == native_shapes::kda_head_dim && q.stride(2) == q.size(3) && k.stride(2) == q.size(3) && v.stride(2) == values &&
               a.stride(1) == 1 && b.stride(1) == 1 && slots.is_contiguous() && out.is_contiguous() &&
               out.numel() == v.numel() && al.is_contiguous() && dt.is_contiguous() &&
               (offsets.defined() ? offsets.numel() >= n + 1 && offsets.is_contiguous() : q.size(1) == n));
@@ -2175,7 +2201,7 @@ void kda(const Tensor& q, const Tensor& k, const Tensor& v, const Tensor& a, con
                 track.numel() == I(n) * heads * values * 128 && track.is_contiguous());
   if (rv.defined()) {
     same_device(q, {&rv, &rk, &gate, &beta});
-    TORCH_CHECK(rv.size(1) == heads && rv.size(-1) == values && rk.size(1) == heads && rk.size(-1) == 128 &&
+    TORCH_CHECK(rv.size(1) == heads && rv.size(-1) == values && rk.size(1) == heads && rk.size(-1) == native_shapes::kda_head_dim &&
                 rk.numel() == gate.numel() && rv.numel() == beta.numel() * values &&
                 rk.numel() == beta.numel() * 128);
   }
@@ -2216,7 +2242,7 @@ void kda(const Tensor& q, const Tensor& k, const Tensor& v, const Tensor& a, con
   // Chunked KDA uses the bounded gate and 64-token state updates. Keep the scalar
   // recurrence for checkpoints, small batches, and other gate types.
   if (!p.verify && !p.checkpoint && p.offsets && bounded && lower >= -5.f && lower <= 0.f &&
-      values == 128 && p.tokens >= 64 * n && p.tokens <= 4096 && aligned8(out)) {
+      values == native_shapes::kda_head_dim && p.tokens >= native_shapes::kda_chunk_tokens * n && p.tokens <= native_shapes::kda_max_tokens && aligned8(out)) {
     const auto pitch = (p.tokens + 63) / 64 + n - 1;
     auto buffer = at::empty({I(heads) * pitch * I(sizeof(kda_chunk::Chunk))}, q.options().dtype(at::kByte));
     auto* chunks = reinterpret_cast<kda_chunk::Chunk*>(buffer.data_ptr<uint8_t>());
@@ -2229,8 +2255,8 @@ void kda(const Tensor& q, const Tensor& k, const Tensor& v, const Tensor& a, con
     return;
   }
   const bool replay = p.verify && p.raw_v && !p.snapshots;
-  if ((!p.verify || replay) && !p.checkpoint && p.offsets && p.tokens >= 8 && p.tokens <= 4096 &&
-      values == 128 && aligned8(v) && p.sv % 8 == 0) {
+  if ((!p.verify || replay) && !p.checkpoint && p.offsets && p.tokens >= native_shapes::kda_min_packed_tokens && p.tokens <= native_shapes::kda_max_tokens &&
+      values == native_shapes::kda_head_dim && aligned8(v) && p.sv % 8 == 0) {
     auto workspace = at::empty({heads, p.tokens, 384}, q.options().dtype(at::kFloat));
     auto* packed = workspace.data_ptr<float>();
     const dim3 grid((p.tokens + 3) / 4, heads);
@@ -2344,19 +2370,20 @@ __global__ void verify_tables(const int* seq, const I* requests, const int* tabl
     if (!(j % 64)) real[row * real_stride + j / 64] = v / 64;
   }
 }
+template<int H>
 __global__ void combine_prefill(const Values8* x, const float* pre, const Values8* gain,
                                 Values8* output, I stride, float eps) {
   __shared__ float buf[4];
   const I t = blockIdx.x;
-  float ss[5];
-  Values8 vals[5];
+  float ss[H / 1024];
+  Values8 vals[H / 1024];
 #pragma unroll
-  for (int b = 0; b < 5; ++b) {
+  for (int b = 0; b < H / 1024; ++b) {
     const int j = b * 128 + threadIdx.x;
     float sums[8] = {};
 #pragma unroll
     for (int c = 0; c < 4; ++c) {
-      auto v = x[(t * 4 + c) * 640 + j];
+      auto v = x[(t * 4 + c) * (H / 8) + j];
 #pragma unroll
       for (int i = 0; i < 8; ++i) sums[i] = fmaf(float(v.v[i]), pre[t * stride + c], sums[i]);
     }
@@ -2369,26 +2396,27 @@ __global__ void combine_prefill(const Values8* x, const float* pre, const Values
     }
     ss[b] = reduce8(sq);
   }
-  float inv = rsqrtf(fmaf(reduce5120(ss, buf), 1.f / 5120, eps));
+  float inv = rsqrtf(fmaf(reduce_stripes(ss, buf), 1.f / H, eps));
 #pragma unroll
-  for (int b = 0; b < 5; ++b) {
+  for (int b = 0; b < H / 1024; ++b) {
     const int j = b * 128 + threadIdx.x;
     auto w = gain[j];
 #pragma unroll
     for (int i = 0; i < 8; ++i) vals[b].v[i] = BF(float(vals[b].v[i]) * inv * float(w.v[i]));
-    output[t * 640 + j] = vals[b];
+    output[t * (H / 8) + j] = vals[b];
   }
 }
+template<int H>
 __global__ void combine_small(const Values8* x, const float* pre, const Values8* gain,
                               Values8* output, I stride, float eps) {
   const int t = blockIdx.x, j = threadIdx.x;
-  __shared__ float squares[640], buf[8];
+  __shared__ float squares[(H / 8)], buf[8];
   Values8 vals;
   float sums[8] = {};
   const auto w = gain[j];
 #pragma unroll
   for (int c = 0; c < 4; ++c) {
-    auto v = x[(t * 4 + c) * 640 + j];
+    auto v = x[(t * 4 + c) * (H / 8) + j];
 #pragma unroll
     for (int i = 0; i < 8; ++i) sums[i] = fmaf(float(v.v[i]), pre[t * stride + c], sums[i]);
   }
@@ -2401,9 +2429,12 @@ __global__ void combine_small(const Values8* x, const float* pre, const Values8*
   }
   squares[j] = reduce8(sq);
   __syncthreads();
-  // Preserve the reduction order of the three 256-vector stripes.
+  // Preserve the reduction order of the 256-vector stripes.
   if (j < 256) {
-    float sum = (squares[j] + squares[j + 256]) + (j < 128 ? squares[j + 512] : 0.f);
+    float sum = squares[j] + squares[j + 256];
+#pragma unroll
+    for (int offset = 512; offset < H / 8; offset += 256)
+      sum += j + offset < H / 8 ? squares[j + offset] : 0.f;
 #pragma unroll
     for (int d = 16; d; d >>= 1) sum += __shfl_xor_sync(0xffffffff, sum, d);
     if (!(j & 31)) buf[j / 32] = sum;
@@ -2412,10 +2443,10 @@ __global__ void combine_small(const Values8* x, const float* pre, const Values8*
   float sum = buf[j & 7];
 #pragma unroll
   for (int d = 4; d; d >>= 1) sum += __shfl_xor_sync(0xffffffff, sum, d);
-  const float inv = rsqrtf(fmaf(sum, 1.f / 5120, eps));
+  const float inv = rsqrtf(fmaf(sum, 1.f / H, eps));
 #pragma unroll
   for (int i = 0; i < 8; ++i) vals.v[i] = BF(float(vals.v[i]) * inv * float(w.v[i]));
-  output[t * 640 + j] = vals;
+  output[t * (H / 8) + j] = vals;
 }
 __global__ void combine4(const BF* r, const float* pre, BF* output, int width, I stride) {
   I row = blockIdx.x;
@@ -2450,16 +2481,18 @@ void hc_combine(const Tensor& x, const Tensor& pre, const Tensor& out, const Ten
   TORCH_CHECK(x.size(1) == 4 && x.is_contiguous() && pre.stride(1) == 1 && out.is_contiguous() &&
               out.numel() == x.size(0) * x.size(2) && pre.numel() == x.size(0) * 4);
   if (!x.numel()) return;
-  if (gain.defined() && x.size(2) == 5120 && aligned8(x) && aligned8(gain) && aligned8(out)) {
+  if (gain.defined() && aligned8(x) && aligned8(gain) && aligned8(out) &&
+      native_shapes::tensor(x.size(2), [&]<int H>(const auto& policy, bool) {
     same_device(x, {&x, &out, &gain});
-    TORCH_CHECK(gain.numel() == 5120 && pre.device() == x.device());
-    if (x.size(0) >= 128)
-      combine_prefill<<<x.size(0), 128, 0, stream(x)>>>(
+    TORCH_CHECK(gain.numel() == H && pre.device() == x.device());
+    if (x.size(0) >= policy.prefill_rows)
+      combine_prefill<H><<<x.size(0), 128, 0, stream(x)>>>(
           reinterpret_cast<const Values8*>(bf(x)), pre.data_ptr<float>(),
           reinterpret_cast<const Values8*>(bf(gain)), reinterpret_cast<Values8*>(bf(out)), pre.stride(0), eps);
-    else combine_small<<<x.size(0), 640, 0, stream(x)>>>(
+    else combine_small<H><<<x.size(0), H / 8, 0, stream(x)>>>(
         reinterpret_cast<const Values8*>(bf(x)), pre.data_ptr<float>(),
         reinterpret_cast<const Values8*>(bf(gain)), reinterpret_cast<Values8*>(bf(out)), pre.stride(0), eps);
+  })) {
     C10_CUDA_KERNEL_LAUNCH_CHECK();
     return;
   }
@@ -2786,17 +2819,18 @@ __global__ void gather_ngram(const unsigned char* w, const unsigned char* scales
     out[dst * d + i] = BF(x);
   }
 }
-__global__ void gate5120(const Values8* x, const Values8* kv, const Values8* q, const Values8* k,
+template<int H>
+__global__ void gate_striped(const Values8* x, const Values8* kv, const Values8* q, const Values8* k,
                          Indices ids, Values8* out, float eps, float clamp, I image, bool mask) {
   __shared__ float buf[3][4];
   I r = blockIdx.x, h = r % 4, b = r / 4;
-  float xx[5], kk[5], dot[5];
-  Values8 values[5];
+  float xx[H / 1024], kk[H / 1024], dot[H / 1024];
+  Values8 values[H / 1024];
 #pragma unroll
-  for (int s = 0; s < 5; ++s) {
+  for (int s = 0; s < H / 1024; ++s) {
     int j = threadIdx.x + 128 * s;
-    auto a = x[r * 640 + j], y = kv[(b * 5 + h) * 640 + j];
-    auto qw = q[h * 640 + j], kw = k[h * 640 + j];
+    auto a = x[r * (H / 8) + j], y = kv[(b * 5 + h) * (H / 8) + j];
+    auto qw = q[h * (H / 8) + j], kw = k[h * (H / 8) + j];
     values[s] = a;
     float aa[8], yy[8], xy[8];
 #pragma unroll
@@ -2810,19 +2844,19 @@ __global__ void gate5120(const Values8* x, const Values8* kv, const Values8* q, 
     kk[s] = reduce8(yy);
     dot[s] = reduce8(xy);
   }
-  float u = rsqrtf(__fmul_rn(reduce5120(xx, buf[0]), 1.f / 5120) + eps);
-  float v = rsqrtf(__fmul_rn(reduce5120(kk, buf[1]), 1.f / 5120) + eps);
-  float z = reduce5120(dot, buf[2]) * (u * v) * 0.013975424692034721375f;
+  float u = rsqrtf(__fmul_rn(reduce_stripes(xx, buf[0]), 1.f / H) + eps);
+  float v = rsqrtf(__fmul_rn(reduce_stripes(kk, buf[1]), 1.f / H) + eps);
+  float z = reduce_stripes(dot, buf[2]) * (u * v) * native_shapes::GateScale<H>::value;
   float gate = __fdividef(1.f, 1.f + __expf(-copysignf(approx_sqrt(fmaxf(fabsf(z), clamp)), z)));
   bool skip = mask && ids[b] == image;
 #pragma unroll
-  for (int s = 0; s < 5; ++s) {
+  for (int s = 0; s < H / 1024; ++s) {
     int j = threadIdx.x + 128 * s;
-    auto side = kv[(b * 5 + 4) * 640 + j];
+    auto side = kv[(b * 5 + 4) * (H / 8) + j];
 #pragma unroll
     for (int i = 0; i < 8; ++i)
       if (!skip) values[s].v[i] = BF(__fmul_rn(gate, float(side.v[i])) + float(values[s].v[i]));
-    out[r * 640 + j] = values[s];
+    out[r * (H / 8) + j] = values[s];
   }
 }
 __global__ void gate_ngram(const BF* x, const BF* kv, const BF* q, const BF* k, Indices ids, BF* out, int hc,
@@ -2896,13 +2930,15 @@ void engram_gather(const Tensor& w, const Tensor& scale, const Tensor& ids, cons
 
 void engram_gate(const Tensor& x, const Tensor& kv, const Tensor& q, const Tensor& k, const Tensor& ids,
                  const Tensor& out, float eps, float clamp, int64_t image) {
-  if (x.size(1) == 4 && x.size(2) == 5120 && aligned8(x) && aligned8(kv) &&
-      aligned8(q) && aligned8(k) && aligned8(out)) {
-    gate5120<<<x.size(0) * 4, 128, 0, stream(x)>>>(
+  if (x.size(1) == 4 && aligned8(x) && aligned8(kv) &&
+      aligned8(q) && aligned8(k) && aligned8(out) &&
+      native_shapes::tensor(x.size(2), [&]<int H>(const auto&, bool) {
+    gate_striped<H><<<x.size(0) * 4, 128, 0, stream(x)>>>(
         reinterpret_cast<const Values8*>(bf(x)), reinterpret_cast<const Values8*>(bf(kv)),
         reinterpret_cast<const Values8*>(bf(q)), reinterpret_cast<const Values8*>(bf(k)),
         ids.defined() ? Indices(ids) : Indices(), reinterpret_cast<Values8*>(bf(out)), eps, clamp, image,
         ids.defined());
+  })) {
     C10_CUDA_KERNEL_LAUNCH_CHECK();
     return;
   }
@@ -2913,21 +2949,27 @@ void engram_gate(const Tensor& x, const Tensor& kv, const Tensor& q, const Tenso
 }
 
 namespace {
-// A DS4.1 KV page stores all packed 576-byte keys before the padded scale rows.
+// A page stores packed keys followed by one padded scale row per key.
+constexpr int key_dim = native_shapes::kv_page_head_dim;
+constexpr int fp8_cols = key_dim - native_shapes::kv_page_rotary_dim;
+constexpr int key_bytes = fp8_cols + 2 * native_shapes::kv_page_rotary_dim;
+constexpr int scale_group = native_shapes::kv_page_scale_group;
+constexpr int scale_bytes = ((fp8_cols / scale_group + 7) / 8) * 8;
+static_assert(fp8_cols > 0 && fp8_cols % scale_group == 0 && fp8_cols % 2 == 0);
 __global__ void unpack_dsv4(const unsigned char* cache, const int* loc, BF* out, int page, I stride,
                             I pages) {
   I t = blockIdx.x, id = loc[t];
   bool valid = id >= 0 && id / page < pages;
   const auto* p = cache + (valid ? id / page * stride : 0);
   I j = valid ? id % page : 0;
-  for (int c = threadIdx.x; c < 512; c += blockDim.x) {
+  for (int c = threadIdx.x; c < key_dim; c += blockDim.x) {
     BF value = BF(0.f);
-    if (valid && c < 448) {
-      float f = float(reinterpret_cast<const F8*>(p + 576 * j)[c]);
-      value = BF(ldexpf(f, int(p[576 * page + 8 * j + c / 64]) - 127));
+    if (valid && c < fp8_cols) {
+      float f = float(reinterpret_cast<const F8*>(p + key_bytes * j)[c]);
+      value = BF(ldexpf(f, int(p[key_bytes * page + scale_bytes * j + c / scale_group]) - 127));
     } else if (valid)
-      value = reinterpret_cast<const BF*>(p + 576 * j + 448)[c - 448];
-    out[t * 512 + c] = value;
+      value = reinterpret_cast<const BF*>(p + key_bytes * j + fp8_cols)[c - fp8_cols];
+    out[t * key_dim + c] = value;
   }
 }
 __global__ void gather_keys(const unsigned char* cache, Indices pages, Indices lens, unsigned char* k,
@@ -2983,6 +3025,8 @@ __global__ void merge_window(const int* top, const int* start, const int* pos, c
 }  // namespace
 
 void dequant_page(const Tensor& cache, const Tensor& loc, const Tensor& out, int page) {
+  TORCH_CHECK(page > 0 && out.numel() == loc.numel() * key_dim &&
+              cache.size(1) >= page * (key_bytes + scale_bytes), "unsupported native KV page layout");
   unpack_dsv4<<<loc.numel(), 256, 0, stream(cache)>>>(cache.data_ptr<uint8_t>(), loc.data_ptr<int>(), bf(out),
                                                       page, cache.size(1), cache.size(0));
   C10_CUDA_KERNEL_LAUNCH_CHECK();
@@ -3176,7 +3220,8 @@ void index_fake(const Tensor& x, const Tensor& f, const Tensor& out, bool compre
 
 void index_q(const Tensor& x, const Tensor& f, const Tensor& pos, const Tensor& w, const Tensor& q,
              const Tensor& weights) {
-  TORCH_CHECK(x.size(-1) == 128 && x.size(0) == pos.numel() && w.numel() == x.numel() / 128 &&
+  TORCH_CHECK(x.size(-1) == native_shapes::indexer_head_dim && x.size(0) == pos.numel() &&
+              w.numel() == x.numel() / native_shapes::indexer_head_dim &&
               f.is_contiguous());
   index_rope<1><<<w.numel(), 128, 0, stream(x)>>>(bf(x), f.data_ptr<float>(), Indices(pos), Indices(),
                                                   nullptr, bf(w), nullptr, fp8(q), weights.data_ptr<float>(),
@@ -3187,8 +3232,9 @@ void index_q(const Tensor& x, const Tensor& f, const Tensor& pos, const Tensor& 
 
 void index_k(const Tensor& x, const Tensor& f, const Tensor& pos, const Tensor& loc, const Tensor& gain,
              const Tensor& cache, int page, int ratio, float eps) {
-  TORCH_CHECK(x.size(-1) == 128 && x.numel() == pos.numel() * 128 && loc.numel() >= pos.numel() &&
-              gain.numel() == 128 && f.is_contiguous() && page > 0 && cache.stride(0) >= page * 132);
+  TORCH_CHECK(x.size(-1) == native_shapes::indexer_head_dim && x.numel() == pos.numel() * x.size(-1) &&
+              loc.numel() >= pos.numel() && gain.numel() == x.size(-1) && f.is_contiguous() &&
+              page > 0 && cache.stride(0) >= page * (native_shapes::indexer_head_dim + 4));
   index_rope<2><<<pos.numel(), 128, 0, stream(x)>>>(bf(x), f.data_ptr<float>(), Indices(pos), Indices(loc),
                                                     bf(gain), nullptr, nullptr, nullptr, nullptr,
                                                     cache.data_ptr<uint8_t>(), cache.size(0), cache.stride(0),
@@ -3447,7 +3493,8 @@ void index_scores(const Tensor& q, const Tensor& k, const Tensor& w, const Tenso
                   const Tensor& out, int size) {
   const c10::cuda::CUDAGuard guard(q.device());
   same_device(q, {&q, &k, &w, &out});
-  TORCH_CHECK(q.size(1) == 32 && q.size(2) == 128 && k.size(1) == 128 && w.numel() == q.size(0) * 32 &&
+  TORCH_CHECK(q.size(1) == native_shapes::indexer_heads && q.size(2) == native_shapes::indexer_head_dim &&
+              k.size(1) == q.size(2) && w.numel() == q.size(0) * q.size(1) &&
               q.size(0) <= 65535 &&
               (!size || (blocks.size(1) * size == out.size(1) && lens.is_contiguous())));
   if (!out.numel()) return;

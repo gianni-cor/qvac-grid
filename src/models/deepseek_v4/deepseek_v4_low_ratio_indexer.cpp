@@ -1,3 +1,6 @@
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+#include "native_shapes.h"
+#endif
 #include "qvac_grid/kernels/native_moe.h"
 #include "qvac_grid/models/deepseek_v4/deepseek_v4_low_ratio_indexer.h"
 #include "qvac_grid/kernels/tvm_ffi_bridge.h"
@@ -164,7 +167,7 @@ std::int64_t next_power_of_2(std::int64_t value) {
 at::Tensor DeepseekV41Indexer::scores(const at::Tensor& q,const at::Tensor& k,const at::Tensor& weights,
     bool retain_bf16) const {
 #ifdef QVAC_GRID_NATIVE_MOE_CUDA
-  if (q.size(1)==32 && q.size(2)==128 && k.size(0)>1) {
+  if (q.size(1)==native_shapes::indexer_heads && q.size(2)==native_shapes::indexer_head_dim && k.size(0)>1) {
     auto result=at::empty({q.size(0),k.size(0)},q.options().dtype(retain_bf16?at::kBFloat16:at::kFloat));
     native_moe::index_scores(q.contiguous(),k.contiguous(),weights.contiguous(),{},{},result,0);
     return result;

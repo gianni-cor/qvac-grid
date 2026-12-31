@@ -1,3 +1,6 @@
+#ifdef QVAC_GRID_NATIVE_CUDA
+#include "native_shapes.h"
+#endif
 #include "qvac_grid/kernels/native_cuda.h"
 #include "qvac_grid/kernels/package_kernels.h"
 #include "qvac_grid/layers/attention/gdn_kernel_dispatcher.h"
@@ -200,7 +203,7 @@ at::Tensor GatedDeltaLayer::gated_norm(const at::Tensor& core, const at::Tensor&
       std::min<std::int64_t>(next_power_of_2(cdiv(M, 2 * sm_count_)), 4);
   const bool z_3d = z.dim() == 3;
 #ifdef QVAC_GRID_NATIVE_CUDA
-  if (N == 128 && x.scalar_type() == at::kBFloat16 && z.scalar_type() == at::kBFloat16 &&
+  if (N == native_shapes::gdn_head_dim && x.scalar_type() == at::kBFloat16 && z.scalar_type() == at::kBFloat16 &&
       norm_weight_.scalar_type() == at::kBFloat16 && (config_.activation == "swish" ||
       config_.activation == "silu") && z.stride(-1) == 1 && x.stride(-1) == 1 &&
       out.stride(-1) == 1 && x.stride(0) % 8 == 0 && out.stride(0) % 8 == 0 &&

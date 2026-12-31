@@ -282,11 +282,32 @@ The opt-in native build links its specializations into the runtime. These
 files are configure inputs and contain no binaries. The regular package
 templates and runtime recipes still serve the default build.
 
-- For an existing target, add compatible shapes to its `native.json` or to
-  the plan files it lists. `sm90/native.json` records striped RMS widths and
-  thread counts, striped mix4 widths and split policies, and device profiles
-  for Humming. A separate profile can reuse a plan file when the device has
-  been validated with the same tuning.
+The target's `native.json` lists the model profiles to compile and the
+eligible Humming devices. The SM90 implementation reads the following files.
+
+| Profile | Native operators and tuning |
+|---|---|
+| [DeepSeek](sm90/deepseek.json) | Striped RMSNorm, tensor-core hyperconnection projections and splits, Engram gate, indexer and paged KV layout |
+| [GLM](sm90/glm.json) | Column projections, four-way residual mixing, pooled attention and KDA |
+| [Qwen](sm90/qwen.json) | GDN head dimension and shifted RMSNorm width range |
+
+To add a model using existing operators, add a JSON profile to the target
+directory and list its filename in `profiles`. Specify only the operators it
+needs. Selection uses operand shapes and layout. The profile filename is
+never sent to the serving process.
+
+- `hc_tensor` and `hc_columns` use the hidden width before concatenating four
+  residual streams. The tensor path uses 1024-element stripes and the column
+  path requires an integral number of 256-element blocks per split. Each width
+  has one projection policy. Reuse an existing entry for an identical shape.
+- `deep_gemm` references the model's template argument file. The build merges
+  families and removes identical argument tuples. The optional `humming`
+  object specifies a plan file and a positive integer SiLU input limit.
+  A device can restrict its plan files with `plans`.
+- GDN, KDA, pooled attention, index scores and KV packing have one layout
+  each in the linked implementation. Incompatible profiles fail generation.
+  CUDA tile requirements are checked at compile time. New layouts require
+  corresponding kernel support.
 - A Humming plan describes one projection. Set `sublayer`, `indexed`, `bits`,
   `quant_method`, `top_k`, `experts`, and the compiled `n` and `k`. Optional
   `pad_n` and `pad_k` are subtracted for matching. `ordered_stream_k` selects

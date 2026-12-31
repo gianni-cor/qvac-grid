@@ -1,0 +1,12 @@
+{
+  "deep_gemm": "deep_gemm_glm.json",
+  "humming": {"plans": "humming_glm.json", "input_limit": 10},
+  "mix4_striped": [
+    {"width": 4096, "splits": [64], "prefetch_splits": [4, 8, 64], "prefetch_rows": 128, "steps": 20}
+  ],
+  "hc_columns": [
+    {"width": 4096, "splits": [4, 8], "column_blocks": 128, "separate_blocks": 64}
+  ],
+  "pool": {"head_dim": 128, "page_tokens": 64},
+  "kda": {"head_dim": 128, "chunk_tokens": 64, "min_packed_tokens": 8, "max_tokens": 4096}
+}

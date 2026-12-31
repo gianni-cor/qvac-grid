@@ -1,0 +1,4 @@
+{
+  "gdn": {"head_dim": 128},
+  "shifted_rms": {"min_exclusive": 3072, "max_width": 6144}
+}

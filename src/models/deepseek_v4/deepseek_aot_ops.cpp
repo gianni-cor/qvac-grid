@@ -1,5 +1,6 @@
 #ifdef QVAC_GRID_NATIVE_MOE_CUDA
 #include "qvac_grid/kernels/native_moe.h"
+#include "native_shapes.h"
 #endif
 #include "qvac_grid/models/deepseek_v4/deepseek_aot_ops.h"
 #include "qvac_grid/kernels/triton_call_abi.h"
@@ -1561,18 +1562,24 @@ at::Tensor DeepseekAotOps::dequantize_k_cache_paged(
         "DeepSeek paged-cache dequant requires contiguous CUDA uint8 cache "
         "and int32 locations");
   }
-  const std::int64_t expected_page_bytes =
-      DeepseekV4CacheLayout::packaged_defaults().kv_page_bytes_padded(
-          page_size);
+  const auto& layout = DeepseekV4CacheLayout::packaged_defaults();
+  const auto head_dim = layout.qk_nope_head_dim + layout.qk_rope_head_dim;
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  if (head_dim != native_shapes::kv_page_head_dim ||
+      layout.qk_rope_head_dim != native_shapes::kv_page_rotary_dim ||
+      native_shapes::kv_page_scale_group != 64)
+    throw std::invalid_argument("Native KV specialization does not match the packaged cache layout");
+#endif
+  const auto expected_page_bytes = layout.kv_page_bytes_padded(page_size);
   if (cache.size(1) != expected_page_bytes) {
     throw std::invalid_argument("DeepSeek paged-cache byte stride mismatch");
   }
 
   if (!output.defined()) output = at::empty(
-      {token_locations.numel(), 1, 512},
+      {token_locations.numel(), 1, head_dim},
       cache.options().dtype(at::kBFloat16));
   if (output.device() != cache.device() || output.scalar_type() != at::kBFloat16 ||
-      output.sizes() != at::IntArrayRef({token_locations.numel(), 1, 512}) ||
+      output.sizes() != at::IntArrayRef({token_locations.numel(), 1, head_dim}) ||
       !output.is_contiguous())
     throw std::invalid_argument("DeepSeek paged-cache dequant output shape mismatch");
   if (token_locations.numel() == 0) return output;

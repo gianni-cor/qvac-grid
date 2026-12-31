@@ -2,6 +2,7 @@
 #include "qvac_grid/layers/attention/flashinfer_workspace.h"
 
 #ifdef QVAC_GRID_NATIVE_CUDA
+#include "native_shapes.h"
 #include "qvac_grid/kernels/native_gdn.h"
 #include "qvac_grid/kernels/native_context.h"
 #endif
@@ -25,6 +26,9 @@ namespace qvac_grid {
 namespace {
 
 constexpr std::int64_t kHeadDim = 128;
+#ifdef QVAC_GRID_NATIVE_CUDA
+static_assert(native_shapes::gdn_head_dim == kHeadDim, "incompatible FlashInfer GDN head dimension");
+#endif
 constexpr std::int64_t kTile = 64;
 // The CP chunk length the module is warmed up with; the kernels take the
 // length as a run-time argument.

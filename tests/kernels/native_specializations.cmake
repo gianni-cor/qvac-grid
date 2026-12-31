@@ -1,7 +1,15 @@
-add_executable(qvac_grid_native_plan_probe
+set(probe_specs "${PROJECT_SOURCE_DIR}/kernels/specs/sm90")
+set(probe_output "${CMAKE_CURRENT_BINARY_DIR}/native-plan-probe")
+file(GLOB probe_inputs CONFIGURE_DEPENDS "${probe_specs}/*.json")
+add_custom_command(OUTPUT "${probe_output}/native_shapes.h"
+  COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/aot/native_specializations.py"
+          "${probe_specs}" "${probe_output}"
+  DEPENDS "${PROJECT_SOURCE_DIR}/tools/aot/native_specializations.py" ${probe_inputs}
+  VERBATIM)
+add_executable(qvac_grid_native_plan_probe "${probe_output}/native_shapes.h"
   "${PROJECT_SOURCE_DIR}/tests/kernels/native_plan_probe.cpp"
   "${PROJECT_SOURCE_DIR}/src/layers/moe/native_humming_plan.cpp")
-target_include_directories(qvac_grid_native_plan_probe PRIVATE "${PROJECT_SOURCE_DIR}/include")
+target_include_directories(qvac_grid_native_plan_probe PRIVATE "${probe_output}" "${PROJECT_SOURCE_DIR}/include")
 add_test(NAME qvac_grid_native_specializations
   COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tests/kernels/native_specializations_test.py"
           $<TARGET_FILE:qvac_grid_native_plan_probe>)

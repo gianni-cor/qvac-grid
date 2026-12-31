@@ -1,6 +1,8 @@
 """Generate native launch cases and plan metadata at configure time."""
 import json
+import math
 from pathlib import Path
+import struct
 import sys
 
 
@@ -18,9 +20,105 @@ def positive(value):
 def generate(root, output):
     spec = json.loads((root / "native.json").read_text())
     output.mkdir(parents=True, exist_ok=True)
-    generate_rms(spec["rms_striped"], output)
-    generate_mix(spec["mix4_striped"], output)
-    generate_humming(spec["humming"], root, output)
+    profiles = [json.loads((root / path).read_text()) for path in spec["profiles"]]
+
+    def rows(key):
+        return [row for profile in profiles for row in profile.get(key, [])]
+
+    generate_shapes(profiles, rows("hc_tensor"), rows("hc_columns"), output)
+    generate_rms(rows("rms_striped"), output)
+    generate_mix(rows("mix4_striped"), output)
+    generate_humming(spec["humming"], profiles, root, output)
+
+    families = {}
+    for profile in profiles:
+        if "deep_gemm" not in profile:
+            continue
+        for family, variants in json.loads((root / profile["deep_gemm"]).read_text()).items():
+            merged = families.setdefault(family, [])
+            for variant in variants:
+                if variant not in merged:
+                    merged.append(variant)
+    write(output / "deep_gemm.json", json.dumps(families) + "\n")
+
+
+def generate_shapes(profiles, tensor, columns, output):
+    # These layouts have one implementation each. Refuse incompatible requests
+    # until a kernel implementing that layout is registered.
+    def layout(key):
+        variants = [profile[key] for profile in profiles if key in profile]
+        if not variants or any(v != variants[0] for v in variants):
+            raise ValueError(f"missing or incompatible {key} layouts")
+        return variants[0]
+
+    lines = ["#pragma once", "namespace qvac_grid::native_shapes {"]
+    for family, keys in (("gdn", ["head_dim"]), ("indexer", ["heads", "head_dim"]),
+                         ("kda", ["head_dim", "chunk_tokens", "min_packed_tokens", "max_tokens"]),
+                         ("pool", ["head_dim", "page_tokens"]),
+                         ("kv_page", ["head_dim", "rotary_dim", "scale_group"]),
+                         ("shifted_rms", ["min_exclusive", "max_width"])):
+        settings = layout(family)
+        for key in keys:
+            lines.append(f"inline constexpr int {family}_{key} = {positive(settings[key])};")
+
+    if layout("shifted_rms")["min_exclusive"] >= layout("shifted_rms")["max_width"]:
+        raise ValueError("empty shifted RMS interval")
+    if layout("kda")["min_packed_tokens"] > layout("kda")["max_tokens"]:
+        raise ValueError("empty KDA interval")
+    seen = set()
+    for row in tensor + columns:
+        width = positive(row["width"])
+        if width in seen or width % 1024:
+            raise ValueError(f"duplicate or unsupported projection width {width}")
+        seen.add(width)
+
+    lines += ["struct Projection {",
+              "  int width, decode_rows, prefill_rows, tf32_switch_rows, small_splits, large_splits;",
+              "  int combine_small_rows, combine_first, combine_last;",
+              "  constexpr int decode_splits() const { return width * 4 / 256; }",
+              "};"]
+    lines.append("template<int Width> struct GateScale;")
+    lookup = []
+    cases = []
+    for row in tensor:
+        width = row["width"]
+        if not 4096 <= width <= 8192:
+            raise ValueError("striped reduction needs four to eight stripes")
+        small, large = map(positive, row["tf32_splits"])
+        parts = list(map(positive, row["triplet_splits"]))
+        if not parts or any(width * 4 % (64 * n) for n in parts):
+            raise ValueError("invalid triplet split")
+        first, last = map(positive, row["combine_prefill_range"])
+        if first > last:
+            raise ValueError("empty combine prefill interval")
+        args = [width, positive(row["decode_rows"]), positive(row["prefill_rows"]),
+                positive(row["tf32_switch_rows"]), small, large,
+                positive(row["combine_small_rows"]), first, last]
+        lines.append(f"inline constexpr Projection projection_{width}{{{', '.join(map(str, args))}}};")
+        scale, = struct.unpack("f", struct.pack("f", 1 / math.sqrt(width)))
+        lines.append(f"template<> struct GateScale<{width}> {{ "
+                     f"static constexpr float value = {scale.hex()}f; }};")
+        lookup.append(f"  if (k == {width * 4}) return &projection_{width};")
+        valid = " || ".join(f"splits == {n}" for n in parts)
+        cases.append(f"  if (width == {width}) {{ launch.template operator()<{width}>"
+                     f"(projection_{width}, {valid}); return true; }}")
+    lines += ["inline const Projection* projection(long long k) {", *lookup, "  return nullptr;", "}",
+              "template<class F> inline bool tensor(long long width, F launch, long long splits = 0) {",
+              *cases, "  return false;", "}"]
+    lines.append("template<class F> inline bool columns(long long width, long long splits, F launch) {")
+    for row in columns:
+        width = row["width"]
+        for split in map(positive, row["splits"]):
+            if width % (256 * split):
+                raise ValueError("column split must span whole thread blocks")
+            lines.append(f"  if (width == {width} && splits == {split}) {{ launch.template operator()"
+                         f"<{width}, {split}, {positive(row['column_blocks'])}>(); return true; }}")
+    lines += ["  return false;", "}"]
+    lines.append("inline bool separate(long long width, long long blocks) {")
+    for row in columns:
+        lines.append(f"  if (width == {row['width']}) return blocks <= {positive(row['separate_blocks'])};")
+    lines += ["  return false;", "}", "}  // namespace qvac_grid::native_shapes"]
+    write(output / "native_shapes.h", "\n".join(lines) + "\n")
 
 
 def generate_rms(rows, output):
@@ -54,7 +152,7 @@ def generate_mix(variants, output):
     write(output / "mix4.inc", "".join(mix.values()))
 
 
-def generate_humming(devices, root, output):
+def generate_humming(devices, profiles, root, output):
     plans = {}
     offset = 0
     selectors = set()
@@ -63,9 +161,16 @@ def generate_humming(devices, root, output):
         prefix, sms = device["device_prefix"], positive(device["sms"])
         if not isinstance(prefix, str) or not prefix:
             raise ValueError("missing Humming device prefix")
-        for filename in device["plans"]:
+        for profile in profiles:
+            if "humming" not in profile:
+                continue
+            tuning = profile["humming"]
+            filename = tuning["plans"]
+            if "plans" in device and filename not in device["plans"]:
+                continue
+            limit = positive(tuning["input_limit"])
             for name, plan in json.loads((root / filename).read_text()).items():
-                plan.update(device_prefix=prefix, sms=sms)
+                plan.update(device_prefix=prefix, sms=sms, input_limit=limit)
                 bits, quant = plan["bits"], plan["quant_method"]
                 if (bits, quant) not in ((8, "mxfp4"), (16, "mxfp4"), (16, "nvfp4")):
                     raise ValueError(f"{name}: unsupported Humming precision")
@@ -76,7 +181,7 @@ def generate_humming(devices, root, output):
                 top_k = positive(plan["top_k"])
                 if plan["sublayer"] not in ("w13", "w2") or type(plan["indexed"]) is not bool:
                     raise ValueError(f"{name}: unsupported Humming projection or layout")
-                key = (prefix, sms, plan["sublayer"], bits, quant, plan["indexed"],
+                key = (prefix, sms, limit, plan["sublayer"], bits, quant, plan["indexed"],
                        positive(plan["experts"]), top_k, plan["n"] - plan["pad_n"],
                        plan["k"] - plan["pad_k"])
                 if key in selectors:
@@ -99,7 +204,7 @@ def generate_humming(devices, root, output):
                     if tile["lo"] != end or tile["hi"] <= end or type(tile["separate"]) is not bool:
                         raise ValueError(f"{name}: invalid input interval")
                     end = tile["hi"]
-                    args = (top_k if scatter else 0, plan["k"], cols, threads, tile["separate"], down)
+                    args = (top_k if scatter else 0, plan["k"], cols, threads, tile["separate"], down, limit)
                     tile["native_index"] = inputs.setdefault(args, len(inputs))
                 plan["offset"] = offset
                 offset += len(plan["configs"])

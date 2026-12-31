@@ -23,7 +23,7 @@ json::Value native_plan(const std::string& entry_json, int sms) {
       entry.at("has_bias").boolean() || entry.at("use_f16_accum").boolean() ||
       entry.object().contains("channel_global") ||
       entry.at("input_activation").string() != "silu" ||
-      !entry.at("input_limit").is_number() || entry.at("input_limit").number() != 10 ||
+      !entry.at("input_limit").is_number() ||
       !entry.at("fuse_down").boolean()) unsupported();
 
   // PackageKernels caches this lookup before capture. Match logical shapes
@@ -31,7 +31,8 @@ json::Value native_plan(const std::string& entry_json, int sms) {
   static const auto plans = json::parse(native_tuning());
   const V* selected = nullptr;
   for (const auto& [name, candidate] : plans.object()) {
-    if (candidate.at("sms").integer() != sms ||
+    if (candidate.at("input_limit").number() != entry.at("input_limit").number() ||
+        candidate.at("sms").integer() != sms ||
         !entry.at("device_name").string().starts_with(candidate.at("device_prefix").string()) ||
         candidate.at("sublayer").string() != entry.at("sublayer").string() ||
         candidate.at("indexed").boolean() != (layout == "indexed") ||
