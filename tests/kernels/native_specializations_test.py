@@ -9,11 +9,15 @@ import unittest
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools/aot"))
-from native_specializations import generate
+from native_specializations import generate as generate_native
 
 PROBE = sys.argv.pop(1)
 CXX = sys.argv.pop(1)
 SPECS = ROOT / "kernels/specs/sm90"
+
+
+def generate(root, output):
+    generate_native(root, output, CXX)
 
 
 class NativeSpecializations(unittest.TestCase):
@@ -77,10 +81,9 @@ class NativeSpecializations(unittest.TestCase):
             self.assertIn("launch.operator()<2048, 32>", (out / "rms.inc").read_text())
             self.assertIn("width == 2048 && splits == 4", (out / "native_shapes.h").read_text())
             merged = json.loads((out / "deep_gemm.json").read_text())
-            self.assertGreaterEqual(sum(map(len, merged.values())), 80)
-            for family, rows in json.loads((out / "deep_gemm_glm.json").read_text()).items():
-                for row in rows:
-                    self.assertEqual(merged[family].count(row), 1)
+            for rows in merged.values():
+                self.assertEqual(len(rows), len(set(map(tuple, rows))))
+            self.assertTrue(any(row[1] == "8192" for row in merged["sm90_tf32_hc_prenorm_gemm_impl"]))
             extra["hc_columns"][0]["splits"] = [3]
             (out / "extra.json").write_text(json.dumps(extra))
             with self.assertRaisesRegex(ValueError, "column split"):
@@ -89,6 +92,66 @@ class NativeSpecializations(unittest.TestCase):
             (out / "extra.json").write_text(json.dumps(extra))
             with self.assertRaisesRegex(ValueError, "incompatible gdn"):
                 generate(out, out)
+
+    def test_independent_registries(self):
+        combined = {}
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            spec = json.loads((SPECS / "native.json").read_text())
+            for name in ("glm", "deepseek", "qwen"):
+                out = root / name
+                out.mkdir()
+                profile = name + ".json"
+                for src in [SPECS / profile, *SPECS.glob("*_" + profile)]:
+                    shutil.copy(src, out)
+                (out / "native.json").write_text(json.dumps(spec))
+                generate_native(out, out, CXX, profile)
+                families = json.loads((out / "deep_gemm.json").read_text())
+                for key, rows in families.items():
+                    combined.setdefault(key, set()).update(map(tuple, rows))
+                if name == "qwen":
+                    self.assertEqual(families, {})
+                    self.assertEqual(json.loads((out / "plans.json").read_text()), {})
+                    continue
+                heads = {32, 64} if name == "glm" else {32}
+                self.assertEqual({int(r[0]) for r in families["sm90_fp8_mqa_logits"]}, heads)
+                self.assertEqual({int(r[1]) for r in families["sm90_fp8_paged_mqa_logits"]}, heads)
+                if name == "deepseek":
+                    shapes = json.loads((out / "deep_gemm_deepseek.json").read_text())["fp8_block32"]
+                    self.assertEqual({(int(r[2]), int(r[3])) for r in families["sm90_fp8_gemm_1d2d_impl"]},
+                                     {(s["n"], s["k"]) for s in shapes})
+                    self.assertEqual({int(r[2]) for r in families["transpose_fp32"]},
+                                     {s["k"] // 32 for s in shapes})
+                    continue
+                self.assertNotIn("sm90_fp8_gemm_1d2d_impl", families)
+                self.assertEqual({int(r[0]) for r in families["sched::sm90_paged_mqa_logits_metadata"]},
+                                 set(range(32, 1025, 32)) | {2048, 4096, 8192, 16384, 32768, 58112})
+            with self.assertRaisesRegex(ValueError, "distinct profiles"):
+                generate_native(SPECS, root, CXX, "typo.json")
+            generate(SPECS, root)
+            actual = json.loads((root / "deep_gemm.json").read_text())
+            self.assertEqual({k: set(map(tuple, v)) for k, v in actual.items()}, combined)
+
+    def test_device_coverage(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shutil.copytree(SPECS, root, dirs_exist_ok=True)
+            spec = json.loads((root / "native.json").read_text())
+            spec["devices"].append(dict(device_prefix="test", sms=114, plans=[]))
+            (root / "native.json").write_text(json.dumps(spec))
+            generate(root, root)
+            families = json.loads((root / "deep_gemm.json").read_text())
+            for name, pos in (("sm90_fp8_gemm_1d2d_impl", 16), ("sm90_fp8_mqa_logits", 8),
+                              ("sched::sm90_paged_mqa_logits_metadata", 2)):
+                self.assertEqual({int(r[pos]) for r in families[name]}, {114, 132})
+            splits = {(int(r[1]), int(r[5])) for r in families["sm90_tf32_hc_prenorm_gemm_impl"]}
+            expected = {(16384, max(1, min(64, sms // ((m + 63) // 64))))
+                        for sms in (114, 132) for m in range(1, 16385)}
+            self.assertEqual(splits, expected | {(20480, 8), (20480, 16)})
+            recipe = root / "deep_gemm_glm.json"
+            recipe.write_text(json.dumps(dict(mqa=dict(heads=[48], exact_schedule_rows=64))))
+            with self.assertRaisesRegex(ValueError, "MQA head count"):
+                generate(root, root)
 
     def test_multiple_variants(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -153,10 +216,10 @@ int main() {
             out = Path(tmp)
             shutil.copytree(SPECS, out, dirs_exist_ok=True)
             spec = json.loads((out / "native.json").read_text())
-            profile = spec["humming"][0]
-            spec["humming"] = [profile]
+            profile = spec["devices"][0]
+            spec["devices"] = [profile]
             profile["plans"] = ["humming_glm.json"]
-            spec["humming"].append(profile | dict(device_prefix="test", sms=42))
+            spec["devices"].append(profile | dict(device_prefix="test", sms=42))
             model = json.loads((out / "glm.json").read_text())
             model["humming"]["input_limit"] = 7
             (out / "glm.json").write_text(json.dumps(model))
@@ -171,7 +234,7 @@ int main() {
             result = subprocess.run([PROBE, out / "tuning.json"], check=True, text=True,
                                     input="42 " + json.dumps(entry), capture_output=True)
             self.assertTrue(result.stdout.startswith("4096 4096 0 0 16 "))
-            spec["humming"].append(profile)
+            spec["devices"].append(profile)
             (out / "native.json").write_text(json.dumps(spec))
             with self.assertRaisesRegex(ValueError, "duplicate Humming selector"):
                 generate(out, out)

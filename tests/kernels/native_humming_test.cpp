@@ -1,6 +1,7 @@
 // One H100. Exercise the linked device functions at every tuning boundary
 // with a patterned FP4 dot product, signed rows and columns, and per-expert scales.
 #include "qvac_grid/layers/moe/humming_launcher.h"
+#include "native_shapes.h"
 #include <ATen/ATen.h>
 #include <cuda_runtime_api.h>
 #include <bit>
@@ -115,8 +116,11 @@ void exercise(bool up, bool fp8, int width, int local = 0) {
 int main() {
   cudaDeviceProp p{};
   if (cudaGetDeviceProperties(&p, 0) != cudaSuccess || p.major != 9 || p.multiProcessorCount != 132) return 77;
-  for (int local : {36, 72})
-    for (bool up : {true, false}) exercise(up, false, 2048, local);
+  const bool glm = qvac_grid::native_shapes::routing(8, 36) != nullptr;
+  if (glm)
+    for (int local : {36, 72})
+      for (bool up : {true, false}) exercise(up, false, 2048, local);
+  if (!qvac_grid::native_shapes::routing(6, 48)) return glm ? 0 : 77;
   for (bool up : {true, false}) exercise(up, false, 288);
   for (bool fp8 : {false, true})
     for (bool up : {true, false})

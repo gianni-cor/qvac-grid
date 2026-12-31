@@ -5,7 +5,7 @@
   "marlin_max_n_exclusive": 2048,
   "marlin_min_slices": 8,
   "profiles": ["deepseek.json", "glm.json", "qwen.json"],
-  "humming": [
+  "devices": [
     {"device_prefix": "NVIDIA H100", "sms": 132}
   ]
 }

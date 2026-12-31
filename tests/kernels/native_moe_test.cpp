@@ -43,6 +43,12 @@ void compare(const char* label, const Tensor& actual, const Tensor& ref, double 
 }  // namespace
 
 int main(int argc, char** argv) try {
+  if (!qvac_grid::native_shapes::kda(128, 2) ||
+      !qvac_grid::native_shapes::projection(20480) ||
+      !qvac_grid::native_shapes::gdn(128, 16)) {
+    std::cout << "QVAC_GRID_TEST_SKIPPED: combined KDA, HC and GDN profiles required\n";
+    return 0;
+  }
   check_linked_gdn_prefill();
   using namespace qvac_grid::native_moe;
   at::manual_seed(7);

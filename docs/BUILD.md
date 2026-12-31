@@ -270,7 +270,8 @@ cmake --preset release-sm90 -B build-moe-sm90 \
   -DQVAC_GRID_DEEP_GEMM_ROOT="$QVAC_GRID_DEEP_GEMM_ROOT" \
   -DQVAC_GRID_HUMMING_ROOT="$QVAC_GRID_HUMMING_ROOT"
 cmake --build build-moe-sm90 --target qvac_grid_server qvac_grid_rank_worker \
-  qvac_grid_native_moe_test qvac_grid_native_humming_test qvac_grid_route_permute_prepare_bitwise
+  qvac_grid_native_moe_test qvac_grid_native_deep_gemm qvac_grid_native_humming_test \
+  qvac_grid_route_permute_prepare_bitwise
 CUDA_DISABLE_PTX_JIT=1 CUDA_CACHE_DISABLE=1 build-moe-sm90/qvac_grid_native_humming_test
 CUDA_DISABLE_PTX_JIT=1 CUDA_CACHE_DISABLE=1 build-moe-sm90/qvac_grid_native_moe_test \
   build-moe-sm90/artifacts/sm90/glm5_next
@@ -285,13 +286,24 @@ configure time. It reads [the target specifications](../kernels/specs/README.md#
 and writes the shared shape header, launch cases and plan metadata to `<build>/native-generated/`.
 Changes to these specifications trigger reconfiguration.
 
-NVCC compiles the CUDA C++ code and FlashInfer translation units directly.
-For native MoE, CMake instantiates the DeepGEMM templates in the generated
-`deep_gemm.json`. Its source lists are
-`kernels/specs/sm90/deep_gemm_deepseek.json` and
-`kernels/specs/sm90/deep_gemm_glm.json`. They contain template arguments
-for the supported shapes.
-The regular AOT shared libraries are built from source and remain required.
+By default CMake selects all profiles in `kernels/specs/sm90/native.json`.
+Add `-DQVAC_GRID_NATIVE_PROFILES=glm.json` to build just the GLM
+specializations, or `'-DQVAC_GRID_NATIVE_PROFILES=glm.json;deepseek.json'`
+for two profiles. The list selects native specializations only. The regular
+AOT shared libraries and model packages are still required.
+
+For native MoE the generator builds a small C++20 host tool with the
+configured C++ compiler. It uses the runtime's SM90 layout enumeration and
+mHC split calculation. The build host must be able to run this tool. No
+CUDA device or checkpoint is required at configure time. NVCC compiles
+the generated DeepGEMM instantiations and FlashInfer translation units
+directly. The pinned DeepGEMM layout header contains conflicting declarations
+for shared memory. CMake isolates its FP32 transpose in the build tree.
+
+Run `ctest --test-dir build-moe-sm90 -R '^qvac_grid_native_deep_gemm$'`
+with the selected SM90 packages under `$QVAC_GRID_TEST_ARTIFACTS/sm90`
+(default `build-moe-sm90/artifacts/sm90`). The combined native MoE test
+uses all three profiles.
 
 GLM uses a 64-token CUDA KDA prefill for bounded gates and 128-wide
 states. The recurrent path handles short batches, checkpoint tracking

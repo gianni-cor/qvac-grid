@@ -283,7 +283,8 @@ files are configure inputs and contain no binaries. The regular package
 templates and runtime recipes still serve the default build.
 
 The target's `native.json` lists the model profiles to compile and the
-eligible Humming devices. It also sets the target's normalization thread
+target `devices`. Each device specifies its SM count in `sms` and its
+Humming name match in `device_prefix`. It also sets the target's normalization thread
 boundaries, default vectorized mHC post threshold and narrow Marlin limits.
 The SM90 implementation reads the following files.
 
@@ -345,10 +346,23 @@ eight and fit the 6144-element tile.
   residual streams. The tensor path uses 1024-element stripes and the column
   path requires an integral number of 256-element blocks per split. Each width
   has one projection policy. Reuse an existing entry for an identical shape.
-- `deep_gemm` references the model's template argument file. The build merges
-  families and removes identical argument tuples. The optional `humming`
-  object specifies a plan file and a positive integer SiLU input limit.
-  A device can restrict its plan files with `plans`.
+- Each profile builds independently. Select one or more files listed in
+  `profiles` with the CMake cache variable `QVAC_GRID_NATIVE_PROFILES`.
+  Unselected model files are never read by the generator. Shared templates
+  are instantiated once for each distinct argument tuple.
+- `hc_columns` generates every adaptive mHC prenorm split reachable for
+  its width and the target SM counts. `hc_tensor` uses its `tf32_splits`.
+- `deep_gemm` references a shape recipe such as
+  [DeepSeek](sm90/deep_gemm_deepseek.json) or [GLM](sm90/deep_gemm_glm.json).
+  For each dense `fp8_block32` pair of `n` and `k`, the generator enumerates
+  all legal tiles for any positive row count, both B scale layouts and
+  the A scale transpose. `mqa.heads` selects 32 or 64 heads, or both.
+  The paged scheduler uses 32-row increments through `exact_schedule_rows`
+  and doubles capacity after that up to the SM90 shared-memory limit of
+  58,112 rows. The kernel receives the actual row count and masks padding.
+- The optional `humming` object specifies a plan file and a positive
+  integer SiLU input limit. A device can restrict its plan files with
+  `plans`. An empty list excludes that device from Humming generation.
 - A Humming plan describes one projection. Set `sublayer`, `indexed`, `bits`,
   `quant_method`, `top_k`, `experts`, and the compiled `n` and `k`. Optional
   `pad_n` and `pad_k` are subtracted for matching. `ordered_stream_k` selects

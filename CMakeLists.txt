@@ -433,6 +433,7 @@ add_library(qvac_grid_libtorch_runtime STATIC
   src/kernels/batch_invariant_ops.cpp
   src/model_executor/debug_tensor_dump.cpp
   src/kernels/deep_gemm_aot.cpp
+  src/kernels/deep_gemm_sm90.cpp
   src/kernels/deep_gemm_fp4_indexer.cpp
   src/kernels/deep_gemm_sm100_fp8_gemm.cpp
   src/kernels/topk_ops.cpp

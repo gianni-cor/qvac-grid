@@ -1,9 +1,12 @@
 """Generate native launch cases and plan metadata at configure time."""
+from functools import lru_cache
 import json
 import math
 from pathlib import Path
 import struct
+import subprocess
 import sys
+import tempfile
 
 
 def write(path, content):
@@ -17,10 +20,14 @@ def positive(value):
     return value
 
 
-def generate(root, output):
+def generate(root, output, cxx="c++", *selected):
     spec = json.loads((root / "native.json").read_text())
     output.mkdir(parents=True, exist_ok=True)
-    profiles = [json.loads((root / path).read_text()) for path in spec["profiles"]]
+    names = selected or spec["profiles"]
+    if not names or len(set(names)) != len(names) or any(
+            Path(name).name != name or name not in spec["profiles"] for name in names):
+        raise ValueError(f"expected distinct profiles from native.json, got {names!r}")
+    profiles = [json.loads((root / path).read_text()) for path in names]
 
     def rows(key):
         result = []
@@ -36,18 +43,93 @@ def generate(root, output):
     generate_shapes(spec, rows, output)
     generate_rms(rows("rms_striped"), output)
     generate_mix(rows("mix4_striped"), output)
-    generate_humming(spec["humming"], profiles, root, output)
+    devices = spec.get("devices", spec.get("humming", []))
+    generate_humming(devices, profiles, root, output)
+    generate_deep_gemm(devices, profiles, rows, root, output, cxx)
 
+
+@lru_cache(maxsize=None)
+def build_enumerator(cxx):
+    # Keep one host tool for all profiles generated in this process.
+    project = Path(__file__).resolve().parents[2]
+    tmp = tempfile.TemporaryDirectory()
+    subprocess.run([cxx, "-std=c++20", "-I", project / "include",
+                    project / "tools/aot/native_deep_gemm.cpp",
+                    project / "src/kernels/deep_gemm_sm90.cpp",
+                    "-o", Path(tmp.name) / "enumerate"], check=True)
+    return tmp
+
+
+def generate_deep_gemm(devices, profiles, rows, root, output, cxx):
     families = {}
+    requests = set()
+    schedules = set()
+
+    def add(family, *args):
+        families.setdefault(family, set()).add(tuple(map(str, args)))
+
+    tensor, columns = rows("hc_tensor"), rows("hc_columns")
+    if (tensor or columns) and not devices:
+        raise ValueError("DeepGEMM prenorm requires target devices")
+    for device in devices:
+        sms = positive(device["sms"])
+        for row in tensor:
+            for split in row["tf32_splits"]:
+                if split > row["width"] * 4 // 64:
+                    raise ValueError("invalid TF32 projection split")
+                requests.add(("prenorm", sms, split, 4 * row["width"]))
+        for row in columns:
+            requests.add(("prenorm", sms, 0, 4 * row["width"]))
+
     for profile in profiles:
         if "deep_gemm" not in profile:
             continue
-        for family, variants in json.loads((root / profile["deep_gemm"]).read_text()).items():
-            merged = families.setdefault(family, [])
-            for variant in variants:
-                if variant not in merged:
-                    merged.append(variant)
-    write(output / "deep_gemm.json", json.dumps(families) + "\n")
+        recipe = json.loads((root / profile["deep_gemm"]).read_text())
+        if not devices or not recipe or recipe.keys() - {"mqa", "fp8_block32"}:
+            raise ValueError("DeepGEMM requires target devices and a supported recipe")
+        for device in devices:
+            sms = positive(device["sms"])
+            for shape in recipe.get("fp8_block32", []):
+                n, k = positive(shape["n"]), positive(shape["k"])
+                if n % 8 or k % 32 or sms % 2:
+                    raise ValueError("invalid SM90 block-32 GEMM dimensions or SM count")
+                requests.add(("fp8", sms, n, k))
+            if "mqa" in recipe:
+                mqa = recipe["mqa"]
+                exact = positive(mqa["exact_schedule_rows"])
+                if exact % 32 or not mqa["heads"]:
+                    raise ValueError("invalid SM90 MQA schedule interval or head list")
+                requests.add(("schedule", sms, exact, 0))
+                for heads in mqa["heads"]:
+                    if positive(heads) not in (32, 64):
+                        raise ValueError("unsupported SM90 MQA head count")
+                    for compressed, clean in (("false", "true"), ("false", "false"), ("true", "false")):
+                        add("sm90_fp8_mqa_logits", heads, 128, compressed, clean,
+                            128 // heads, 256, 3, 3, sms, 128, 512, "float")
+                    for queries in (1, 2):
+                        for dtype in ("float", "cutlass::bfloat16_t"):
+                            add("sm90_fp8_paged_mqa_logits", queries, heads, 128, 64,
+                                "true", "false", 3, 3, 256, 128, 512, dtype)
+
+    if requests:
+        tool = Path(build_enumerator(cxx).name) / "enumerate"
+        data = "".join(" ".join(map(str, request)) + "\n" for request in sorted(requests))
+        result = subprocess.run([tool], input=data, text=True, stdout=subprocess.PIPE, check=True)
+        for line in result.stdout.splitlines():
+            family, *args = line.split()
+            add(family, *args)
+            if family == "sched::sm90_paged_mqa_logits_metadata":
+                schedules.add(int(args[0]))
+    # The kernel masks unused rows and receives the real batch as an argument.
+    # The selected capacity also determines the launch's shared memory size.
+    selector = ["#pragma once", "namespace qvac_grid::native_shapes {",
+                "inline constexpr int mqa_capacity(long long rows) {"]
+    for count in sorted(schedules):
+        selector.append(f"  if (rows <= {count}) return {count};")
+    selector.extend(["  return 0;", "}", "}"])
+    write(output / "native_mqa.h", "\n".join(selector) + "\n")
+    write(output / "deep_gemm.json", json.dumps({k: sorted(v) for k, v in families.items()},
+                                                sort_keys=True) + "\n")
 
 
 def generate_shapes(spec, rows, output):
@@ -312,4 +394,4 @@ def generate_humming(devices, profiles, root, output):
 
 
 if __name__ == "__main__":
-    generate(Path(sys.argv[1]), Path(sys.argv[2]))
+    generate(Path(sys.argv[1]), Path(sys.argv[2]), *sys.argv[3:])

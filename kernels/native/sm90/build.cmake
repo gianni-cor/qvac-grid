@@ -4,11 +4,17 @@ if(QVAC_GRID_NATIVE_CUDA)
   endif()
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
   set(native_generated "${CMAKE_CURRENT_BINARY_DIR}/native-generated")
+  set(QVAC_GRID_NATIVE_PROFILES "" CACHE STRING
+      "Native profile filenames to build (semicolon-separated, default from native.json)")
   set(generator "${PROJECT_SOURCE_DIR}/tools/aot/native_specializations.py")
   file(GLOB spec_files CONFIGURE_DEPENDS "${native_specs}/*.json")
-  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${generator}" ${spec_files})
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${generator}" ${spec_files}
+    "${PROJECT_SOURCE_DIR}/tools/aot/native_deep_gemm.cpp"
+    "${PROJECT_SOURCE_DIR}/src/kernels/deep_gemm_sm90.cpp"
+    "${PROJECT_SOURCE_DIR}/include/qvac_grid/kernels/deep_gemm_sm90.h"
+    "${PROJECT_SOURCE_DIR}/include/qvac_grid/layers/hyperconnection/mhc_splits.h")
   execute_process(COMMAND "${Python3_EXECUTABLE}" "${generator}" "${native_specs}" "${native_generated}"
-                  COMMAND_ERROR_IS_FATAL ANY)
+                  "${CMAKE_CXX_COMPILER}" ${QVAC_GRID_NATIVE_PROFILES} COMMAND_ERROR_IS_FATAL ANY)
   target_include_directories(qvac_grid_libtorch_runtime PRIVATE "${native_generated}")
   # Compile only the communication entry points Grid calls. No JIT module,
   # Python extension, or generated source is involved in this target.

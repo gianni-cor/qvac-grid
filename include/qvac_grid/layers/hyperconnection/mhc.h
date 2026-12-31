@@ -1,4 +1,5 @@
 #pragma once
+#include "qvac_grid/layers/hyperconnection/mhc_splits.h"
 #include <ATen/ATen.h>
 #include <cstdint>
 #include <memory>
@@ -47,8 +48,6 @@ class MhcKernels {
       const at::Tensor& norm, const MhcParams& params) const = 0;
 };
 
-std::int64_t mhc_pre_num_splits(std::int64_t tokens, std::int64_t width,
-                                 std::int64_t multiprocessor_count);
 // Hidden blocks per token of the post kernel: hidden / gcd(hidden, 1024) for
 // at most 256 tokens, else 1.
 std::int64_t mhc_post_num_h_blocks(std::int64_t tokens, std::int64_t hidden_size);

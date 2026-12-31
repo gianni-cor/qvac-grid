@@ -84,6 +84,11 @@ qvac_grid_ctest(qvac_grid_native_moe_test GPUS 1 TIMEOUT 90
   LABELS gpu kernels deepseek glm5_next
   ENV CUDA_CACHE_DISABLE=1 QVAC_GRID_TRITON_COMPILE_PYTHON=/nonexistent)
 
+qvac_grid_ctest(qvac_grid_native_deep_gemm GPUS 1 TIMEOUT 120
+  LABELS gpu kernels deepseek glm5_next
+  ARGS @TARGET_PKGS@
+  ENV CUDA_DISABLE_PTX_JIT=1 CUDA_CACHE_DISABLE=1 QVAC_GRID_TRITON_COMPILE_PYTHON=/nonexistent)
+
 set(DS_ARGS @DS_MODEL@ @DS_PKG@/manifest.json @DS_PKG@ @DEVICE@)
 qvac_grid_ctest(qvac_grid_vision_attention_options LABELS cpu multimodal ARGS --self-test)
 qvac_grid_ctest(qvac_grid_vision_attention_backend LABELS cpu multimodal attention)

@@ -3,8 +3,12 @@ set(probe_output "${CMAKE_CURRENT_BINARY_DIR}/native-plan-probe")
 file(GLOB probe_inputs CONFIGURE_DEPENDS "${probe_specs}/*.json")
 add_custom_command(OUTPUT "${probe_output}/native_shapes.h"
   COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tools/aot/native_specializations.py"
-          "${probe_specs}" "${probe_output}"
+          "${probe_specs}" "${probe_output}" "${CMAKE_CXX_COMPILER}"
   DEPENDS "${PROJECT_SOURCE_DIR}/tools/aot/native_specializations.py" ${probe_inputs}
+          "${PROJECT_SOURCE_DIR}/tools/aot/native_deep_gemm.cpp"
+          "${PROJECT_SOURCE_DIR}/src/kernels/deep_gemm_sm90.cpp"
+          "${PROJECT_SOURCE_DIR}/include/qvac_grid/kernels/deep_gemm_sm90.h"
+          "${PROJECT_SOURCE_DIR}/include/qvac_grid/layers/hyperconnection/mhc_splits.h"
   VERBATIM)
 add_executable(qvac_grid_native_plan_probe "${probe_output}/native_shapes.h"
   "${PROJECT_SOURCE_DIR}/tests/kernels/native_plan_probe.cpp"

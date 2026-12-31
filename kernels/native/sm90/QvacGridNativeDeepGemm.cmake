@@ -7,7 +7,28 @@ set(dg_lookup "")
 set(dg_dir "${CMAKE_CURRENT_BINARY_DIR}/native-dg")
 file(MAKE_DIRECTORY "${dg_dir}")
 function(grid_deep_gemm_family name header cpp_name cpp_header)
-  string(JSON count LENGTH "${dg_rows}" "${name}")
+  string(JSON count ERROR_VARIABLE missing LENGTH "${dg_rows}" "${name}")
+  if(missing OR count EQUAL 0)
+    return()
+  endif()
+  if(name STREQUAL "transpose_fp32")
+    # The pinned layout header also declares a packing kernel whose extern
+    # shared array has the same name but a different type. NVCC rejects the
+    # collision. Include just the unmodified transpose in this translation unit.
+    set(layout "${QVAC_GRID_DEEP_GEMM_ROOT}/include/deep_gemm/${header}.cuh")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${layout}")
+    file(READ "${layout}" layout_source)
+    string(FIND "${layout_source}" "// NOTES: the two kernels below" end)
+    if(end LESS 0)
+      message(FATAL_ERROR "Unexpected DeepGEMM 0.2.8 layout header")
+    endif()
+    string(SUBSTRING "${layout_source}" 0 ${end} transpose_source)
+    file(CONFIGURE OUTPUT "${dg_dir}/transpose.cuh"
+      CONTENT "${transpose_source}\n} // namespace deep_gemm\n" @ONLY)
+    set(dg_include "\"transpose.cuh\"")
+  else()
+    set(dg_include "<deep_gemm/${cpp_header}.cuh>")
+  endif()
   math(EXPR last "${count}-1")
   string(REPLACE "::" "_" id "${name}")
   foreach(i RANGE 0 ${last})
@@ -32,7 +53,7 @@ function(grid_deep_gemm_family name header cpp_name cpp_header)
   foreach(index RANGE 0 ${group})
     set(src "${dg_dir}/${id}_${index}.cu")
     file(CONFIGURE OUTPUT "${src}" CONTENT
-      "#include <deep_gemm/${cpp_header}.cuh>\nusing namespace deep_gemm;\nnamespace qvac_grid::native_cuda {\n${functions_${index}}}\n" @ONLY)
+      "#include ${dg_include}\nusing namespace deep_gemm;\nnamespace qvac_grid::native_cuda {\n${functions_${index}}}\n" @ONLY)
     add_custom_command(OUTPUT "${src}.o"
       COMMAND "${QVAC_GRID_NVCC_EXECUTABLE}" -gencode=arch=compute_90a,code=sm_90a -O3
         --compiler-options=-O3 --ptxas-options=--register-usage-level=10 -std=c++20
@@ -49,6 +70,7 @@ function(grid_deep_gemm_family name header cpp_name cpp_header)
   set(dg_lookup "${dg_lookup}" PARENT_SCOPE)
 endfunction()
 
+grid_deep_gemm_family(transpose_fp32 impls/smxx_layout transpose_fp32 impls/smxx_layout)
 grid_deep_gemm_family(sm90_fp8_gemm_1d2d_impl impls/sm90_fp8_gemm_1d2d
   sm90_fp8_gemm_1d2d_impl impls/sm90_fp8_gemm_1d2d)
 grid_deep_gemm_family(sm90_tf32_hc_prenorm_gemm_impl impls/sm90_tf32_hc_prenorm_gemm
