@@ -192,17 +192,38 @@ dual-stream calls, the mapped permutation also gathers local expert IDs
 and scales route weights. The final reduction rounds the routed sum to
 BF16 before adding the shared branch.
 
-Humming combines Stream-K partials in slice order for GLM's grouped
-NVFP4 plans and the indexed DSpark draft plans. This keeps the order of
-BF16 additions independent of which thread block finishes first.
-DeepSeek's grouped MXFP4 projections with FP8 activations keep each
-dot product in one thread block. Otherwise, changing the number of
-routes to another expert can move the slice boundaries and change
-the rounded result even with ordered accumulation.
+The indexed DSpark draft plans combine Stream-K partials in slice order.
+For grouped GLM NVFP4 and DeepSeek MXFP4 with FP8 activations, each
+dot product stays in one thread block. Otherwise the route counts of
+unrelated experts can move slice boundaries and change the rounded result.
+
+With GLM attention DP and a full activation gather, each attention rank
+can overlap its local shared expert with the gather and routed experts
+during eager prefill and graph capture. Breakable captures stay on one
+stream. Native grouped NVFP4 keeps route counts on the GPU when the
+estimated foreign rows fit in L2. Larger eager launches and the eager
+segments of breakable graphs still size their buffers from the exact
+local count. The FFN boundary adds the shared output after the routed
+rank sum and before the residual update. This keeps the BF16 addition independent of
+the attention rank and avoids duplicating the shared computation. Packed
+prefill uses the group's ordered reduction when available. For Humming,
+the BF16 router uses ATen with FP32 logits across batch sizes. The worker
+uses cuBLASLt without split-K for prefill layers and restores its previous
+BLAS settings before verification and draft execution. For narrow projections
+listed in the native `ordered_bf16` profile, the router and pooled DSA indexer
+pad short matrices with zero rows to give cuBLASLt more independent work.
+A single vector keeps its original matrix-vector reduction.
+The indexer shares the padded input between its dense key and compression
+gate projections. Quantized key projections keep their original inputs.
+Only live rows reach normalization, routing and the KV cache. Quantized
+row transports keep their existing shared-expert path.
 
 On GLM, the shared expert uses ordered FP32 Marlin accumulation for BF16
-inputs. For narrow projections with regular splits, each block writes its own
-partial sum and a second kernel reduces them in a fixed order. The
+inputs. For narrow projections and single 16-row wide tiles with regular
+K splits, each block writes its own partial sum and a second kernel reduces
+them in a fixed order. Wide projections with full 64-row tiles use one block
+per output tile. Short wide BF16 projections keep the same K partition by
+launching up to 16 rows at a time. The
 512-entry pooled sparse selector breaks score ties deterministically
 and sorts logical group IDs before looking up physical pages. This
 keeps the attention reduction order independent of page allocation.
@@ -541,6 +562,12 @@ always selects PyTorch. Native DSpark uses FP32 ATen temperature scaling and
 softmax, accepts the uninterrupted prefix of the proposed chain and samples
 from the positive target-minus-draft residual at the first rejection. When
 every proposal passes, the final target row supplies the bonus token.
+Native DFlash uses the same contiguous chain verifier for classic rejection
+sampling. With block verification it selects the longest accepted prefix
+and scales the target by that prefix probability for correction. Native
+MoE builds compute verification softmax and top-k/top-p normalization
+with ATen. They use CUDA kernels for repetition scaling and grammar masks,
+and FP32 ATen reductions for prompt logprobs on workers that expose them.
 `SamplingBatchInfo` owns per-row settings and
 penalty state. `GrammarManager` owns asynchronous grammar compilation, its
 cache and the grammar queue (`--grammar-backend`).
@@ -1030,8 +1057,12 @@ shards use `MultimemAllGatherer` when supported and NCCL otherwise.
 #### Moving rows between attention shards
 
 With one attention rank per shard, [DpRowTransport](../src/distributed/dp_row_transport.cpp)
-can gather MAX_LEN rows over NVLink. The return path depends on how the
-experts are partitioned.
+can gather MAX_LEN rows over NVLink. With native GLM, compact verification
+graphs and single-owner SUM_LEN prefills can also multicast live rows in
+rank order within the same buffer capacity. Idle ranks join both barriers
+with empty inputs. On return, the sole owner can consume the complete
+all-reduce output directly. Partitioned and oversized prefills keep the
+ordinary gather. The return path depends on how the experts are partitioned.
 
 - **Tensor parallel.** Use the reduce-scatter half of the two-shot pull
   only when the full reduction would choose that same path. Without the
@@ -1632,7 +1663,10 @@ NEXTN draft. An E4M3 cache uses FlashInfer sparse MLA for absorbed prefill,
 decode and target verification. Each query's physical top-k slots form a page
 table with page size one. FlashInfer reads the per-tensor-scaled E4M3
 latents with BF16 queries. Sparse prefill reads aligned token and head strides
-directly from the absorbed query and writes a token-major output. Short eager prefill uses expanded BF16 MHA.
+directly from the absorbed query and writes a token-major output. Short
+eager prefill normally uses expanded BF16 MHA. Native Humming workers with
+an attention-DP row transport keep absorbed MLA for both eager and captured
+prefill so that concurrent arrivals cannot switch the projection order.
 Index keys retain their FP8 values and FP32 group scales, and the compressor
 keeps its BF16 tail. The DFLASH drafter has a separate paged MHA pool.
 Capacity planning accounts for each pool at its resolved storage dtype.

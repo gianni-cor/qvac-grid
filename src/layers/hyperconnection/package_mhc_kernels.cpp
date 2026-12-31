@@ -31,6 +31,11 @@ class Kernels final : public MhcKernels {
       const MhcParams& p) const override {
     if (!r.size(0)) return {at::empty({0,p.hidden_size},r.options()),
         at::empty({0,p.hc_mult},scale.options()), at::empty({0,p.hc_mult,p.hc_mult},scale.options())};
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+    // Keep reduction boundaries independent of padding and graph buckets.
+    if (const auto* policy = native_shapes::mhc_prenorm(p.hidden_size))
+      splits = policy->splits;
+#endif
     auto partials = gemm_.hc_prenorm(r.flatten(1), fn, splits);
     return mix(partials.dot, partials.square_sum, r, scale, base, norm, splits, p);
   }

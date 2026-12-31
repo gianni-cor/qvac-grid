@@ -41,6 +41,10 @@ namespace {
 std::pair<at::Tensor, at::Tensor> sample_selector_chain(
     const PackageKernels& kernels, const at::Tensor& candidates,
     const at::Tensor& dense, const DFlashSelectorSamplingKernelInput& in) {
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  return sample_contiguous_chain(candidates, in.target_probs, dense, in.uniforms,
+                                 in.final_uniforms, in.block_verification);
+#else
   auto buffers = get_or_create_dflash_chain_verify_buffers(
       candidates.size(0), candidates.size(1), candidates.device());
   chain_speculative_sampling(kernels, {buffers.predicts, buffers.accept_index,
@@ -49,6 +53,7 @@ std::pair<at::Tensor, at::Tensor> sample_selector_chain(
   auto row = at::arange(candidates.size(0), candidates.options().dtype(at::kLong));
   auto pos = buffers.accept_index.index({row, buffers.accept_token_num.to(at::kLong)}).to(at::kLong);
   return {buffers.accept_token_num, buffers.predicts.index({pos}).to(at::kLong)};
+#endif
 }
 
 DFlashModelHooks& initialize_dflash_draft(DraftTpModelWorker* draft,

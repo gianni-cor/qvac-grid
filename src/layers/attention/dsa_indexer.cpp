@@ -1,4 +1,5 @@
 #include "qvac_grid/layers/attention/dsa_indexer.h"
+#include "qvac_grid/layers/linear/bf16_gemm.h"
 #include "qvac_grid/layers/attention/dsa_attention_backend.h"
 #include "qvac_grid/kernels/deep_gemm_aot.h"
 #include "qvac_grid/layers/attention/mqa_logits_utils.h"
@@ -10,6 +11,7 @@
 #include <algorithm>
 #include <limits>
 #include <numeric>
+#include <tuple>
 
 namespace qvac_grid {
 namespace {
@@ -68,6 +70,17 @@ DsaIndexerKPool::DsaIndexerKPool(ModelWeights& weights, const std::string& prefi
   weights.add(prefix + ".index_kpool_compress_gate", gate_);
   weights.add(prefix + ".index_kpool_compress_ape", ape_);
 }
+std::pair<at::Tensor, at::Tensor> DsaIndexerKPool::project_key_gate(const at::Tensor& hidden) const {
+  auto input = ordered_bf16_input(hidden, options_.head_dim);
+  if (input.size(0) == hidden.size(0))
+    return {k_norm_.forward(wk_.forward(hidden)), at::linear(hidden, gate_)};
+  // Share the padded operand only with a dense key projection. Quantized
+  // methods retain their original row count and dispatch.
+  auto key = dynamic_cast<const UnquantizedLinearMethod*>(&wk_.quant_method())
+      ? wk_.forward(input).narrow(0, 0, hidden.size(0)) : wk_.forward(hidden);
+  return {k_norm_.forward(key), at::linear(input, gate_).narrow(0, 0, hidden.size(0))};
+}
+
 DsaIndexerProjection DsaIndexerKPool::project(const at::Tensor& q_lora, const at::Tensor& hidden) const {
   if (hidden.device() != gate_.device() || q_lora.device() != hidden.device() ||
       hidden.scalar_type() != at::kBFloat16 || q_lora.scalar_type() != at::kBFloat16 ||
@@ -77,9 +90,8 @@ DsaIndexerProjection DsaIndexerKPool::project(const at::Tensor& q_lora, const at
   const c10::cuda::CUDAGuard guard(hidden.device());
   DsaIndexerProjection out;
   auto q = wq_b_.forward(q_lora).reshape({hidden.size(0), options_.n_heads, options_.head_dim});
-  out.key = k_norm_.forward(wk_.forward(hidden));
+  std::tie(out.key, out.gate_score) = project_key_gate(hidden);
   out.query = dsa_indexer_rotate(kernels_, q);
-  out.gate_score = at::linear(hidden, gate_);
   out.head_weights = weights_proj_.forward(hidden.to(at::kFloat)) * std::pow(options_.n_heads, -0.5);
   auto quant = dsa_indexer_act_quant(kernels_, out.query, options_.block_size, options_.round_scale);
   out.q_fp8 = std::move(quant.first); out.q_scale = std::move(quant.second);
@@ -170,8 +182,7 @@ at::Tensor DsaIndexerKPool::forward_impl(const at::Tensor& q_lora, const at::Ten
   if (!paged && *std::max_element(batch.seq_lens_cpu.begin(), batch.seq_lens_cpu.end()) <= options_.index_topk) {
     if (return_indices && options_.index_topk != 2048)
       throw std::invalid_argument("short PAGED DSA extend requires index_topk=2048");
-    auto key = k_norm_.forward(wk_.forward(hidden));
-    auto gate = at::linear(hidden, gate_);
+    auto [key, gate] = project_key_gate(hidden);
     pool.compress_index_extend(kernels_, layer_id, key, gate, ape_,
         *m->device_extend_plan, options_.round_scale);
     if (!return_indices) return {};

@@ -111,6 +111,18 @@ void exercise(bool up, bool fp8, int width, int local = 0) {
         TORCH_CHECK(at::equal(ref[0].view(at::kShort), first_output.view(at::kShort)),
                     "neighboring routes changed the first expert row, rows=", active, " up=", up);
       }
+      if (local && plan.at("intervals").array().size() > 1) {
+        // A grouped eager launch may reserve all route slots and select
+        // a different tile from the exact-size launch. Only the device
+        // offsets describe live rows, even if all other experts are idle.
+        auto padded = sample;
+        padded.valid_shape_m = plan.at("intervals").array()[1].at("min").integer() + 1;
+        padded.a = at::zeros({2 * padded.valid_shape_m + active, k}, sample.a.options());
+        padded.a.narrow(0, 0, active).copy_(sample.a);
+        auto got = gemm.launch(padded).narrow(0, 0, active);
+        TORCH_CHECK(at::equal(got.view(at::kShort), ref.view(at::kShort)),
+                    "estimated route count changed a live row, rows=", active, " up=", up, " ep=", experts);
+      }
       for (int trial = 0; trial < 20; ++trial) {
         const auto got = gemm.launch(sample);
         TORCH_CHECK(at::equal(got.view(at::kShort), ref.view(at::kShort)),

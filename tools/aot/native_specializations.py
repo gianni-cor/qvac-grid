@@ -215,6 +215,7 @@ def generate_shapes(spec, rows, output):
     lines.append("inline constexpr bool shifted_rms(long long width) { return width % 8 == 0 && (" +
                  (" || ".join(intervals) or "false") + "); }")
 
+    selector("ordered_bf16", ["input_width", "output_width"], ["min_rows"])
     for r in rows("routing"):
         if (r["min_slots"] < 33 or not r["min_slots"] <= r["wide_slots"] <= r["slots"] <= 4096
                 or r["wide_slots"] > 2048 or r["experts"] > 64
@@ -226,6 +227,10 @@ def generate_shapes(spec, rows, output):
         if (not r["ffn_rows"] <= r["fused_rows"] <= 32 or r["switch_rows"] > r["fused_rows"] + 1
                 or any(r[k] not in (4, 8) for k in ("small_splits", "splits"))):
             raise ValueError("unsupported fused mHC policy")
+    for r in rows("mhc_prenorm"):
+        if not any(c["width"] == r["width"] and r["splits"] in c["splits"] for c in rows("hc_columns")):
+            raise ValueError("fixed mHC prenorm requires a matching column split")
+    selector("mhc_prenorm", ["width"], ["splits"])
     selector("mhc", ["width"], ["ffn_rows", "fused_rows", "switch_rows", "small_splits", "splits",
                                  "post_rows", "vector_min_rows"])
     for key in ("mhc_vector_min_rows", "marlin_min_k", "marlin_max_n_exclusive", "marlin_min_slices"):

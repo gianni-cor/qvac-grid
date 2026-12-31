@@ -1,9 +1,12 @@
 #include "qvac_grid/kernels/native_gdn.h"
 #include "qvac_grid/kernels/native_moe.h"
+#include "qvac_grid/kernels/native_sampling.h"
 #include "qvac_grid/layers/attention/linear_attn_backend.h"
 #include "qvac_grid/kernels/topk_ops.h"
 #include "qvac_grid/kernels/tvm_ffi_call.h"
 #include "qvac_grid/layers/quantization/nvfp4_marlin.h"
+#include "qvac_grid/layers/linear/bf16_gemm.h"
+#include "qvac_grid/layers/moe/moe_gate.h"
 #include <ATen/ATen.h>
 #include <iostream>
 #include <utility>
@@ -13,6 +16,40 @@
 #include "qvac_grid/model_loader/kernel_manifest.h"
 namespace {
 using namespace qvac_grid::native_moe;
+void check_ordered_projections(const qvac_grid::PackageKernels& kernels) {
+  qvac_grid::ModelWeights weights;
+  const auto device = at::Device(at::kCUDA, 0);
+  qvac_grid::MoEGate gate(weights, "router", 4096, 288, at::kBFloat16, device, kernels, true);
+  gate.weight.normal_();
+  auto keys = at::randn({128, 4096}, gate.weight.options());
+  auto& context = at::globalContext();
+  const auto backend = context.blasPreferredBackend();
+  const auto reduction = context.allowBF16ReductionCuBLAS();
+  context.setBlasPreferredBackend(at::BlasBackend::Cublaslt);
+  context.setAllowBF16ReductionCuBLAS(false, false);
+  for (int rows : {1, 2, 17, 128, 288, 319, 320, 321, 831, 832, 833}) {
+    auto x = at::randn({rows, 4096}, gate.weight.options());
+    auto projected = qvac_grid::ordered_bf16_input(x, keys.size(0));
+    TORCH_CHECK(projected.size(0) == (rows == 1 ? 1 : std::max(rows, 832)));
+    auto router_input = qvac_grid::ordered_bf16_input(x, gate.weight.size(0));
+    TORCH_CHECK(router_input.size(0) == (rows == 1 ? 1 : std::max(rows, 320)));
+    TORCH_CHECK(qvac_grid::ordered_bf16_input(x, 256).is_same(x));
+    auto key = at::linear(projected, keys).narrow(0, 0, rows);
+    TORCH_CHECK(key.view(at::kShort).equal(at::linear(x, keys).view(at::kShort)),
+                "ordered key projection changed at rows=", rows);
+    TORCH_CHECK(gate.forward(x).view(at::kInt).equal(at::mm(x, gate.weight.t(), at::kFloat).view(at::kInt)),
+                "ordered router logits changed at rows=", rows);
+  }
+  context.setAllowBF16ReductionCuBLAS(true, true);
+  auto decode = at::randn({8, 4096}, gate.weight.options());
+  TORCH_CHECK(qvac_grid::ordered_bf16_input(decode, 288).is_same(decode));
+  using Option = at::CuBLASReductionOption;
+  context.setAllowBF16ReductionCuBLAS(reduction == Option::AllowReducedPrecisionWithSplitK,
+                                    reduction != Option::DisallowReducedPrecisionDisallowSplitK);
+  context.setBlasPreferredBackend(backend);
+  std::cout << "ordered BF16 projections passed" << std::endl;
+}
+
 void check_linked_gdn_prefill() {
   using qvac_grid::native_cuda::supports_gdn_prefill;
   static_assert(!supports_gdn_prefill(0, 32));
@@ -54,6 +91,22 @@ int main(int argc, char** argv) try {
   at::manual_seed(7);
   const auto f = at::TensorOptions().device(at::kCUDA).dtype(at::kFloat);
   const auto b = f.dtype(at::kBFloat16);
+  {
+    auto logits = at::tensor({-2.f, 4.f, 0.f, 8.f}).to(f);
+    apply_scaling_penalties(logits, at::tensor({0.5f, 2.f, 2.f, 1.f}).to(f));
+    compare("repetition scaling", logits, at::tensor({-1.f, 2.f, 0.f, 8.f}).to(f));
+    // Include the sign bit, a partial last word and two independent masks.
+    auto mask = at::tensor({-2147483647, 0, 0, 1}, at::kInt).view({2, 2}).to(f.device());
+    for (auto dtype : {at::kFloat, at::kHalf, at::kBFloat16}) {
+      auto scores = at::ones({2, 33}, f.dtype(dtype));
+      apply_token_mask(scores, mask);
+      auto expected = at::full_like(scores, -INFINITY);
+      expected[0][0].fill_(1);
+      expected[0][31].fill_(1);
+      expected[1][32].fill_(1);
+      TORCH_CHECK(scores.equal(expected), "grammar mask mismatch");
+    }
+  }
   // This tie distinguishes residual-first rounding from contracting the
   // residual term into the rounded branch. Exercise both launch layouts.
   for (int n : {7, 129}) {
@@ -637,6 +690,7 @@ int main(int argc, char** argv) try {
     auto package = std::make_shared<qvac_grid::AotKernelPackage>(
         qvac_grid::KernelManifest::from_file(dir + "/manifest.json"), dir);
     qvac_grid::PackageKernels kernels(package, 0);
+    check_ordered_projections(kernels);
     if (kernels.find_jit_module("gptq_marlin_bf16_t").size() &&
         kernels.find_jit_module("dsa_kpool_topk_512").size()) {
       // Narrow shared experts split the reduction over multiple CTAs.
@@ -672,6 +726,38 @@ int main(int argc, char** argv) try {
         auto sum = (x.to(at::kFloat).sum(1, true) * 0.125).to(at::kBFloat16);
         TORCH_CHECK(got.equal(sum.expand_as(got)), "NVFP4 projection value, rows=", rows);
       }
+      // A full row tile must keep the same K reduction when batched
+      // with other tiles, including at a different global row offset.
+      auto wide = qvac_grid::prepare_nvfp4_marlin(
+          at::randint(0, 256, {4096, 1024}, f.dtype(at::kByte)),
+          at::full({4096, 128}, 0.125, f).to(at::kFloat8_e4m3fn),
+          at::ones({1}, f), at::kBFloat16, 16, kernels);
+      auto project = [&](const at::Tensor& x) {
+        return qvac_grid::apply_nvfp4_marlin(x, wide, 4096, 2048, {}, kernels);
+      };
+      auto tile = at::randn({64, 2048}, b);
+      // Wide decode tiles have fewer K stripes than narrow projections.
+      // Compare both the half-tile and full-tile reductions to pinned Marlin.
+      for (int rows : {1, 8, 9, 16}) {
+        auto x = tile.narrow(0, 0, rows);
+        auto ref = project(x), expected = at::empty_like(ref);
+        auto tmp = at::empty({wide.workspace.numel(), 64, 256}, f);
+        auto empty = at::empty({0}, f.dtype(at::kInt));
+        auto op = kernels.find_jit_module("gptq_marlin_bf16_t");
+        qvac_grid::tvm_ffi_call(kernels.tvm_function(op, "gptq_marlin_gemm"), x.device(),
+            x, wide.weight, wide.scales, wide.global_scale, empty, empty, empty,
+            expected, tmp, at::empty({0}, b), wide.workspace, int64_t{562949953487106LL},
+            true, false, true, false);
+        TORCH_CHECK(ref.view(at::kShort).equal(expected.view(at::kShort)),
+                    "wide Marlin FP32 reduction differs at rows=", rows);
+      }
+      auto small = tile.narrow(0, 0, 16);
+      TORCH_CHECK(project(small.repeat({2, 1})).equal(project(small).repeat({2, 1})),
+                  "Marlin partial tile changed its K partition");
+      auto single = project(tile);
+      TORCH_CHECK(at::isfinite(single).all().item<bool>() && single.abs().max().item<float>() > 0);
+      TORCH_CHECK(project(tile.repeat({4, 1})).equal(single.repeat({4, 1})),
+                  "Marlin wide projection depends on batch placement");
       std::cout << "ordered shared projection passed" << std::endl;
       qvac_grid::TopkV2Ops selector(*package, 0);
       const auto opts = f.dtype(at::kInt);

@@ -81,7 +81,7 @@ if(QVAC_GRID_NATIVE_MOE_CUDA)
       "-I${CMAKE_CURRENT_SOURCE_DIR}/include" "-I${native_generated}" ${native_includes}
       -c "${native_dir}/native_moe.cu" -o "${moe_object}"
     DEPENDS "${native_generated}/native_shapes.h" "${native_generated}/mix4.inc" "${native_generated}/rms.inc" ${native_dir}/native_moe.cu ${native_dir}/native_kda_tile.cuh
-            include/qvac_grid/kernels/native_moe.h
+            include/qvac_grid/kernels/native_moe.h include/qvac_grid/kernels/native_sampling.h
     VERBATIM)
   target_sources(qvac_grid_libtorch_runtime PRIVATE "${moe_object}")
   # Use the pinned Marlin math and FP32 scratch layout, but publish each
@@ -90,7 +90,7 @@ if(QVAC_GRID_NATIVE_MOE_CUDA)
   set(marlin_dir "${QVAC_GRID_JIT_KERNEL_ROOT}/csrc/gemm/marlin")
   file(READ "${marlin_dir}/marlin_template.h" marlin_source)
   string(REPLACE "thread_block_reduce();"
-    "thread_block_reduce(); locks_off = blockIdx.x; global_reduce_fp32(true, false); return;"
+    "thread_block_reduce(); if (slice_count > 1) { locks_off = blockIdx.x; global_reduce_fp32(true, false); return; }"
     marlin_partial "${marlin_source}")
   if(marlin_partial STREQUAL marlin_source)
     message(FATAL_ERROR "Unexpected Marlin reduction. Verify the pinned device kernel.")

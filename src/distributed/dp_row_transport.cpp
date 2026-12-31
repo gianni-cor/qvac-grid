@@ -66,7 +66,9 @@ class NVLinkDpRowTransport final : public DpRowTransport {
                                           std::int64_t rows) override {
     validate(local);
     const int world = group_->world_size();
-    if (rows <= 0 || rows > allocation_.tensor.size(0) || !local.size(0) ||
+    // Idle prefill ranks still run both multicast barriers. The kernel
+    // bounds source reads by the local slot, which may have zero rows.
+    if (rows <= 0 || rows > allocation_.tensor.size(0) ||
         !counts.defined() || counts.device() != local.device() || counts.scalar_type() != at::kLong ||
         counts.dim() != 1 || counts.numel() != world || !counts.is_contiguous() ||
         reinterpret_cast<std::uintptr_t>(local.data_ptr()) % 16)
@@ -92,16 +94,20 @@ class NVLinkDpRowTransport final : public DpRowTransport {
     if (!multicast) {
       const auto nbytes = global.numel() * static_cast<std::int64_t>(global.element_size());
       if (!any_size_ || !comm_->has_multicast()) return false;
-      // A whole prefill step: only rows with a local expert move. Without the
-      // kernel NCCL's reduce-scatter is the faster one at these sizes.
-      if (nbytes > kSparseMinBytes) {
+#ifndef QVAC_GRID_NATIVE_MOE_CUDA
+      if (!sparse_ && nbytes > kSparseMinBytes) return false;
+#endif
+      // Prefer sparse prefill when packaged. Otherwise keep the multicast
+      // reduction for a full pull plane. A BF16 NCCL ring changes the order
+      // of additions with the destination rank.
+      if (sparse_ && nbytes > kSparseMinBytes) {
         if (const auto by_ids = std::exchange(contributors_, {});
             by_ids.ids.defined() && by_ids.stage == global.data_ptr() && by_ids.ids.size(0) == local.size(0)) {
           comm_->reduce_scatter_sparse_by_ids(sparse_by_ids_, global, local, by_ids.ids, by_ids.experts_per_rank);
           ++reduce_scatters_;
           return true;
         }
-        if (!sparse_ || nbytes + local.size(0) * 8 > comm_->max_pull_size()) return false;
+        if (nbytes + local.size(0) * 8 > comm_->max_pull_size()) return false;
         comm_->reduce_scatter_sparse(sparse_, global, local);
         ++reduce_scatters_;
         return true;

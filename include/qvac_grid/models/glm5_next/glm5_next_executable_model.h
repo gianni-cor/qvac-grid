@@ -56,6 +56,7 @@ struct Glm5NextModelBindings {
   std::function<const VocabParallelEmbedding&()> input_embeddings;
   std::function<const ParallelLMHead&()> lm_head;
   std::vector<std::shared_ptr<Glm5NextDecoderLayer>> layers;
+  bool ordered_dp_prefill = false;
 };
 struct Glm5NextTargetOutput {
   LogitsProcessorOutput logits;

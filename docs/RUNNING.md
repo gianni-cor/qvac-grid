@@ -8,6 +8,12 @@ Native CUDA builds use the PyTorch sampler by default. Leave
 listed in the model tables requires a build with the FlashInfer sampling module.
 Deterministic inference always selects PyTorch.
 
+The native MoE build supports repetition penalties, regex and JSON Schema
+constraints, and DFlash sampling with temperature, top-k and top-p.
+For prompt logprobs on DeepSeek V4.1 and Qwen3.8, send `return_logprob=true`
+and `logprob_start_len=0` to `/generate`. The GLM-5.3 Flash worker supports
+output logprobs only. Omit `logprob_start_len` for that worker.
+
 | Checkpoint | Launch instructions |
 |---|---|
 | DeepSeek V4.1 Flash | [Eight H100s](#deepseek-v41-flash) or [four or eight B300s](#b300) |

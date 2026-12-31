@@ -59,23 +59,32 @@ __global__ void finish_stripes(const float4* partial, BF* output, const BF* scal
 }
 }  // namespace
 
-bool narrow_nvfp4(const Tensor& x, const Tensor& weight, const Tensor& scales,
+bool ordered_nvfp4(const Tensor& x, const Tensor& weight, const Tensor& scales,
                   const Tensor& global, const Tensor& locks, const Tensor& out,
                   const Tensor& scratch) {
   const auto m = x.size(0), k = x.size(1), n = out.size(1);
   if (x.scalar_type() != at::kBFloat16 || !x.is_contiguous() ||
-      k < native_shapes::marlin_min_k || n >= native_shapes::marlin_max_n_exclusive || (m > 64 && m % 64)) return false;
+      k < native_shapes::marlin_min_k || (m > 64 && m % 64)) return false;
   const int tm = std::min<int64_t>(64, (m + 15) / 16 * 16);
   const int tn = tm == 16 ? 128 : 256, tk = tm == 16 ? 128 : 64;
   if (n % tn || k % tk) return false;
   const int tiles = ((m + tm - 1) / tm) * (n / tn);
   const int kt = k / tk;
+  // For full row tiles in wide projections, assign each dot product to
+  // one CTA. Balancing K stripes over the SM count moves the cut points
+  // when a different number of rows precedes the same request.
+  const bool wide = n >= native_shapes::marlin_max_n_exclusive;
+  if (wide && m > 16 && m < 64) return false;
   const int sms = locks.numel();
   const int stripe = (tiles * kt + sms - 1) / sms;
-  // Irregular stripes can straddle two columns. Leave those, and short
-  // reductions that cannot amortize another launch, to regular Marlin.
-  if (kt % stripe || kt / stripe < native_shapes::marlin_min_slices) return false;
-  const int slices = kt / stripe;
+  // A single 16-row tile keeps Marlin's regular K stripes even on wide
+  // outputs. Write the partials independently to avoid waiting on locks.
+  // Irregular stripes can straddle two columns and need regular Marlin.
+  int slices = 1;
+  if (!wide || m <= 16) {
+    if (kt % stripe || kt / stripe < (wide ? 2 : native_shapes::marlin_min_slices)) return false;
+    slices = kt / stripe;
+  }
   const c10::cuda::CUDAGuard guard(x.device());
   int smem;
   C10_CUDA_CHECK(cudaDeviceGetAttribute(&smem, cudaDevAttrMaxSharedMemoryPerBlockOptin, x.get_device()));
@@ -89,6 +98,7 @@ bool narrow_nvfp4(const Tensor& x, const Tensor& weight, const Tensor& scales,
       static_cast<const int4*>(scales.data_ptr()), static_cast<const uint16_t*>(global.data_ptr()),
       nullptr, nullptr, k / 16, m, n, k, k, locks.data_ptr<int>(), false, true, smem);
   C10_CUDA_KERNEL_LAUNCH_CHECK();
+  if (slices == 1) return true;  // Marlin already stored the final BF16 tile.
   const dim3 grid(tiles, tm * tn / (m <= 8 ? 8 : 4) / 128);
   auto reduce = m <= 8 ? finish_stripes<true> : finish_stripes<false>;
   reduce<<<grid, 128, 0, stream>>>(static_cast<const float4*>(scratch.data_ptr()),

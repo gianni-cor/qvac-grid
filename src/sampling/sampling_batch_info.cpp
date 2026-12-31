@@ -1,3 +1,6 @@
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+#include "qvac_grid/kernels/native_sampling.h"
+#endif
 #include "qvac_grid/sampling/sampling_batch_info.h"
 #include "qvac_grid/utils/confidential_compute.h"
 #include "qvac_grid/sampling/torch_sampling.h"
@@ -38,6 +41,9 @@ void apply_scaling_penalties(at::Tensor& logits, const at::Tensor& scaling,
   if (elements > std::numeric_limits<std::int32_t>::max())
     throw std::invalid_argument("scaling penalties exceed the kernel's 32-bit element index");
   if (elements == 0) return;
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  native_moe::apply_scaling_penalties(logits, scaling);
+#else
   // Inductor's autotuned configuration (torch 2.14.1, Triton 3.8.0 on H100:
   // XBLOCK 512, num_warps 8); the kernel is pointwise.
   constexpr std::int64_t kBlock = 512;
@@ -50,6 +56,7 @@ void apply_scaling_penalties(at::Tensor& logits, const at::Tensor& scaling,
       {static_cast<std::uint32_t>((elements + kBlock - 1) / kBlock), 1, 1},
       reinterpret_cast<CUstream>(
           c10::cuda::getCurrentCUDAStream(logits.device().index()).stream()));
+#endif
 }
 
 }  // namespace

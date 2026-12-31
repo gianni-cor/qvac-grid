@@ -3,6 +3,7 @@
 #include "qvac_grid/layers/attention/dsa_indexer_kernels.h"
 #include "qvac_grid/layers/norm/layer_norm.h"
 #include <optional>
+#include <utility>
 
 namespace qvac_grid {
 class AttentionBackend;
@@ -38,6 +39,7 @@ class DsaIndexerKPool final {
  private:
   at::Tensor forward_impl(const at::Tensor&, const at::Tensor&, std::int64_t,
       ForwardBatch&, AttentionBackend&, DSATokenToKVPool&, TopkV2Ops&, bool) const;
+  std::pair<at::Tensor, at::Tensor> project_key_gate(const at::Tensor& hidden) const;
   DsaIndexerOptions options_;
   const PackageKernels& kernels_;
   ReplicatedLinear wq_b_, wk_, weights_proj_;

@@ -146,8 +146,35 @@ const ParallelLMHead& Glm5NextExecutableModel::lm_head() const {
   if (!bindings_.lm_head) throw std::logic_error("GLM lm_head binding is missing");
   return bindings_.lm_head();
 }
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+namespace {
+// A worker runs one rank's forwards serially. Limit the process-wide
+// BLAS change to the prefill body (including graph capture) and restore
+// the draft and verification policy even if a layer throws.
+struct PrefillBlasScope {
+  at::Context& context = at::globalContext();
+  const at::BlasBackend backend = context.blasPreferredBackend();
+  const at::CuBLASReductionOption reduction = context.allowBF16ReductionCuBLAS();
+  PrefillBlasScope() {
+    context.setBlasPreferredBackend(at::BlasBackend::Cublaslt);
+    context.setAllowBF16ReductionCuBLAS(false, false);
+  }
+  ~PrefillBlasScope() {
+    using Option = at::CuBLASReductionOption;
+    context.setAllowBF16ReductionCuBLAS(reduction == Option::AllowReducedPrecisionWithSplitK,
+                                      reduction != Option::DisallowReducedPrecisionDisallowSplitK);
+    context.setBlasPreferredBackend(backend);
+  }
+};
+}  // namespace
+#endif
 at::Tensor Glm5NextExecutableModel::forward_layers(at::Tensor hidden, ForwardBatch& batch,
     AuxHiddenStateList* aux) {
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  std::optional<PrefillBlasScope> blas;
+  if (bindings_.ordered_dp_prefill && (batch.is_extend_in_batch || batch.forward_mode == ForwardMode::EXTEND))
+    blas.emplace();
+#endif
   for (std::size_t i = 0; i < bindings_.layers.size(); ++i) {
     layer_boundary::StageCall::Capture capture;
     // hc_contract (the mean over the mHC copies) of the residual the attention
@@ -427,6 +454,9 @@ std::unique_ptr<TpModelWorker> make_glm5_next_profiled_worker(
       std::cerr << "GLM5Next attention-DP MoE row transport: "
                 << (dp_logits->row_transport ? "custom all-reduce planes" : "NCCL") << '\n';
   }
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  const bool ordered_dp = dp_logits && dp_logits->row_transport && resolved.moe_runner_backend == "humming";
+#endif
   auto tuning = std::make_shared<AutotuneTable>(kernels->data("tuning"), context.parallel.local_devices);
   auto topk = std::make_shared<TopkV2Ops>(*package, device_index);
   const auto pre = runner->pre_model_load_available_bytes();
@@ -439,6 +469,9 @@ std::unique_ptr<TpModelWorker> make_glm5_next_profiled_worker(
               context.requested_max_running_requests.value_or(0), resolved.speculative_width, 1),
           linear_backends, resolved.moe_runner_backend, dp_logits,
           context.server_args && context.server_args->enable_dp_lm_head, context.parallel.ep_size);
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  bindings.ordered_dp_prefill = ordered_dp;
+#endif
   bindings.rotary_cache_reservation.context_length = resolved.context_length;
   bindings.rotary_cache_reservation.speculative_steps =
       resolved.speculative_width ? context.speculative_num_steps : 0;
@@ -540,6 +573,11 @@ std::unique_ptr<TpModelWorker> make_glm5_next_profiled_worker(
     // Resolved DSA attention arguments shared by the target and draft runners,
     // including dsa_backend's single process-wide TRT-LLM workspace.
     auto& dsa = phase.dsa;
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+    // Captured prefill always uses MLA. An eager one-shot MHA would
+    // expand the KV projection before attention and round differently.
+    if (ordered_dp) dsa.supports_mha_one_shot = false;
+#endif
     dsa.sparse_backend = resolved.dsa_decode_backend;
     dsa.dense_backend = dsa.sparse_backend == "flashinfer_mla_sparse" ? "fa3" : dsa.sparse_backend;
     dsa.use_gdc = cuda_arch_supports_pdl(device_index);

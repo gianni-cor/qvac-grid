@@ -4,7 +4,7 @@
 namespace qvac_grid::native_moe {
 using at::Tensor;
 // Returns false for shapes handled by the regular Marlin launcher.
-bool narrow_nvfp4(const Tensor& x, const Tensor& weight, const Tensor& scales,
+bool ordered_nvfp4(const Tensor& x, const Tensor& weight, const Tensor& scales,
                   const Tensor& global, const Tensor& locks, const Tensor& out,
                   const Tensor& scratch);
 void norm(const Tensor& input, const Tensor& weight, const Tensor& output, double eps,

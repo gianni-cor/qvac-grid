@@ -116,16 +116,28 @@ at::Tensor apply_nvfp4_marlin(const at::Tensor& input, const Nvfp4MarlinWeights&
 #endif
     auto tmp = at::empty({sms * std::min<int64_t>((x.size(0)+15)/16*16, 64) * 256}, x.options().dtype(at::kFloat));
 #ifdef QVAC_GRID_NATIVE_MOE_CUDA
-    if (!native_moe::narrow_nvfp4(x, w.weight, w.scales, w.global_scale, w.workspace, out, tmp))
+    if (!native_moe::ordered_nvfp4(x, w.weight, w.scales, w.global_scale, w.workspace, out, tmp))
 #endif
     {
       auto empty_int = at::empty({0}, x.options().dtype(at::kInt));
       auto empty_a = at::empty({0}, x.options());
       const auto operation = marlin_module(kernels, std::string("gptq_marlin_") +
           (input.scalar_type() == at::kBFloat16 ? "bf16_t" : "fp16_t"));
-      tvm_ffi_call(kernels.tvm_function(operation, "gptq_marlin_gemm"), x.device(),
-          x, w.weight, w.scales, w.global_scale, empty_int, empty_int, empty_int,
-          out, tmp, empty_a, w.workspace, int64_t{562949953487106LL}, true, atomic, true, false);
+      auto gemm = kernels.tvm_function(operation, "gptq_marlin_gemm");
+      auto rows = x.size(0);
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+      // Keep the 16-row K partition on partial wide BF16 tiles. Each
+      // launch writes its own output slice and reuses the same workspace.
+      if (pn >= native_shapes::marlin_max_n_exclusive && pk >= native_shapes::marlin_min_k &&
+          input.scalar_type() == at::kBFloat16 && rows < 64)
+        rows = std::min<int64_t>(rows, 16);
+#endif
+      for (int64_t start = 0; start < x.size(0); start += rows) {
+        const auto count = std::min(rows, x.size(0) - start);
+        auto src = x.narrow(0, start, count), dst = out.narrow(0, start, count);
+        tvm_ffi_call(gemm, x.device(), src, w.weight, w.scales, w.global_scale, empty_int, empty_int,
+            empty_int, dst, tmp, empty_a, w.workspace, int64_t{562949953487106LL}, true, atomic, true, false);
+      }
     }
   }
   if (bias) out.add_(*bias);

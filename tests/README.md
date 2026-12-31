@@ -235,7 +235,7 @@ Placeholders map to `QVAC_GRID_TEST_<NAME>`, except these:
 | `QVAC_GRID_TEST_MOE_CHECKPOINTS` | JSON list of checkpoints | `qvac_grid_moe_method_selection_differential` |
 | `QVAC_GRID_TEST_DEEPSEEK_PACKAGE` | DeepSeek V4.1 package directory | V4.1 component differentials and trace replays |
 | `QVAC_GRID_TEST_DEEPSEEK_V41_PACKAGE` | DeepSeek V4.1 package directory | V4.1 DSpark, RoPE, causal-SWA metadata, vocabulary gather and row transport tests |
-| `QVAC_GRID_TEST_GLM5_NEXT_PACKAGE` | sm103 `glm5_next` package directory | `qvac_grid_dp_row_transport_glm5_next_process_smoke` (with `QVAC_GRID_TEST_DP_ROW_TRANSPORT_WORLD` and `_WIDTH`), `qvac_grid_planar_causal_conv_triton` |
+| `QVAC_GRID_TEST_GLM5_NEXT_PACKAGE` | `glm5_next` package directory for the target GPU | `qvac_grid_dp_row_transport_glm5_next_process_smoke` (with `QVAC_GRID_TEST_DP_ROW_TRANSPORT_WORLD` and `_WIDTH`), `qvac_grid_planar_causal_conv_triton` |
 | `QVAC_GRID_TEST_QWEN_MANIFEST` | Package `manifest.json` with the GDN and KDA modules | `flashinfer_gdn_*`, `gdn_*`, `kda_*` replays |
 | `QVAC_GRID_TEST_NVFP4_MANIFEST` | Package `manifest.json` with NVFP4, TRT-LLM, MQA-logits and KDA prefill modules | `nvfp4_*`, `trtllm_*`, `dsa_trtllm_*`, `mqa_logits`, `hc_prenorm`, `bf16_gemm`, `flashinfer_kda_*` and `flashinfer_sparse_mla` replays |
 | `QVAC_GRID_TEST_DSA_MANIFEST`, `QVAC_GRID_TEST_DSA_FA3_LIBRARY` | GLM package `manifest.json`; FlashAttention ops library | GLM DSA, MLA, NEXTN and KDA verify replays |
@@ -303,6 +303,7 @@ variables name where the test writes its evidence.
 | `QWEN_DETERMINISTIC_URL`, `QWEN_LOGPROB_REFERENCE`, `QWEN_MTP_SAMPLED_{URL,REFERENCE}` | `qwen4_exp/deterministic_logprob_http_test.py`, `qwen4_exp/mtp_sampled_reference_http_test.py` |
 | `DEEPSEEK_GRAPH_URL`, `SWA_CORPUS`, `PACKED_EXTEND_OUT`, `DSPARK_{REFERENCE,RESULT}` | DeepSeek decode-graph, SWA admission, packed-extend and DSpark API tests |
 | `DEEPSEEK_V4_PREFILL_GRAPH_URL`, `DEEPSEEK_PREFILL_GRAPH_URL` | V4 and V4.1 prefill-graph tests (server started with `--cuda-graph-backend-prefill breakable`) |
+| `NATIVE_HTTP_URL` | `integration/native_generation.py` checks greedy IDs across attention ranks, plain and filtered sampling, repetition penalties, regex, JSON schema and subsequent generation. Set `QVAC_GRID_TEST_NATIVE_INPUT_LOGPROBS=1` for workers supporting prompt logprobs. Use an idle server with grammar support. Set `QVAC_GRID_TEST_NATIVE_DP_CORPUS` to a JSON array of nonempty token ID arrays to compare greedy responses run alone and concurrently across rotated DP ranks. |
 | `V41_HTTP_{URL,CORPUS}` | `integration/deepseek_v41_greedy_dp.py` sends the first corpus prompt twice to each attention rank on an idle `humming_adaptive` EP server with radix caching disabled and checks all greedy token IDs. With room for 2,080 tokens, it also repeats up to four corpus prompts to 2,048 tokens and checks each twice on one rank. It compares serial answers with concurrent 512-token and 2,048-token prompts rotated across ranks when context permits. With two-batch overlap enabled it also tests a full prefill chunk on each rank. With DSpark it checks sampled generation with and without top-k and top-p filtering. Run against DSpark with and without `--disable-cuda-graph` to cover replay and eager draft synchronization. |
 | `V41_HTTP_{URL,CORPUS,CHUNK_SIZE,OUTPUT,RESUME}`, `V41_CHAT_PARSERS`, `V41_CHAT_TEXT` | `integration/deepseek_v41_chat_http.py`, `integration/deepseek_v41_tail_integration.py` |
 | `GLM5_NEXT_{URL,NEXTN_URL,IMAGE_URL,IMAGE_CORPUS,IMAGE_CHAT_PROMPT_TOKENS}`, `GLM_IMAGE_SPEC_{URL,FIXTURE,RESULT}` | `glm5_next/*_http_smoke.py`, `glm5_next/image_speculative_http.py` |
@@ -438,6 +439,14 @@ package, which adds the four-column gather of quantized MoE rows
 all-gathers, FP8 scales also by group), the sparse prefill return (flags,
 staged, by expert ids; bit for bit against the rank-order fp32 sum of the
 NCCL-gathered partials) and decode returns from staged partials.
+On native builds, `qvac_grid_dp_row_transport_glm5_next_process_smoke`
+also checks packed multicast against NCCL, rotating the prefill owner
+while the other ranks supply zero-row tensors, then changing the live
+counts on graph replay.
+`qvac_grid_native_glm_projections` checks the ordered router's FP32 logits
+and BF16 index projections bit for bit against unpadded cuBLASLt on both
+sides of the profile thresholds. It also checks that split-K execution and
+unlisted shapes retain the original input.
 `qvac_grid_glm5_next_planar_causal_conv` (one GPU) checks `planar_causal_conv`
 against the Triton `_causal_conv1d_fwd_kernel` from the same package on packed
 batches, eagerly and from a graph: outputs within one BF16 ulp (the SiLU's

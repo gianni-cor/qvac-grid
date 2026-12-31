@@ -84,6 +84,11 @@ qvac_grid_ctest(qvac_grid_native_moe_test GPUS 1 TIMEOUT 90
   LABELS gpu kernels deepseek glm5_next
   ENV CUDA_CACHE_DISABLE=1 QVAC_GRID_TRITON_COMPILE_PYTHON=/nonexistent)
 
+qvac_grid_ctest(qvac_grid_native_moe_test NAME qvac_grid_native_glm_projections GPUS 1 TIMEOUT 90
+  LABELS gpu kernels glm5_next
+  ARGS @TARGET_PKGS@/glm5_next
+  ENV CUDA_CACHE_DISABLE=1 QVAC_GRID_TRITON_COMPILE_PYTHON=/nonexistent)
+
 qvac_grid_ctest(qvac_grid_native_deep_gemm GPUS 1 TIMEOUT 120
   LABELS gpu kernels deepseek glm5_next
   ARGS @TARGET_PKGS@

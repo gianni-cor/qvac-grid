@@ -9,6 +9,7 @@
 #include "qvac_grid/model_executor/forward_context.h"
 #include "qvac_grid/distributed/multimem_all_gather.h"
 #include "qvac_grid/distributed/dp_row_transport.h"
+#include "qvac_grid/distributed/reduce_scatter_rows.h"
 #include "qvac_grid/model_executor/forward_batch.h"
 #include "qvac_grid/layers/vocab_parallel_embedding.h"
 #include "qvac_grid/layers/attention/kda_prefill_graph.h"
@@ -35,9 +36,7 @@ layer_boundary::LayerStack glm5_next_layer_stack(const DpAttentionConfig& dp,
   factory.attn_tp_size=dp.topology.attn_tp_size();
   factory.attn_dp_size=dp.topology.attn_dp_size();
   factory.attn_dp_enabled=dp.topology.attn_dp_size() > 1;
-  // With a row transport, the fixed-size reduce-scatter (rs) returns MAX_LEN FFN
-  // rows over attention DP (dp_reduce_scatter_return); SUM_LEN keeps the
-  // all-reduce + dp_scatter.
+  // A row transport returns fixed-size MAX_LEN slots over attention DP.
   if (factory.attn_dp_enabled && row_transport) factory.boundary_reduction="rs";
   layer_boundary::StageConstruction construction;
   const auto resolve=layer_boundary::make_sum_group_resolver(stage_group,stage_attn_group,stage_group);
@@ -50,10 +49,12 @@ layer_boundary::LayerStack glm5_next_layer_stack(const DpAttentionConfig& dp,
   if (row_transport && factory.attn_dp_enabled && dp.topology.moe_ep_size() == factory.tp_size) {
     auto& gather = construction.boundary.dp_gather;
     gather = [row_transport, dp, inner = gather](at::Tensor local, ForwardBatch& b) {
-      if (b.forward_mode == ForwardMode::TARGET_VERIFY && b.dp_padding_mode == DpPaddingMode::SUM_LEN &&
+      // is_extend_in_batch is shared by every shard, including IDLE ranks.
+      const bool packed = b.is_extend_in_batch || (b.forward_mode == ForwardMode::TARGET_VERIFY &&
+          c10::cuda::currentStreamCaptureStatusMayInitCtx() == c10::cuda::CaptureStatus::Active);
+      if (packed && b.dp_padding_mode == DpPaddingMode::SUM_LEN &&
           !layer_boundary::is_partitioned_prefill(b) && local.dim() == 2 && local.size(0) == b.input_ids.size(0) &&
-          local.size(1) == dp.hidden_size && local.scalar_type() == dp.dtype && local.is_contiguous() &&
-          c10::cuda::currentStreamCaptureStatusMayInitCtx() == c10::cuda::CaptureStatus::Active) {
+          local.size(1) == dp.hidden_size && local.scalar_type() == dp.dtype && local.is_contiguous()) {
         if (auto global = row_transport->gather_packed(local, b.global_num_tokens_gpu, b.global_dp_buffer_len))
           return *global;
       }
@@ -76,6 +77,28 @@ layer_boundary::LayerStack glm5_next_layer_stack(const DpAttentionConfig& dp,
       dp.topology.moe_ep_size() == factory.tp_size) {
     factory.boundary_reduction = "rs+rsv";
     construction.exit_config.use_reduce_scatterv = true;
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+    // Keep packed prefill in the same rank order as the equal-slot
+    // return. Empty shards still participate in every reduction.
+    if (row_transport) {
+      auto& to_local = construction.runtime.to_dp_local;
+      to_local = [stage_group, original = to_local](layer_boundary::ExitDpStep step,
+                                                     at::Tensor h, ForwardBatch& b) {
+        // A single owner already holds its full reduced tensor. No
+        // device offset lookup or copy is needed on the eager return.
+        if (step == layer_boundary::ExitDpStep::SCATTER && b.is_extend_in_batch &&
+            b.dp_padding_mode == DpPaddingMode::SUM_LEN && b.global_num_tokens_padded_cpu &&
+            h.size(0) == b.input_ids.size(0) && !layer_boundary::is_partitioned_prefill(b))
+          return h;
+        if (step == layer_boundary::ExitDpStep::REDUCE_SCATTERV && h.size(0)) {
+          auto local = at::empty({b.input_ids.size(0), h.size(1)}, h.options());
+          if (reduce_scatter_ordered_rows(*stage_group, local, h, b.global_num_tokens_padded_cpu.value()))
+            return local;
+        }
+        return original(step, std::move(h), b);
+      };
+    }
+#endif
     // The row transport's reduce-scatter also returns a decode step's equal
     // slots faster than the all-reduce and copy; NCCL's does not.
     construction.runtime.prefer_dp_reduce_scatter = [transport = row_transport != nullptr](ForwardBatch& b) {
@@ -168,8 +191,7 @@ class Glm5NextModel {
     }
     auto stack = glm5_next_layer_stack(dp, stage_group, stage_attn_group, *kernels_,
         dp_attention_ ? dp_attention_->row_transport : nullptr, gather_hook);
-    // One alt stream for the model, used by the MoE layers' dual-stream shared
-    // expert under graph capture.
+    // The MoE layers use one alternate stream for their local shared experts.
     alt_stream_ = c10::cuda::getStreamFromPool(false, device.index());
     std::size_t pool_layer = 0;
     for (std::int64_t i = 0; i < config.integer("num_hidden_layers"); ++i) {

@@ -7,10 +7,11 @@ namespace qvac_grid {
 class MoEGate {
  public:
   MoEGate(ModelWeights&, const std::string& prefix, int64_t hidden, int64_t experts,
-      at::ScalarType weight_dtype, const at::Device&, const PackageKernels&);
+      at::ScalarType weight_dtype, const at::Device&, const PackageKernels&, bool use_aten = false);
   at::Tensor forward(const at::Tensor&) const;
   at::Tensor weight, e_score_correction_bias;
  private:
+  bool use_aten_;
   TVMFFISafeCallType tiny_ = nullptr;
   std::unique_ptr<TinyGemm> target_tiny_;
 };

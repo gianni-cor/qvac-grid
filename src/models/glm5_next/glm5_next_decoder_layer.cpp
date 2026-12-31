@@ -123,6 +123,23 @@ void Glm5NextDecoderLayer::bind_stages(layer_boundary::LayerStack& stack,
   auto attn=attention_declaration(); attn.read=ops.attn_readout; attn.update=ops.attn_update;
   attn.tp_group=attention_over_tp ? SumGroup::TP : SumGroup::ATTN_TP;
   auto ffn=ffn_declaration(); ffn.sparse=sparse; ffn.read=ops.ffn_readout; ffn.update=ops.ffn_update;
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  if (moe_ && moe_->local_shared() && !moe_->prequantizes()) {
+    // Bind the local branch to this invocation. The FFN exit returns the
+    // reduced routed rows before applying the mHC residual update.
+    auto update = std::make_shared<ResidualUpdate>(*ffn.update);
+    update->bind = [post = ffn.update](ForwardBatch&, const std::any& context) -> Update {
+      if (!context.has_value()) return post;
+      auto bound = std::make_shared<ResidualUpdate>(*post);
+      bound->update = [post, shared = std::any_cast<at::Tensor>(context)](at::Tensor h, at::Tensor r) {
+        TORCH_CHECK(h.sizes() == shared.sizes(), "GLM shared and routed rows must match");
+        return post->update(h.add_(shared), r);
+      };
+      return bound;
+    };
+    ffn.update = std::move(update);
+  }
+#endif
   const auto norm = [this](at::Tensor weight) -> ReadNorm {
     return [this,weight](at::Tensor h,at::Tensor,const ReadOptions&) -> ReadResult {
       return {rms_norm(*kernels_,h,weight,eps_),h};
@@ -150,11 +167,41 @@ struct Glm5NextDecoderLayer::LocalMoe {
 };
 at::Tensor Glm5NextDecoderLayer::gather_local_moe(const at::Tensor& rows, ForwardBatch& batch,
     const Glm5NextGatherHook::Gather& gather, LocalMoe& local) const {
+  const bool captured = get_is_capture_mode();
+  bool overlap = captured;
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  // Eager prefill can also overlap the local shared expert with the
+  // full activation gather. Breakable captures must stay on one stream.
+  overlap |= batch.is_extend_in_batch && !moe_->prequantizes();
+#endif
+  const auto compute_shared = [&](std::int64_t live) {
+    if (live == 0) return;
+    local.rows = rows.narrow(0, 0, live).contiguous();
+    if (alt_stream_ && overlap && !BreakableCudaGraph::active()) {
+      // Beside the gather, router and routed experts; joined before its sum.
+      at::cuda::CUDAEvent fork;
+      fork.record(c10::cuda::getCurrentCUDAStream(rows.device().index()));
+      fork.block(*alt_stream_);
+      c10::cuda::CUDAStreamGuard guard(*alt_stream_);
+      local.shared = moe_->shared(local.rows);
+      local.shared_done.emplace();
+      local.shared_done->record(*alt_stream_);
+    } else {
+      local.shared = moe_->shared(local.rows);
+    }
+  };
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  // The shared branch stays on the attention shard, including compact
+  // verification where the live global offsets change on every replay.
+  if (!moe_->prequantizes()) {
+    compute_shared(rows.size(0));
+    return gather(rows, batch);
+  }
+#endif
   // Every rank takes the same branches: they read the synchronized counts and
   // the capture mode, never this rank's own row count.
   const auto world = static_cast<std::int64_t>(tp_group_->world_size());
   const auto total = batch.global_dp_buffer_len;
-  const bool captured = get_is_capture_mode();
   std::vector<std::int64_t> sizes;
   if (batch.dp_padding_mode == DpPaddingMode::MAX_LEN) {
     if (total % world == 0) sizes.assign(world, total / world);
@@ -172,21 +219,7 @@ at::Tensor Glm5NextDecoderLayer::gather_local_moe(const at::Tensor& rows, Forwar
   const auto rank = tp_group_->rank();
   const auto count = sizes[rank];
   local.first = std::accumulate(sizes.begin(), sizes.begin() + rank, std::int64_t{0});
-  if (const auto live = std::min(rows.size(0), count); live > 0) {
-    local.rows = rows.narrow(0, 0, live).contiguous();
-    if (alt_stream_ && captured && !BreakableCudaGraph::active()) {
-      // Beside the gather, router and routed experts; joined before its sum.
-      at::cuda::CUDAEvent fork;
-      fork.record(c10::cuda::getCurrentCUDAStream(rows.device().index()));
-      fork.block(*alt_stream_);
-      c10::cuda::CUDAStreamGuard guard(*alt_stream_);
-      local.shared = moe_->shared(local.rows);
-      local.shared_done.emplace();
-      local.shared_done->record(*alt_stream_);
-    } else {
-      local.shared = moe_->shared(local.rows);
-    }
-  }
+  compute_shared(std::min(rows.size(0), count));
   const bool packed = packed_gather_ && batch.dp_padding_mode == DpPaddingMode::MAX_LEN && packed_gather_->fits(count);
   const bool large_extend = batch.is_extend_in_batch &&
       total * hidden_ * static_cast<std::int64_t>(rows.element_size()) > tp_group_->size_invariant_all_reduce_bytes();
@@ -258,6 +291,12 @@ at::Tensor Glm5NextDecoderLayer::forward_local_moe(const at::Tensor& contributio
       local.shared_done->block(current);
       c10::cuda::CUDACachingAllocator::recordStream(local.shared.storage().data_ptr(), current);
     }
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+    // Adding into the owner's partial before the TP sum changes BF16
+    // rounding when the same request is assigned to another rank.
+    if (!moe_->prequantizes())
+      return std::get<at::Tensor>(ffn_boundary_->finish(output, batch, local.shared));
+#endif
     // Into this rank's slot of its partial sum; the return adds the ranks.
     output.narrow(0, local.first, local.shared.size(0)).add_(local.shared);
   }

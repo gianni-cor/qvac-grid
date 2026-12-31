@@ -16,6 +16,9 @@ const char* native_tuning() { return tuning.c_str(); }
 int main(int argc, char** argv) {
   using namespace qvac_grid::humming;
   namespace shapes = qvac_grid::native_shapes;
+  static_assert(shapes::ordered_bf16(4096, 288)->min_rows == 320);
+  static_assert(shapes::ordered_bf16(4096, 128)->min_rows == 832);
+  static_assert(!shapes::ordered_bf16(2048, 288) && !shapes::ordered_bf16(4096, 256));
   constexpr auto routes = *shapes::routing(8, 36);
   constexpr qvac_grid::HummingRouting routing{routes.min_slots, routes.slots, routes.experts,
                                              routes.wide_slots, routes.wide_experts};
@@ -23,7 +26,8 @@ int main(int argc, char** argv) {
   static_assert(routing.select(32, 36) == Kernel::sort && routing.select(33, 36) == Kernel::mapped);
   static_assert(routing.select(4096, 36) == Kernel::mapped && routing.select(4097, 36) == Kernel::sort);
   static_assert(routing.select(2048, 72) == Kernel::wide && routing.select(2049, 72) == Kernel::sort);
-  static_assert(shapes::mhc(4096)->ffn_rows == 16 && shapes::mhc(4096)->fused_rows == 32);
+  static_assert(shapes::mhc(4096)->ffn_rows == 32 && shapes::mhc(4096)->fused_rows == 32);
+  static_assert(shapes::mhc_prenorm(4096)->splits == 4 && !shapes::mhc_prenorm(5120));
   static_assert(shapes::norm_threads(3072) == 64 && shapes::norm_threads(3073) == 128);
   static_assert(!shapes::shifted_rms(3072) && shapes::shifted_rms(6144) && !shapes::shifted_rms(6152));
   const auto* policy = shapes::projection(20480);

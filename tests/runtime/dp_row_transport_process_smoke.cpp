@@ -682,6 +682,18 @@ int run_child(int world, const std::string& manifest, const std::string& artifac
     if (auto out = transport->gather_packed(x, counts, 8)) {
       auto saved = out->clone();
       check(saved, nccl_gather(x).narrow(0, 0, 8), "packed eager");
+      // Unlike verification replay, idle prefill ranks have no slot
+      // storage. All ranks must join, including the last (tail writer).
+      for (int owner = 0; owner < world; ++owner) {
+        counts.zero_();
+        counts[owner].fill_(8);
+        auto local = rank == owner ? x : at::empty({0, width}, options);
+        auto packed = transport->gather_packed(local, counts, 8);
+        if (!packed) throw std::runtime_error("packed prefill declined an empty shard");
+        check(*packed, nccl_gather(x).narrow(0, owner * 8, 8), "packed prefill");
+      }
+      counts.zero_();
+      counts[0].fill_(8);
       group->barrier();
       at::cuda::CUDAGraph graph;
       auto capture = group->graph_capture();
@@ -709,7 +721,7 @@ int run_child(int world, const std::string& manifest, const std::string& artifac
         graph.replay();
         check(*out, expected, "packed replay");
       }
-      if (!rank) std::cout << "packed gather passed " << world + 3 << " checks per rank\n";
+      if (!rank) std::cout << "packed gather passed " << 2 * world + 3 << " checks per rank\n";
     }
   }
   const std::vector<std::int64_t> rows_list{1, 2, 3, 5, 6, 8, 12, 16, 24, 32, 40, 48, 64, 96, 128, 192, 256, 384, 385, 1024};

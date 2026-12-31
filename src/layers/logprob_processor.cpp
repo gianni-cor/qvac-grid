@@ -53,7 +53,11 @@ void InputLogprobProcessor::normalize(const at::Tensor& logits, std::int64_t k,
     top_indices = at::empty({rows, k}, logits.options().dtype(at::kLong));
   }
   if (rows == 0) return;
-  if (logits.device().is_cpu()) {
+  // Native builds use the same FP32 ATen normalization on the input device.
+#ifndef QVAC_GRID_NATIVE_MOE_CUDA
+  if (logits.device().is_cpu())
+#endif
+  {
     row_max = std::get<0>(logits.max(1));
     row_log_sum = at::logsumexp(logits - row_max.unsqueeze(1), {-1});
     row_log_sum = at::where(row_max.isinf(), 0.0, row_log_sum);

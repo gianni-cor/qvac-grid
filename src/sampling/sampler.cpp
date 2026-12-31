@@ -333,6 +333,9 @@ at::Tensor Sampler::speculative_plain_target_probs(
   auto row_temperatures = temperatures.reshape({bs}).to(at::kFloat)
       .repeat_interleave(draft_tokens, 0).contiguous();
   auto input = logits.to(at::kFloat).contiguous();
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  return at::softmax(input / row_temperatures.unsqueeze(1), -1).view({bs, draft_tokens, logits.size(1)});
+#else
   auto output = at::empty_like(input);
   if (!softmax_workspace_.defined())
     softmax_workspace_ = at::empty({1024 * 1024}, input.options().dtype(at::kByte));
@@ -340,6 +343,7 @@ at::Tensor Sampler::speculative_plain_target_probs(
       softmax_workspace_, input, output, OwnedTensor{row_temperatures}, 0.0,
       cuda_arch_supports_pdl(device_.index()));
   return output.view({bs, draft_tokens, logits.size(1)});
+#endif
 }
 
 at::Tensor Sampler::build_speculative_verify_target_probs(
@@ -376,10 +380,13 @@ at::Tensor Sampler::build_speculative_verify_target_probs(
         auto ps = repeat(info.top_ps);
         auto full = logits / temperatures;
         at::Tensor adjusted;
+#ifndef QVAC_GRID_NATIVE_MOE_CUDA
         if (!info.has_sampling_seed) {
           adjusted = kernels_.inductor_operation("speculative_retained_mass",
               {scaled, full, ps.unsqueeze(1)}).squeeze(-1);
-        } else {
+        } else
+#endif
+        {
           auto mass = at::exp(at::logsumexp(scaled, {-1}) - at::logsumexp(full, {-1}));
           adjusted = at::clamp_max(ps / mass, 1.0);
         }

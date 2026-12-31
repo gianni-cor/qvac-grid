@@ -291,7 +291,7 @@ The SM90 implementation reads the following files.
 | Profile | Native operators and tuning |
 |---|---|
 | [DeepSeek](sm90/deepseek.json) | Striped RMSNorm, tensor-core projections, mHC, Engram gate, indexer, paged KV and Humming routing |
-| [GLM](sm90/glm.json) | Column projections, four-way residual mixing, mHC, pooled attention, KDA and Humming routing |
+| [GLM](sm90/glm.json) | Column projections, ordered BF16 projections, four-way residual mixing, mHC, pooled attention, KDA and Humming routing |
 | [Qwen](sm90/qwen.json) | GDN prefill and shifted RMSNorm width ranges |
 
 To add a model using existing operators, add a JSON profile to the target
@@ -313,7 +313,9 @@ entries with the same selector fail configuration.
 | `indexer` | `heads`, `head_dim` | | Width 128 and 16 to 128 heads in steps of 16. The 32-head wide score kernels start at `tensor_min_columns`. |
 | `kv_page` | `head_dim`, `rotary_dim`, `scale_group` | | The FP8 prefix must contain whole scale groups and end on a BF16 boundary. |
 | `pool` | | `pool_size` | Width 128, 64 tokens per page. The ordered selector supports 512 pools and at most 2²⁰ score columns. |
+| `ordered_bf16` | `input_width`, `output_width` | | Minimum GEMM row count (`min_rows`) for BF16 router and pooled index projections under the no-split-K cuBLASLt policy. Single vectors and unlisted dimensions use the original row count. |
 | `routing` | `top_k` | `local_experts` | Bounds count route slots, equal to token rows times top-k. Narrow and wide permutation kernels have separate capacities. |
+| `mhc_prenorm` | `width` | | Optional fixed `splits` count for the unfused pre-norm projection across eager and graph batches. |
 | `mhc` | `width` | | `ffn_rows` limits GLM FFN fusion. `fused_rows` limits shared fusion. `switch_rows` selects the split count. |
 
 For instance, a profile can override just one rank layout while retaining

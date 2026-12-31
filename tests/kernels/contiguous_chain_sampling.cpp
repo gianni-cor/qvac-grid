@@ -35,4 +35,19 @@ int main() {
   auto [accepted, replacement] = sample_contiguous_chain(chain, p, q, u, u.flatten());
   auto first = at::where(accepted.ne(0), ids, replacement);
   TORCH_CHECK(first.eq(0).sum().item<int>() == 50 && first.eq(1).sum().item<int>() == 150);
+
+  // The second prefix can pass even when the first coin rejects. With
+  // p/q = 1/2 then 2, the full prefix has probability one. A partial
+  // acceptance instead samples from (prefix_probability * p - q)+.
+  auto blocks = at::tensor({0L, 0L, 1L}, at::kLong).repeat({3, 1});
+  auto target_rows = at::tensor({0.25f, 0.75f, 0.5f, 0.5f, 1.f, 0.f})
+                         .view({1, 3, 2}).repeat({3, 1, 1});
+  auto draft_rows = at::tensor({0.5f, 0.5f, 0.75f, 0.25f})
+                        .view({1, 2, 2}).repeat({3, 1, 1});
+  draft_rows.slice(0, 1).select(1, 1).copy_(at::tensor({0.125f, 0.875f}));
+  auto coins = at::tensor({0.9f, 0.9f, 0.1f, 0.9f, 0.3f, 0.9f}).view({3, 2});
+  auto [lengths, bonuses] = sample_contiguous_chain(
+      blocks, target_rows, draft_rows, coins, at::full({3}, 0.5f), true);
+  TORCH_CHECK(lengths.equal(at::tensor({2, 1, 0}, at::kInt)));
+  TORCH_CHECK(bonuses.equal(at::tensor({0, 0, 1}, at::kLong)));
 }

@@ -1,4 +1,5 @@
 #include "qvac_grid/layers/moe/moe_gate.h"
+#include "qvac_grid/layers/linear/bf16_gemm.h"
 #include "qvac_grid/kernels/tvm_ffi_call.h"
 #include <ATen/cuda/CUDAContextLight.h>
 #include <cublas_v2.h>
@@ -9,7 +10,7 @@
 namespace qvac_grid {
 MoEGate::MoEGate(ModelWeights& weights, const std::string& prefix,
     int64_t hidden, int64_t experts, at::ScalarType dtype,
-    const at::Device& device, const PackageKernels& kernels) {
+    const at::Device& device, const PackageKernels& kernels, bool use_aten) : use_aten_(use_aten) {
   if (!device.is_cuda() || hidden <= 0 || experts <= 0 ||
       (dtype != at::kFloat && dtype != at::kBFloat16))
     throw std::invalid_argument("MoEGate requires CUDA BF16 or FP32 weights");
@@ -17,6 +18,7 @@ MoEGate::MoEGate(ModelWeights& weights, const std::string& prefix,
   e_score_correction_bias = at::empty({experts}, weight.options().dtype(at::kFloat));
   weights.add(prefix + ".weight", weight);
   weights.add(prefix + ".e_score_correction_bias", e_score_correction_bias);
+  if (use_aten_) return;
   if (dtype == at::kBFloat16 && kernels.has_module("tiny_gemm_schedule_probe")) {
     target_tiny_ = std::make_unique<TinyGemm>(kernels, experts, hidden, at::kFloat);
     return;
@@ -43,6 +45,12 @@ at::Tensor MoEGate::forward(const at::Tensor& x) const {
       x.scalar_type() != at::kBFloat16 || !x.is_contiguous())
     throw std::invalid_argument("MoEGate requires contiguous BF16 [tokens, hidden]");
   if (weight.scalar_type() == at::kFloat) return at::linear(x.to(at::kFloat), weight);
+  // The raw cuBLAS call below does not inherit ATen's reduction policy.
+  if (use_aten_) {
+    auto input = ordered_bf16_input(x, weight.size(0));
+    auto logits = at::mm(input, weight.t(), at::kFloat);
+    return input.size(0) == x.size(0) ? logits : logits.narrow(0, 0, x.size(0));
+  }
   // The packaged kernel up to the rows its shape is qualified for, cuBLAS above.
   if (target_tiny_ && x.size(0) <= target_tiny_->max_rows()) return target_tiny_->forward(x, weight);
   auto output = at::empty({x.size(0), weight.size(0)}, x.options().dtype(at::kFloat));

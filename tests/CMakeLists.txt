@@ -2002,6 +2002,10 @@ qvac_grid_test(qvac_grid_deepseek_v41_late_layer_smoke
   deepseek/deepseek_v41_late_layer_smoke.cpp LINK qvac_grid_checkpoint)
 add_test(NAME qvac_grid_deepseek_v41_late_layer_smoke COMMAND qvac_grid_deepseek_v41_late_layer_smoke)
 set_tests_properties(qvac_grid_deepseek_v41_late_layer_smoke PROPERTIES LABELS "cpu;deepseek")
+add_test(NAME qvac_grid_native_generation
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/integration/native_generation.py)
+set_tests_properties(qvac_grid_native_generation PROPERTIES
+  LABELS "gpu;integration;distributed;sampling" SKIP_RETURN_CODE 77 TIMEOUT 600)
 add_test(NAME qvac_grid_deepseek_v41_greedy_dp
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/integration/deepseek_v41_greedy_dp.py)
 set_tests_properties(qvac_grid_deepseek_v41_greedy_dp PROPERTIES

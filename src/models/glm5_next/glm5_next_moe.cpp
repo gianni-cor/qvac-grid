@@ -16,6 +16,15 @@
 #include <tuple>
 namespace qvac_grid {
 namespace {
+// Keep compact verification and full batches on the same FP32
+// router implementation when attention shards gather their rows.
+bool use_aten_router([[maybe_unused]] bool local_shared) {
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  return local_shared;
+#else
+  return false;
+#endif
+}
 void add_expert_mapping(ModelWeights& weights, const std::string& prefix, std::int64_t experts) {
   for (auto mapping : FusedMoE::make_expert_params_mapping("gate_proj", "down_proj", "up_proj", experts)) {
     mapping.param_name = prefix + "." + mapping.param_name;
@@ -33,7 +42,7 @@ Glm5NextMoE::Glm5NextMoE(ModelWeights& weights, const Glm5NextConfig& config,
           config.integer("n_routed_experts"),
           config.text_config().object().contains("router_fp32") &&
               config.text_config().object().at("router_fp32").boolean() ? at::kFloat : at::kBFloat16,
-          device, kernels) {
+          device, kernels, use_aten_router(local_shared_experts && backend == "humming")) {
   config.validate_tensor_parallel_size(tp);
 #ifdef QVAC_GRID_NATIVE_MOE_CUDA
   grouped_humming_ = backend == "humming" && ep_size > 1;

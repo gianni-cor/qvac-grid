@@ -89,15 +89,21 @@ bool Glm5NextAttention::should_run_indexer(const at::Tensor& carried) const {
   return indexer_ && (!is_nextn_ || !carried.defined());
 }
 Glm5NextMlaProjections Glm5NextAttention::project(const at::Tensor& hidden, bool absorbed) const {
-  auto latent = fused_a_gemm_ && hidden.size(0) >= 1 && hidden.size(0) <= 16
+  bool tiny = hidden.size(0) >= 1 && hidden.size(0) <= 16;
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  // Small prefills can share a batch with rows on either side of the
+  // tiny GEMM limit. Keep the same reduction for both.
+  if (has_forward_context() && get_forward_context().is_prefill) tiny = false;
+#endif
+  auto latent = fused_a_gemm_ && tiny
       ? at::empty({hidden.size(0), q_rank_ + kv_rank_}, hidden.options()) : fused_a_->forward(hidden);
-  if (fused_a_gemm_ && hidden.size(0) >= 1 && hidden.size(0) <= 16)
+  if (fused_a_gemm_ && tiny)
     tvm_ffi_call(fused_a_gemm_, hidden.device(), hidden, fused_a_->param("weight").data.t(), latent);
   auto q_lora = q_norm_->forward(latent.narrow(-1, 0, q_rank_));
   auto kv = kv_norm_->forward(latent.narrow(-1, q_rank_, kv_rank_));
-  auto query = absorbed && q_b_gemm_ && hidden.size(0) >= 1 && hidden.size(0) <= 16
+  auto query = absorbed && q_b_gemm_ && tiny
       ? at::empty({hidden.size(0), heads_ * q_dim_}, hidden.options()) : q_b_->forward(q_lora);
-  if (absorbed && q_b_gemm_ && hidden.size(0) >= 1 && hidden.size(0) <= 16)
+  if (absorbed && q_b_gemm_ && tiny)
     tvm_ffi_call(q_b_gemm_, hidden.device(), q_lora, q_b_->param("weight").data.t(), query);
   return {q_lora, query.view({-1, heads_, q_dim_}), kv};
 }

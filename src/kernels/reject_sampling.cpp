@@ -70,9 +70,8 @@ SplitScratch split_scratch(const at::Tensor& probs, std::int64_t tiles,
 
 std::pair<at::Tensor, at::Tensor> sample_contiguous_chain(
     const at::Tensor& candidates, const at::Tensor& target, const at::Tensor& draft,
-    const at::Tensor& uniforms, const at::Tensor& final_uniforms) {
-  // SGLang reject_sampling.py, speculative_sampling_classic_kernel with
-  // block verification off. Only the uninterrupted accepted prefix counts.
+    const at::Tensor& uniforms, const at::Tensor& final_uniforms, bool block_verification) {
+  // SGLang reject_sampling.py, speculative_sampling_classic_kernel.
   const auto batch = candidates.size(0), steps = candidates.size(1) - 1, vocab = target.size(2);
   TORCH_CHECK(steps > 0 && vocab > 0 && target.sizes() == at::IntArrayRef({batch, steps + 1, vocab}) &&
               draft.sizes() == at::IntArrayRef({batch, steps, vocab}) &&
@@ -81,10 +80,36 @@ std::pair<at::Tensor, at::Tensor> sample_contiguous_chain(
   const auto ids = candidates.narrow(1, 1, steps).unsqueeze(-1);
   const auto p = target.gather(2, ids).squeeze(-1);
   const auto q = draft.gather(2, ids).squeeze(-1);
-  const auto accept = q.gt(0) & q.le(1) & (uniforms * q).lt(p);
-  const auto count = accept.cumprod(1, at::kInt).sum(1, false, at::kInt);
+  const auto valid_q = q.gt(0) & q.le(1);
+  at::Tensor count, scale;
+  if (!block_verification) {
+    // Classic verification stops at the first rejection.
+    const auto accept = valid_q & (uniforms * q).lt(p);
+    count = accept.cumprod(1, at::kInt).sum(1, false, at::kInt);
+  } else {
+    // Block verification selects the longest accepted prefix. Its running
+    // probability also scales the target in the residual distribution.
+    count = at::zeros({batch}, candidates.options().dtype(at::kInt));
+    auto prefix = at::ones({batch}, target.options());
+    scale = prefix;
+    for (std::int64_t i = 0; i < steps; ++i) {
+      prefix = at::where(valid_q.select(1, i),
+          (prefix * p.select(1, i) / q.select(1, i)).clamp_max_(1), 0.0);
+      auto probability = prefix;
+      if (i + 1 < steps) {
+        const auto mass = (prefix.unsqueeze(1) * target.select(1, i + 1) -
+                           draft.select(1, i + 1)).clamp_min_(0).sum(1);
+        probability = at::where(prefix.gt(0) & prefix.lt(1), mass / (mass + 1 - prefix), prefix);
+      }
+      const auto accepted = uniforms.select(1, i).lt(probability);
+      count = at::where(accepted, i + 1, count);
+      scale = at::where(accepted, prefix, scale);
+    }
+  }
   const auto row = count.to(at::kLong).view({batch, 1, 1}).expand({batch, 1, vocab});
-  const auto next = target.gather(1, row).squeeze(1);
+  auto next = target.gather(1, row).squeeze(1);
+  if (block_verification)
+    next.mul_(at::where(count.lt(steps), scale, 1.0).unsqueeze(1));
   // A full acceptance uses pure target probabilities. Never index past
   // the last draft. Invalid draft probabilities have zero residual weight.
   const auto proposal = draft.gather(1, row.clamp_max(steps - 1)).squeeze(1);

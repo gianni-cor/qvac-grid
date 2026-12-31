@@ -5,6 +5,9 @@
 #include "qvac_grid/model_executor/runtime_options.h"
 #include "qvac_grid/kernels/tvm_ffi_call.h"
 
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+#include "native_shapes.h"
+#endif
 #include <c10/cuda/CUDAException.h>
 #include <cuda_runtime_api.h>
 #include <map>
@@ -12,6 +15,22 @@
 #include <tuple>
 
 namespace qvac_grid {
+at::Tensor ordered_bf16_input(const at::Tensor& input, [[maybe_unused]] std::int64_t output_width) {
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  // Narrow products can leave most SMs idle when cuBLASLt cannot split K.
+  // Keep the single-vector case on its original GEMV reduction. Turning
+  // it into a matrix product can change even FP32 logits.
+  const auto* plan = native_shapes::ordered_bf16(input.size(1), output_width);
+  if (plan && input.size(0) > 1 && input.size(0) < plan->min_rows &&
+      input.scalar_type() == at::kBFloat16 &&
+      at::globalContext().blasPreferredBackend() == at::BlasBackend::Cublaslt &&
+      at::globalContext().allowBF16ReductionCuBLAS() ==
+          at::CuBLASReductionOption::DisallowReducedPrecisionDisallowSplitK)
+    return at::constant_pad_nd(input, {0, 0, 0, plan->min_rows - input.size(0)});
+#endif
+  return input;
+}
+
 struct Bf16GemmDispatcher::Impl {
   const PackageKernels& kernels;
   using Key = std::tuple<std::int64_t, std::int64_t, std::int64_t, bool>;

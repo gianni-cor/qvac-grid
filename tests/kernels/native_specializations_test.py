@@ -59,7 +59,15 @@ class NativeSpecializations(unittest.TestCase):
                 requests.append("0 " + json.dumps(entry))
                 expected.append(None)
                 offset += len(plan["configs"])
-            self.assertGreaterEqual(offset, 390)
+            # Several row intervals may reuse one tile. Check coverage
+            # against the profiles, independent of how tiles are shared.
+            profiles = json.loads((SPECS / "native.json").read_text())["profiles"]
+            declared = {}
+            for profile in profiles:
+                humming = json.loads((SPECS / profile).read_text()).get("humming")
+                if humming:
+                    declared.update(json.loads((SPECS / humming["plans"]).read_text()))
+            self.assertEqual(offset, sum(len(p["configs"]) for p in declared.values()))
             result = subprocess.run([PROBE, out / "tuning.json"], check=True, text=True,
                                     input="\n".join(requests), capture_output=True)
             actual = [None if row == "rejected" else list(map(int, row.split()))
@@ -123,6 +131,10 @@ class NativeSpecializations(unittest.TestCase):
                     self.assertEqual({int(r[2]) for r in families["transpose_fp32"]},
                                      {s["k"] // 32 for s in shapes})
                     continue
+                for plan in json.loads((out / "plans.json").read_text()).values():
+                    self.assertFalse(any(c["use_stream_k"] for c in plan["configs"]))
+                    used = {interval[3] for interval in plan["bounds"]}
+                    self.assertEqual(used, set(range(len(plan["configs"]))))
                 self.assertNotIn("sm90_fp8_gemm_1d2d_impl", families)
                 self.assertEqual({int(r[0]) for r in families["sched::sm90_paged_mqa_logits_metadata"]},
                                  set(range(32, 1025, 32)) | {2048, 4096, 8192, 16384, 32768, 58112})
@@ -205,6 +217,7 @@ int main() {
                 ("routing", dict(slots=4097), "capacity"),
                 ("pool", dict(ordered_max_columns=1048577), "capacity"),
                 ("mhc", dict(ffn_rows=33), "mHC policy"),
+                ("mhc_prenorm", dict(splits=3), "matching column split"),
             ):
                 with self.subTest(family=family, change=change):
                     (out / "extra.json").write_text(json.dumps({family: glm[family] | change}))

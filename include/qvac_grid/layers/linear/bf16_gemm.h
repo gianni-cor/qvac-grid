@@ -7,6 +7,10 @@
 namespace qvac_grid {
 class PackageKernels;
 
+// Pad only the row dimension of a no-split-K projection. Consumers must
+// discard extra output rows before normalization, routing or cache writes.
+at::Tensor ordered_bf16_input(const at::Tensor& input, std::int64_t output_width);
+
 // UnquantizedLinearMethod's default SM10x CuTe DSL dispatch. Selection and
 // tactics come from the runner in the compile sidecar.
 class Bf16GemmDispatcher final {

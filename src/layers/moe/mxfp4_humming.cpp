@@ -658,7 +658,16 @@ StandardCombineInput Mxfp4HummingMoEMethod::grouped_experts(const at::Tensor& hi
   // Graphs require fixed allocation sizes and never read the counter back;
   // a breakable graph's eager launch (a defined destination) always does.
   std::optional<std::int64_t> exact_rows;
-  if (experts < config_.num_experts && (destination.defined() || !get_is_capture_mode())) {
+  bool pack = destination.defined() || !get_is_capture_mode();
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  // For small native NVFP4 launches use the graph allocation policy.
+  // Kernels consume the live offsets on device, avoiding a host wait
+  // for every layer. Keep exact allocations for large or broken graphs.
+  if (!destination.defined() && format_ == Format::nvfp4 &&
+      !expert_parallel_packs_prefill(config_, slots, hidden.element_size(), l2_cache_bytes_))
+    pack = false;
+#endif
+  if (experts < config_.num_experts && pack) {
     cudaStreamCaptureStatus capture;
     C10_CUDA_CHECK(cudaStreamIsCapturing(c10::cuda::getCurrentCUDAStream(device_), &capture));
     if (capture == cudaStreamCaptureStatusNone) {

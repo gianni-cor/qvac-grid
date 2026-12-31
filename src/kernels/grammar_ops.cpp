@@ -1,3 +1,6 @@
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+#include "qvac_grid/kernels/native_sampling.h"
+#endif
 #include "qvac_grid/kernels/grammar_ops.h"
 #include "qvac_grid/kernels/package_kernels.h"
 
@@ -34,6 +37,9 @@ void apply_token_bitmask_inplace(at::Tensor& logits, const at::Tensor& bitmask,
       logits.size(1) > std::numeric_limits<std::int32_t>::max())
     throw std::invalid_argument("invalid grammar bitmask inputs");
   const c10::cuda::CUDAGuard guard(logits.device());
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  native_moe::apply_token_mask(logits, bitmask);
+#else
   int sm_count = 0;
   if (cudaDeviceGetAttribute(&sm_count, cudaDevAttrMultiProcessorCount,
                             kernels.device_index()) != cudaSuccess || sm_count <= 0)
@@ -50,6 +56,7 @@ void apply_token_bitmask_inplace(at::Tensor& logits, const at::Tensor& bitmask,
           ", 'num_stages': 3, 'debug': False, 'instrumentation_mode': ''}",
       {static_cast<std::uint32_t>(sm_count), 1, 1},
       c10::cuda::getCurrentCUDAStream(logits.get_device()).stream());
+#endif
 }
 
 }  // namespace qvac_grid

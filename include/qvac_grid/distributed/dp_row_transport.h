@@ -14,7 +14,7 @@ class PackageKernels;
 // transport (AGENTS.md section 3) keeps every bit of both:
 // - all_gather: the pinned NVLink pull all-gather (multicast stores into a
 //   symmetric buffer this transport owns), pure data movement;
-// - gather_packed: direct multicast of disjoint SUM_LEN verification rows;
+// - gather_packed: direct multicast of disjoint SUM_LEN prefill or verification rows;
 // - reduce_scatter: the reduce-scatter half of the custom all-reduce's
 //   2shot_pull, run only when all_reduce_sum would run that 2shot_pull
 //   (NcclGroup::custom_two_shot_pull_multicast), so each rank's rows equal
@@ -54,7 +54,8 @@ class DpRowTransport {
   virtual std::optional<std::array<at::Tensor, 4>> all_gather(void* kernel,
                                                               const std::array<at::Tensor, 4>& columns,
                                                               std::int64_t by_group = -1) = 0;
-  // Compact verification packs the live prefix of each slot in rank order.
+  // Pack the live prefix of each slot in rank order. An idle prefill
+  // shard supplies a zero-row tensor and participates in the collective.
   // Device counts may change on replay. The returned view has the same
   // lifetime as all_gather. Decline if direct multicast is unavailable.
   virtual std::optional<at::Tensor> gather_packed(const at::Tensor&, const at::Tensor&,

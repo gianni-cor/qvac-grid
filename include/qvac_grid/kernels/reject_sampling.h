@@ -9,7 +9,8 @@ class PackageKernels;
 // candidate is the anchor. Return the accepted draft count and bonus ID.
 std::pair<at::Tensor, at::Tensor> sample_contiguous_chain(
     const at::Tensor& candidates, const at::Tensor& target, const at::Tensor& draft,
-    const at::Tensor& uniforms, const at::Tensor& final_uniforms);
+    const at::Tensor& uniforms, const at::Tensor& final_uniforms,
+    bool block_verification = false);
 
 // Borrowed tensors for the speculative rejection-sampling kernels.
 // predict/index/count are caller-owned scratch, overwritten by each launch.
