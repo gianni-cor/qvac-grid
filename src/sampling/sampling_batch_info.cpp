@@ -163,6 +163,62 @@ void SamplingBatchInfo::apply_logits_bias(at::Tensor& logits,
   if (logit_bias.defined()) logits.add_(logit_bias);
 }
 
+// Row j predicts the token after candidates[0..j]. Advance private copies
+// of the gathered state so rejected proposals never enter the next round.
+void SamplingBatchInfo::apply_chain_penalties(at::Tensor& logits, const at::Tensor& candidates,
+                                             const PackageKernels& kernels) const {
+  if (chain_prefix_lengths.empty()) return;
+  TORCH_CHECK(candidates.dim() == 2 && candidates.size(0) == size() &&
+              logits.dim() == 2 && logits.size(0) == candidates.numel() &&
+              logits.size(1) == vocab_size && chain_prefix_lengths.size() == params.size());
+  const auto tokens = candidates.to(at::kLong);
+  const auto width = tokens.size(1);
+  auto rows = logits.view({size(), width, vocab_size});
+  auto values = [&](auto member) {
+    std::vector<float> host;
+    for (auto* p : params) host.push_back(p->*member);
+    return to_device_async(host, at::kFloat, logits.device()).view({size(), 1});
+  };
+  using Params = ResolvedSamplingParameters;
+  at::Tensor frequency, presence, scaling, increment, present, scale;
+  if (penalties.frequency.defined()) {
+    frequency = penalties.frequency.clone();
+    increment = values(&Params::frequency_penalty);
+  }
+  if (penalties.presence.defined()) {
+    presence = penalties.presence.clone();
+    present = values(&Params::presence_penalty);
+  }
+  if (penalties.scaling.defined()) {
+    scaling = penalties.scaling.clone();
+    scale = values(&Params::repetition_penalty);
+  }
+  at::Tensor remaining;
+  if (penalties.min_new.defined()) {
+    std::vector<std::int64_t> host;
+    for (std::size_t i = 0; i < params.size(); ++i)
+      host.push_back(static_cast<std::int64_t>(params[i]->min_new_tokens) - chain_prefix_lengths[i]);
+    remaining = to_device_async(host, at::kLong, logits.device()).view({size(), 1});
+  }
+  for (std::int64_t j = 0; j < width; ++j) {
+    auto ids = tokens.narrow(1, j, 1);
+    auto row = rows.select(1, j);
+    if (frequency.defined() || presence.defined() || remaining.defined()) {
+      auto additive = at::zeros({size(), vocab_size}, logits.options().dtype(at::kFloat));
+      if (frequency.defined()) additive.sub_(frequency.scatter_add_(1, ids, increment));
+      if (remaining.defined()) additive.add_(at::where(remaining > j + 1, penalties.min_new, 0.0));
+      if (presence.defined()) additive.sub_(presence.scatter_(1, ids, present));
+      row.add_(additive);
+    }
+    if (scaling.defined()) {
+      scaling.scatter_(1, ids, scale);
+      auto contiguous = row.contiguous();
+      apply_scaling_penalties(contiguous, scaling, kernels);
+      if (!contiguous.is_same(row)) row.copy_(contiguous);
+    }
+  }
+}
+
 void SamplingBatchInfo::apply_penalties_and_bias(at::Tensor& logits, std::int64_t repeat,
                                                  const PackageKernels& kernels) const {
   if (repeat < 1 || logits.size(0) != size() * repeat || logits.size(1) != vocab_size)

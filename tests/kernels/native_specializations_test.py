@@ -165,6 +165,23 @@ class NativeSpecializations(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "MQA head count"):
                 generate(root, root)
 
+    def test_device_prefix_intersections(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shutil.copytree(SPECS, root, dirs_exist_ok=True)
+            path = root / "native.json"
+            spec = json.loads(path.read_text())
+            base = spec["devices"][0]
+            specific = base | dict(device_prefix=base["device_prefix"] + " 80GB")
+            for pair in ([specific, base], [base, specific]):
+                path.write_text(json.dumps(spec | dict(devices=pair)))
+                with self.assertRaisesRegex(ValueError, "overlapping prefixes"):
+                    generate(root, root)
+            for other in (specific | dict(sms=114),
+                          specific | dict(device_prefix="different"), specific | dict(plans=[])):
+                path.write_text(json.dumps(spec | dict(devices=[base, other])))
+                generate(root, root)
+
     def test_multiple_variants(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)

@@ -382,9 +382,13 @@ void DSATokenToKVPool::compress_index_decode(const PackageKernels& kernels, std:
     throw std::invalid_argument("DSA compression decode requires contiguous physical int32 block tables");
   if (!n) return;
   const c10::cuda::CUDAGuard guard(key.device());
-  const auto& d = descriptor(); const auto& buf = get_index_k_with_scale_buffer(id);
+  const auto& buf = get_index_k_with_scale_buffer(id);
   const auto& tk = compress_tail_k(id); const auto& ts = compress_tail_score(id);
   auto k = key.contiguous(), s = score.contiguous(), a = ape.contiguous();
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  native_moe::pool_decode(tk, ts, k, s, req, pos, seq, loc, tables, a, buf, round_scale);
+#else
+  const auto& d = descriptor();
   TritonLaunchArgs args;
   args.pointer(buf.view(at::kFloat8_e4m3fn)).pointer(buf.view(at::kFloat)).pointer(tk).pointer(ts)
       .pointer(k).pointer(s).pointer(a).pointer(tables).pointer(req).pointer(pos).pointer(seq).pointer(loc)
@@ -396,5 +400,6 @@ void DSATokenToKVPool::compress_index_decode(const PackageKernels& kernels, std:
       .constexpr_bool(round_scale).constexpr_int(128).constexpr_int(d.index_page_size());
   kernels.launch_triton(kModule + "_kpool_decode_update_and_maybe_write_cache_kernel", args, kOptions,
       {static_cast<std::uint32_t>(n), 1, 1}, stream(key));
+#endif
 }
 }  // namespace qvac_grid

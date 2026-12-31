@@ -17,7 +17,7 @@ class Glm5NextAttention final {
       const at::Device&, LinearParallelGroup = {}, bool is_nextn = false);
   // The draft owns indexer weights even though it normally reuses MTP carry.
   bool should_run_indexer(const at::Tensor& carried_topk = {}) const;
-  Glm5NextMlaProjections project(const at::Tensor&, bool absorbed = true) const;
+  Glm5NextMlaProjections project(const at::Tensor&, bool absorbed = true, std::int64_t verify_width = 0) const;
   at::Tensor absorb_query(const at::Tensor&) const;
   at::Tensor expand_kv(const at::Tensor&) const;
   at::Tensor output_projection(const at::Tensor&, bool absorbed) const;

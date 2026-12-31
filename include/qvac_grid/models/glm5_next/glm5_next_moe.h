@@ -6,6 +6,7 @@
 #include "qvac_grid/layers/quantization/modelopt_quant.h"
 #include <c10/cuda/CUDAStream.h>
 #include <optional>
+#include <span>
 #include <utility>
 namespace qvac_grid {
 // Rank-local MoE of a GLM5-Next layer. The caller owns TP reduction.
@@ -25,7 +26,7 @@ class Glm5NextMoE {
   [[nodiscard]] bool local_shared() const noexcept { return local_shared_; }
   [[nodiscard]] at::Tensor shared(const at::Tensor& x) const { return shared_experts_->forward(x); }
   // Router and routed experts, without the shared expert.
-  [[nodiscard]] at::Tensor routed(const at::Tensor& x);
+  [[nodiscard]] at::Tensor routed(const at::Tensor& x, std::span<const std::int64_t> vector_rows = {});
   // Rows quantized as the routed experts quantize them, and the experts their
   // router picked (int32 ids, fp32 weights with the routed scale): what a large
   // gather moves in place of the BF16 rows.

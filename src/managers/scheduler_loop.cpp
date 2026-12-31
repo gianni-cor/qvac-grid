@@ -974,6 +974,7 @@ public:
     // Its BatchedPenalizerOrchestrator row while it holds a request slot
     // (-1: no penalizer required).
     std::int64_t penalty_row = -1;
+    std::size_t penalized_outputs = 0;
     // The stop tokens min_new_tokens masks.
     std::vector<std::int64_t> min_new_stop_ids;
     // The epoch whose batch produced its newest output token, and its output
@@ -2057,6 +2058,7 @@ public:
     runtime.placed = 0;
     // The request joins the running batch with fresh penalizer rows (a
     // retracted request starts over).
+    runtime.penalized_outputs = 0;
     runtime.penalty_row =
         penalizers_->prepare(runtime.sampling, runtime.min_new_stop_ids);
     // PrefillAdder locked the matched node when it admitted the request (the
@@ -2695,12 +2697,51 @@ public:
     return input;
   }
 
+  // The anchor is already on device, including for a pending prefill. Count
+  // only tokens before it here. A pending verify may have accepted multiple
+  // tokens that have not yet been appended to the request.
+  std::vector<std::int64_t> accumulate_chain_prefix(const std::vector<ReqPtr>& rows) {
+    std::vector<std::int64_t> lengths, slots, ids;
+    std::vector<SpeculativeModelOutput> pending;
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+      const auto& req = rows[i];
+      auto& runtime = runtimes_.at(req->rid);
+      if (runtime.penalty_row < 0) continue;
+      if (lengths.empty()) lengths.resize(rows.size());
+      const auto& history = req->output_ids;
+      std::span<const std::uint32_t> extra;
+      if (pending_speculative_) {
+        auto& step = *pending_speculative_;
+        const auto it = std::find(step.step_reqs.begin(), step.step_reqs.end(), req);
+        if (it != step.step_reqs.end()) {
+          if (pending.empty())
+            pending = worker_->peek_speculative_step(step.step, collect_requests(step.step_reqs));
+          extra = pending.at(it - step.step_reqs.begin()).token_ids;
+        }
+      }
+      const bool pending_anchor = pending_extend_ &&
+          std::find(pending_extend_->sample_reqs.begin(), pending_extend_->sample_reqs.end(), req)
+              != pending_extend_->sample_reqs.end();
+      const auto total = history.size() + extra.size();
+      const auto prefix = total && !pending_anchor ? total - 1 : total;
+      lengths[i] = prefix;
+      for (auto j = runtime.penalized_outputs; j < prefix; ++j) {
+        slots.push_back(runtime.penalty_row);
+        ids.push_back(j < history.size() ? history[j] : extra[j - history.size()]);
+      }
+      runtime.penalized_outputs = prefix;
+    }
+    if (!slots.empty()) penalizers_->cumulate_output_tokens(slots, ids);
+    return lengths;
+  }
+
   std::unique_ptr<SamplingBatchInfo>
   step_sampling_info(const std::vector<ReqPtr> &rows) {
-    // A verify step uses the same host-visible Req token as a decode step.
-    // Speculative collection already follows its next
-    // launch; the legacy round path's extra history lag would delay it twice.
-    cumulate_penalty_output_tokens(rows);
+    std::vector<std::int64_t> prefix;
+    if (speculative_algorithm_ == "DFLASH" || speculative_algorithm_ == "DSPARK")
+      prefix = accumulate_chain_prefix(rows);
+    else
+      cumulate_penalty_output_tokens(rows);
     std::vector<SamplingRow> sampling_rows;
     for (const auto &req : rows) {
       auto &runtime = runtimes_.at(req->rid);
@@ -2710,8 +2751,10 @@ public:
       row.sampling_seed = req->sampling_seed;
       sampling_rows.push_back(row);
     }
-    return std::make_unique<SamplingBatchInfo>(sampling_rows, info_.vocab_size,
+    auto sampling = std::make_unique<SamplingBatchInfo>(sampling_rows, info_.vocab_size,
         device_, penalizers_.get(), deterministic_inference_);
+    sampling->chain_prefix_lengths = std::move(prefix);
+    return sampling;
   }
 
   // Phase one of result processing advances only the grammar, once. Host KV,

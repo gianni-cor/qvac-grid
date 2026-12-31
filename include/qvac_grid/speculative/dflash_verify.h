@@ -18,10 +18,11 @@ struct DFlashVerifySamplingInfo {
   // Effective mask state is explicit: build_grammar_vocab_mask may clear a
   // prefill mask before this fallback, including when penalties still need it.
   std::function<void(at::Tensor&, bool has_grammar_mask)> apply_logits_bias;
+  const SamplingBatchInfo* chain_sampling = nullptr;
 };
 
-// Forward-only scheduler snapshot, after the worker has rebuilt/cleared the
-// prefill grammar mask. Neither additive nor scaling snapshot fields are read.
+// Forward-only bias snapshot. The worker attaches the borrowed chain state
+// separately when the request needs candidate-dependent penalties.
 DFlashVerifySamplingInfo dflash_verify_sampling_snapshot(const SamplingBatchInfo&);
 
 void apply_dflash_verify_logits_adjustments(at::Tensor& next_token_logits,

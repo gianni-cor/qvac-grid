@@ -1,6 +1,9 @@
 #include "qvac_grid/kernels/native_gdn.h"
+#include "qvac_grid/kernels/autotune_table.h"
+#include "qvac_grid/layers/attention/kda_kernel_dispatcher.h"
 #include "qvac_grid/kernels/native_moe.h"
 #include "qvac_grid/kernels/native_sampling.h"
+#include "qvac_grid/sampling/sampling_batch_info.h"
 #include "qvac_grid/layers/attention/linear_attn_backend.h"
 #include "qvac_grid/kernels/topk_ops.h"
 #include "qvac_grid/kernels/tvm_ffi_call.h"
@@ -16,6 +19,38 @@
 #include "qvac_grid/model_loader/kernel_manifest.h"
 namespace {
 using namespace qvac_grid::native_moe;
+void check_chain_penalties(const qvac_grid::PackageKernels& kernels) {
+  using namespace qvac_grid;
+  const auto device = at::Device(at::kCUDA, 0);
+  ResolvedSamplingParameters active, neutral;
+  active.frequency_penalty = 0.75f;
+  active.presence_penalty = -0.5f;
+  active.repetition_penalty = 1.3f;
+  active.min_new_tokens = 4;
+  BatchedPenalizerOrchestrator state(16, device);
+  const std::int64_t stop[] = {7};
+  const std::int64_t slots[] = {state.prepare(active, stop)};
+  const std::int64_t previous[] = {3};
+  state.cumulate_output_tokens(slots, previous);
+  SamplingRow batch[] = {{&active, slots[0]}, {&neutral, -1}};
+  SamplingBatchInfo info(batch, 16, device, &state, false);
+  info.chain_prefix_lengths = {1, 0};
+  auto candidates = at::tensor({3, 5, 3, 6, 1, 1, 1, 1}, at::kLong).view({2, 4});
+  auto raw = at::randn({8, 16}, at::TensorOptions().device(device));
+  auto actual = raw.clone();
+  info.apply_chain_penalties(actual, candidates.to(device), kernels);
+  // A second verification of the same prefix must see no rejected drafts.
+  auto replay = raw.clone();
+  info.apply_chain_penalties(replay, candidates.to(device), kernels);
+  TORCH_CHECK(actual.equal(replay));
+  for (int j = 0; j < 4; ++j) {
+    const std::int64_t next[] = {candidates[0][j].item<std::int64_t>()};
+    state.cumulate_output_tokens(slots, next);
+    auto expected = raw.view({2, 4, 16}).select(1, j).contiguous();
+    SamplingBatchInfo(batch, 16, device, &state, false).apply_logits_bias(expected, kernels);
+    TORCH_CHECK(actual.view({2, 4, 16}).select(1, j).equal(expected), "chain position ", j);
+  }
+}
 void check_ordered_projections(const qvac_grid::PackageKernels& kernels) {
   qvac_grid::ModelWeights weights;
   const auto device = at::Device(at::kCUDA, 0);
@@ -382,19 +417,42 @@ int main(int argc, char** argv) try {
     auto spec = at::zeros_like(buf);
     pool_commit(tk, ts, k, s, requests, ws, first, loc, at::ones({8}, i64), {}, ape, spec, 8, true);
     compare("pool_commit", spec, buf);
+    auto decoded = at::zeros_like(buf);
+    auto tail_k = at::zeros({2, 4, 128}, b), tail_s = at::zeros_like(tail_k);
+    for (int i = 0; i < 8; ++i) {
+      pool_decode(tail_k, tail_s, k.slice(0, i, i+1), s.slice(0, i, i+1), requests,
+                  at::full_like(requests, i), at::full_like(ws, i+1), at::ones_like(requests),
+                  pages.slice(0, 0, 1), ape, decoded, true);
+    }
+    compare("pool_decode", decoded, buf);
+    compare("pool_decode_tail", tail_k[1], k.slice(0, 4));
   }
   {
     auto i32 = f.dtype(at::kInt), i64 = f.dtype(at::kLong);
+    auto conv = at::randn({3, 5, 33}, b), ssm = at::randn({3, 5, 65536}, f);
+    auto conv_expected = conv.clone(), temporal = ssm.clone();
+    track_mamba(conv, ssm, at::tensor({1, 2, -1}, i32), at::tensor({1, 0, 1}, i32).to(at::kBool),
+                at::tensor({3, 4, 2}, i64), 3);
+    conv_expected.select(1, 3).copy_(conv_expected.select(1, 1));
+    temporal.select(1, 3).copy_(temporal.select(1, 1));
+    TORCH_CHECK(conv.equal(conv_expected) && ssm.equal(temporal));
     auto seq = at::tensor({5, 128}, i32), req = at::tensor({1, 0}, i64);
     auto full = at::empty_like(seq), cu = at::empty({3}, i32);
     auto table = at::arange(512, i32).view({2, 256});
     auto pages = at::zeros({16, 256}, i32), real = at::zeros({16, 4}, i32);
     auto expanded = at::empty({16}, i32), dsa = at::empty_like(expanded), sum = at::empty({17}, i32);
-    dsa_verify(seq, req, table, full, cu, pages, expanded, dsa, sum, real, 2, 8, 4, 64, 2);
+    dsa_pooled_metadata(seq, req, table, full, cu, pages, expanded, dsa, sum, real, 2, 8, 4, 64, 2, true);
     compare("verify_cu", cu, at::tensor({0, 13, 149}, i32));
     compare("verify_real", real[8], at::arange(4, i32));
     compare("verify_tail", dsa.slice(0, 8), at::tensor({65, 66, 67, 64, 65, 66, 67, 64}, i32));
     compare("verify_indptr", sum.slice(0, 1), dsa.cumsum(0));
+    seq = at::tensor({0, 131}, i32);
+    dsa_pooled_metadata(seq, req, table, full, cu, pages, expanded, dsa, sum, real, 2, 1, 4, 64, 2, false);
+    compare("decode_lengths", expanded.slice(0, 0, 2), seq);
+    compare("decode_cu", cu, at::tensor({0, 0, 131}, i32));
+    compare("decode_tail", dsa.slice(0, 0, 2), at::tensor({0, 67}, i32));
+    compare("decode_indptr", sum.slice(0, 0, 3), at::tensor({0, 0, 67}, i32));
+    compare("decode_real", real[1], at::arange(4, i32));
     auto lens = at::tensor({6, 7, 3, 4}, i32);
     auto requests = at::tensor({1, 1, 0, 0}, i64), valid = at::tensor({0, 3}, i64);
     auto map = at::arange(512, i64) + 100, loc = at::tensor({4, 6, 8, 10}, i64);
@@ -691,6 +749,35 @@ int main(int argc, char** argv) try {
         qvac_grid::KernelManifest::from_file(dir + "/manifest.json"), dir);
     qvac_grid::PackageKernels kernels(package, 0);
     check_ordered_projections(kernels);
+    check_chain_penalties(kernels);
+    {
+      // Straddle the native chunked-solve threshold in one packed batch.
+      // Compare the entire output and the FP32 state with each request alone.
+      constexpr int h = 2, d = 128;
+      const auto chunk = qvac_grid::native_shapes::kda(d, h)->chunk_tokens;
+      const std::vector<std::int64_t> lengths{1, 3 * chunk + 1, chunk - 1};
+      const auto n = lengths[0] + lengths[1] + lengths[2];
+      auto q = at::randn({1, n, h, d}, b), k = at::randn_like(q), v = at::randn_like(q);
+      auto a = at::randn({n, h * d}, b), beta = at::randn({n, h}, b);
+      auto al = at::zeros({h}, f), dt = at::zeros({h, d}, f);
+      auto state = at::randn({3, h, d, d}, f), ref = state.clone();
+      auto slots = at::tensor({2, 0, 1}, f.dtype(at::kInt));
+      qvac_grid::KDAKernelDispatcher dispatcher(kernels);
+      qvac_grid::AutotuneTable tuning(qvac_grid::json::parse("{}"));
+      auto batch = qvac_grid::GatedDeltaBatch::extend(lengths, {0, 0, 0}, slots);
+      auto packed = dispatcher.extend(tuning, q, k, v, a, beta, al, dt, state, batch, -5.).output;
+      std::int64_t first = 0;
+      for (std::size_t i = 0; i < lengths.size(); ++i) {
+        const auto count = lengths[i];
+        auto single = qvac_grid::GatedDeltaBatch::extend({count}, {0}, slots.narrow(0, i, 1));
+        auto expected = dispatcher.extend(tuning, q.narrow(1, first, count), k.narrow(1, first, count),
+            v.narrow(1, first, count), a.narrow(0, first, count), beta.narrow(0, first, count),
+            al, dt, ref, single, -5.).output;
+        TORCH_CHECK(at::equal(packed.narrow(1, first, count), expected), "packed KDA output changed");
+        first += count;
+      }
+      TORCH_CHECK(at::equal(state, ref), "packed KDA state changed");
+    }
     if (kernels.find_jit_module("gptq_marlin_bf16_t").size() &&
         kernels.find_jit_module("dsa_kpool_topk_512").size()) {
       // Narrow shared experts split the reduction over multiple CTAs.

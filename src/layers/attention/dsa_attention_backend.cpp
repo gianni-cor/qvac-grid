@@ -304,11 +304,11 @@ void DsaAttentionBackend::update_fused_graph_metadata(const PackageKernels& kern
     if (extend) m.static_extend_seq_lens = at::full({b.batch_size}, n, m.full_cache_seqlens.options());
   }
 #ifdef QVAC_GRID_NATIVE_MOE_CUDA
-  if (verify) {
-    native_moe::dsa_verify(b.seq_lens, b.req_pool_indices, requests.req_to_token(),
+  if (!extend) {
+    native_moe::dsa_pooled_metadata(b.seq_lens, b.req_pool_indices, requests.req_to_token(),
         m.full_cache_seqlens, m.full_cu_seqlens_k, ix.page_table_1, m.expanded_seq_lens,
         m.cache_seqlens_int32, m.cu_seqlens_k, ix.real_page_table, b.batch_size, n,
-        d.index_kpool, topk, splits);
+        d.index_kpool, topk, splits, verify);
   } else
 #endif
   {

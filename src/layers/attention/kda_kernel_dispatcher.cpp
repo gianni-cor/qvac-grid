@@ -1,5 +1,6 @@
 #ifdef QVAC_GRID_NATIVE_MOE_CUDA
 #include "qvac_grid/kernels/native_moe.h"
+#include "native_shapes.h"
 #endif
 #include "qvac_grid/layers/attention/kda_kernel_dispatcher.h"
 #include "qvac_grid/kernels/autotune_table.h"
@@ -315,9 +316,38 @@ KDAOutput KDAKernelDispatcher::extend(const AutotuneTable& tuning,
 #ifdef QVAC_GRID_NATIVE_MOE_CUDA
   {
     auto output = at::empty(v.sizes(), v.options());
-    native_moe::kda(q, k, v, a.reshape({T,H*K}), b.reshape({T,H}), al, dt, state,
-        batch.cache_indices, batch.query_start_loc, output, lower.has_value(), lower.value_or(0),
-        {}, {}, {}, {}, {}, {}, track, track.defined() ? track_idx.to(at::kLong) : at::Tensor());
+    const auto gate = a.reshape({T,H*K}), beta = b.reshape({T,H});
+    // A long prompt must not move a shorter neighbour from the serial
+    // recurrence to the chunked solve (or vice versa). Launch each run
+    // of compatible requests together, preserving their state slots.
+    const auto* policy = native_shapes::kda(K, H);
+    const auto& lengths = batch.extend_lens_cpu;
+    if (policy && lower && !track.defined() && lengths.size() > 1 &&
+        batch.max_extend_len >= policy->chunk_tokens &&
+        (T > policy->max_tokens || *std::min_element(lengths.begin(), lengths.end()) < policy->chunk_tokens)) {
+      auto chunked = [&](std::int64_t n) {
+        return n >= policy->chunk_tokens && n <= policy->max_tokens;
+      };
+      std::int64_t start = 0;
+      for (std::size_t i = 0; i < lengths.size();) {
+        std::size_t end = i + 1;
+        std::int64_t n = lengths[i];
+        while (end < lengths.size() && chunked(lengths[end]) == chunked(lengths[i]) &&
+               n + lengths[end] <= policy->max_tokens) n += lengths[end++];
+        auto offsets = batch.query_start_loc.narrow(0, i, end - i + 1);
+        if (start) offsets = offsets - start;
+        native_moe::kda(q.narrow(1,start,n), k.narrow(1,start,n), v.narrow(1,start,n),
+            gate.narrow(0,start,n), beta.narrow(0,start,n), al, dt, state,
+            batch.cache_indices.narrow(0,i,end-i), offsets, output.narrow(1,start,n),
+            true, *lower, {}, {}, {}, {}, {}, {}, {}, {});
+        start += n;
+        i = end;
+      }
+    } else {
+      native_moe::kda(q, k, v, gate, beta, al, dt, state,
+          batch.cache_indices, batch.query_start_loc, output, lower.has_value(), lower.value_or(0),
+          {}, {}, {}, {}, {}, {}, track, track.defined() ? track_idx.to(at::kLong) : at::Tensor());
+    }
     return {output, {}};
   }
 #endif

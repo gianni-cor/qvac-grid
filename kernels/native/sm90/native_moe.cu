@@ -1525,6 +1525,20 @@ __global__ void assemble(Pool a, const I* req, const int* old, const I* src, con
   if (dest < 0 || dest / 64 >= rows || req[b] < 0 || req[b] >= a.requests) return;
   compress(a, req[b], base[b], old[b], src[b], ape, pool, buf + dest / 64 * pitch, dest % 64, round);
 }
+__global__ void decode_pool(Pool a, const I* req, const I* positions, const int* seq,
+                            const I* cache, const int* pages, I cols, const float* ape, int pool,
+                            unsigned char* buf, I pitch, I rows, bool round) {
+  const I b = blockIdx.x, r = req[b], pos = positions[b];
+  if (!cache[b] || r < 0 || r >= a.requests || pos < 0 || pos >= seq[b]) return;
+  a.put(r, pos, b);
+  if ((pos + 1) % pool) return;
+  // Each thread reads only its own channel of the tail. As in plan(), a
+  // compressed page spans pool consecutive physical token pages.
+  const I id = pos / pool;
+  const int page = pages[b * cols + min(id / 64 * pool, cols - 1)];
+  if (page < 0 || page / pool >= rows) return;
+  compress(a, r, pos + 1 - pool, pool, 0, ape, pool, buf + (page / pool) * pitch, id % 64, round);
+}
 __global__ void commit_pool(Pool a, const I* req, const int* start, const int* base, const I* loc,
                             const I* cache, const int* effective, const float* ape, int pool,
                             unsigned char* buf, I pitch, I rows, int width, int groups, bool round) {
@@ -1604,6 +1618,19 @@ void pool_extend(const Tensor& tk, const Tensor& ts, const Tensor& k, const Tens
                                                old.data_ptr<int>(), src.data_ptr<I>(), base.data_ptr<int>(),
                                                ape.data_ptr<float>(), ape.size(0), pool_buffer(buf, ape.size(0)),
                                                buf.size(1), buf.size(0), loc.data_ptr<I>(), round);
+  C10_CUDA_KERNEL_LAUNCH_CHECK();
+}
+
+void pool_decode(const Tensor& tk, const Tensor& ts, const Tensor& k, const Tensor& s,
+                 const Tensor& req, const Tensor& positions, const Tensor& seq, const Tensor& cache,
+                 const Tensor& pages, const Tensor& ape, const Tensor& buf, bool round) {
+  const auto n = req.numel();
+  TORCH_CHECK(k.size(0) == n && positions.numel() == n && seq.numel() == n && cache.numel() == n &&
+              pages.size(0) == n && pages.size(1) > 0 && pages.is_contiguous());
+  decode_pool<<<n, 128, 0, stream(k)>>>(
+      pool_data(tk, ts, k, s, ape.size(0)), req.data_ptr<I>(), positions.data_ptr<I>(), seq.data_ptr<int>(),
+      cache.data_ptr<I>(), pages.data_ptr<int>(), pages.size(1), ape.data_ptr<float>(), ape.size(0),
+      pool_buffer(buf, ape.size(0)), buf.size(1), buf.size(0), round);
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
@@ -2313,6 +2340,48 @@ void kda(const Tensor& q, const Tensor& k, const Tensor& v, const Tensor& a, con
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
+namespace {
+// A graph replay can change both the active rows and their checkpoint slots.
+// Address each packed [layer, slot] with 64-bit offsets, regardless of dtype.
+__global__ void track_rows(unsigned char* conv, unsigned char* ssm, Indices slots, const bool* mask,
+                           const I* targets, I batch, I capacity, I conv_bytes, I ssm_bytes) {
+  const I b = blockIdx.y % batch;
+  if (!mask[b]) return;
+  const I src = slots[b], dst = targets[b];
+  if (src < 0 || src >= capacity || dst < 0 || dst >= capacity || src == dst) return;
+  const I layer = blockIdx.y / batch;
+  const bool temporal = blockIdx.x & 1;
+  const I bytes = temporal ? ssm_bytes : conv_bytes;
+  auto* base = (temporal ? ssm : conv) + layer * capacity * bytes;
+  const I start = (blockIdx.x / 2) * blockDim.x + threadIdx.x;
+  const I step = (gridDim.x / 2) * blockDim.x;
+  if (bytes % sizeof(uint4) == 0) {
+    auto* words = reinterpret_cast<uint4*>(base);
+    const I n = bytes / sizeof(uint4);
+    for (I j = start; j < n; j += step) words[dst*n+j] = words[src*n+j];
+  } else {
+    for (I j = start; j < bytes; j += step) base[dst*bytes+j] = base[src*bytes+j];
+  }
+}
+}  // namespace
+
+void track_mamba(const Tensor& conv, const Tensor& ssm, const Tensor& slots, const Tensor& mask,
+                 const Tensor& targets, std::int64_t batch) {
+  const c10::cuda::CUDAGuard guard(conv.device());
+  same_device(conv, {&ssm, &slots, &mask, &targets});
+  const I layers = conv.size(0), capacity = conv.size(1);
+  TORCH_CHECK(batch > 0 && layers > 0 && capacity > 0 && layers * batch <= 65535 &&
+              ssm.size(0) == layers && ssm.size(1) == capacity && conv.is_contiguous() &&
+              ssm.is_contiguous() && slots.numel() >= batch && mask.numel() >= batch &&
+              targets.numel() >= batch);
+  const I a = conv.nbytes() / (layers * capacity), b = ssm.nbytes() / (layers * capacity);
+  const I blocks = std::clamp<I>((std::max(a, b) + 32767) / 32768, 1, 128);
+  track_rows<<<dim3(2 * blocks, layers * batch), 256, 0, stream(conv)>>>(
+      static_cast<unsigned char*>(conv.data_ptr()), static_cast<unsigned char*>(ssm.data_ptr()),
+      Indices(slots), mask.data_ptr<bool>(), targets.data_ptr<I>(), batch, capacity, a, b);
+  C10_CUDA_KERNEL_LAUNCH_CHECK();
+}
+
 void kda_conv(const Tensor& x, const Tensor& w, const Tensor& state, const Tensor& slots,
               const Tensor& windows, const Tensor& scratch, const Tensor& out, int steps) {
   const c10::cuda::CUDAGuard guard(x.device());
@@ -2371,16 +2440,17 @@ void gated_norm(const Tensor& x, const Tensor& g, const Tensor& w, float eps, bo
 namespace {
 // Verify-mode sequence scans and physical-page metadata. Grid bounds
 // stay fixed under graph replay, while lengths live on the device.
-__global__ void verify_tables(const int* seq, const I* requests, const int* table, int* full, int* cu,
+__global__ void pooled_tables(const int* seq, const I* requests, const int* table, int* full, int* cu,
                               int* pages, int* expanded, int* dsa, int* sum, int* real, int batch, int n,
                               int width, int pool, int topk, int splits, I stride, I req_stride, I pitch,
-                              I page_stride, I real_stride, I max_request) {
+                              I page_stride, I real_stride, I max_request, bool verify) {
   if (!blockIdx.x) {
     if (threadIdx.x) return;
     cu[0] = sum[0] = 0;
     int a = 0, b = 0;
     for (int i = 0; i < batch; ++i) {
-      int base = seq[i * stride];
+      // Verify supplies the prefix length. Decode already includes its one token.
+      int base = seq[i * stride] - (verify ? 0 : 1);
       full[i] = base + n;
       cu[i + 1] = (a += base + n);
       for (int j = 0; j < n; ++j) {
@@ -2394,7 +2464,7 @@ __global__ void verify_tables(const int* seq, const I* requests, const int* tabl
   }
   I row = (blockIdx.x - 1) / splits, i = row / n, req = requests[i * req_stride];
   if (req < 0 || req >= max_request) return;
-  int end = min(width, ((seq[i * stride] + n + 127) / 128) * 128);
+  int end = min(width, ((seq[i * stride] + (verify ? n : 0) + 127) / 128) * 128);
   for (int j = ((blockIdx.x - 1) % splits) * 128 + threadIdx.x; j < end; j += splits * 128) {
     int v = table[req * pitch + j];
     pages[row * page_stride + j] = v;
@@ -2490,20 +2560,21 @@ __global__ void combine4(const BF* r, const float* pre, BF* output, int width, I
 }
 }  // namespace
 
-void dsa_verify(const Tensor& seq, const Tensor& requests, const Tensor& table, const Tensor& full,
+void dsa_pooled_metadata(const Tensor& seq, const Tensor& requests, const Tensor& table, const Tensor& full,
                 const Tensor& cu, const Tensor& pages, const Tensor& expanded, const Tensor& dsa,
-                const Tensor& sum, const Tensor& real, int batch, int n, int pool, int topk, int splits) {
+                const Tensor& sum, const Tensor& real, int batch, int n, int pool, int topk, int splits, bool verify) {
   const c10::cuda::CUDAGuard guard(seq.device());
   const auto rows = batch * n;
   TORCH_CHECK(table.stride(1) == 1 && pages.stride(1) == 1 && real.stride(1) == 1 && pages.size(0) >= rows &&
               real.size(0) >= rows && table.size(1) >= pages.size(1) && real.size(1) * 64 >= pages.size(1) &&
               pool > 0 && full.numel() >= batch && cu.numel() > batch && expanded.numel() >= rows &&
               dsa.numel() >= rows && sum.numel() > rows);
-  verify_tables<<<1 + rows * splits, 128, 0, stream(seq)>>>(
+  TORCH_CHECK(n > 0 && (verify || n == 1));
+  pooled_tables<<<1 + rows * splits, 128, 0, stream(seq)>>>(
       seq.data_ptr<int>(), requests.data_ptr<I>(), table.data_ptr<int>(), full.data_ptr<int>(),
       cu.data_ptr<int>(), pages.data_ptr<int>(), expanded.data_ptr<int>(), dsa.data_ptr<int>(),
       sum.data_ptr<int>(), real.data_ptr<int>(), batch, n, pages.size(1), pool, topk, splits, seq.stride(0),
-      requests.stride(0), table.stride(0), pages.stride(0), real.stride(0), table.size(0));
+      requests.stride(0), table.stride(0), pages.stride(0), real.stride(0), table.size(0), verify);
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 

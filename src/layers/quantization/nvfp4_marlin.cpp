@@ -129,7 +129,7 @@ at::Tensor apply_nvfp4_marlin(const at::Tensor& input, const Nvfp4MarlinWeights&
       // Keep the 16-row K partition on partial wide BF16 tiles. Each
       // launch writes its own output slice and reuses the same workspace.
       if (pn >= native_shapes::marlin_max_n_exclusive && pk >= native_shapes::marlin_min_k &&
-          input.scalar_type() == at::kBFloat16 && rows < 64)
+          input.scalar_type() == at::kBFloat16 && rows < nvfp4_marlin_tile_rows)
         rows = std::min<int64_t>(rows, 16);
 #endif
       for (int64_t start = 0; start < x.size(0); start += rows) {

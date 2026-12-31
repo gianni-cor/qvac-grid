@@ -59,6 +59,9 @@ void pool_scatter(const Tensor& tk, const Tensor& ts, const Tensor& k, const Ten
 void pool_extend(const Tensor& tk, const Tensor& ts, const Tensor& k, const Tensor& s, const Tensor& req,
                  const Tensor& old, const Tensor& src, const Tensor& base, const Tensor& ape,
                  const Tensor& buf, const Tensor& loc, bool round);
+void pool_decode(const Tensor& tk, const Tensor& ts, const Tensor& k, const Tensor& s,
+                 const Tensor& req, const Tensor& positions, const Tensor& seq, const Tensor& cache,
+                 const Tensor& pages, const Tensor& ape, const Tensor& buf, bool round);
 void pool_commit(const Tensor& tk, const Tensor& ts, const Tensor& k, const Tensor& s, const Tensor& req,
                  const Tensor& start, const Tensor& base, const Tensor& loc, const Tensor& cache,
                  const Tensor& effective, const Tensor& ape, const Tensor& buf, int width, bool round);
@@ -82,13 +85,15 @@ void kda(const Tensor& q, const Tensor& k, const Tensor& v, const Tensor& a, con
          const Tensor& out, bool bounded, float lower, const Tensor& scratch, const Tensor& snapshots,
          const Tensor& rv, const Tensor& rk, const Tensor& gate, const Tensor& beta, const Tensor& track,
          const Tensor& checkpoint);
+void track_mamba(const Tensor& conv, const Tensor& ssm, const Tensor& slots, const Tensor& mask,
+                 const Tensor& targets, std::int64_t batch);
 void kda_conv(const Tensor& x, const Tensor& w, const Tensor& state, const Tensor& slots,
               const Tensor& windows, const Tensor& scratch, const Tensor& out, int steps);
 void gated_norm(const Tensor& x, const Tensor& g, const Tensor& w, float eps, bool sigmoid);
 
-void dsa_verify(const Tensor& seq, const Tensor& requests, const Tensor& table, const Tensor& full,
+void dsa_pooled_metadata(const Tensor& seq, const Tensor& requests, const Tensor& table, const Tensor& full,
                 const Tensor& cu, const Tensor& pages, const Tensor& expanded, const Tensor& dsa,
-                const Tensor& sum, const Tensor& real, int batch, int n, int pool, int topk, int splits);
+                const Tensor& sum, const Tensor& real, int batch, int n, int pool, int topk, int splits, bool verify);
 void hc_combine(const Tensor& x, const Tensor& pre, const Tensor& out,
                 const Tensor& gain = {}, double eps = 0);
 

@@ -27,6 +27,7 @@ struct Glm5NextPools {
   bool mamba_extra_buffer = true;
   std::int64_t prefill_graph_max_seqs = 0;
   std::int64_t prefill_graph_limit() const;
+  std::int64_t ordered_prefill_min_length(std::int64_t hidden) const;
 };
 // The GLM target's model boundary. The DSA attention and decoder layer
 // classes supply typed attention and decoder objects; embedding, final

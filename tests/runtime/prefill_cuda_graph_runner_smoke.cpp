@@ -111,6 +111,14 @@ int main(int argc, char** argv) {
     PrefillCudaGraphRunner embedding_runner({4, 8, 16}, devices, 10, true);
     embedding_runner.capture(embedding_model);
     require(embedding_runner.can_run_graph(batch), "captured embedding variant ran eager");
+    embedding_runner.set_extend_requirements(2, 2);
+    batch.extend_seq_lens_cpu = std::vector<std::int32_t>{1, 3};
+    require(!embedding_runner.can_run_graph(batch), "packed short request accepted");
+    PrefillReplayQuery query{.batch_size = 2, .num_tokens = 8};
+    query.set_extend_lengths(std::vector<std::int64_t>{3, 5});
+    require(!embedding_runner.can_replay_locally(query), "misaligned requests passed the DP vote");
+    batch.extend_seq_lens_cpu = std::vector<std::int32_t>{2, 2};
+    require(embedding_runner.can_run_graph(batch), "eligible packed requests rejected");
     batch.replace_embeds = at::zeros({4, 3});
     require(!embedding_runner.can_run_graph(batch), "unsupported replacement embeddings accepted");
     require(runner.ready() && model.cleanups == 1 &&

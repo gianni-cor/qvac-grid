@@ -332,7 +332,7 @@ def generate_mix(variants, output):
 def generate_humming(devices, profiles, root, output):
     plans = {}
     offset = 0
-    selectors = set()
+    selectors = {}
     inputs = {}
     for device in devices:
         prefix, sms = device["device_prefix"], positive(device["sms"])
@@ -358,12 +358,17 @@ def generate_humming(devices, profiles, root, output):
                 top_k = positive(plan["top_k"])
                 if plan["sublayer"] not in ("w13", "w2") or type(plan["indexed"]) is not bool:
                     raise ValueError(f"{name}: unsupported Humming projection or layout")
-                key = (prefix, sms, limit, plan["sublayer"], bits, quant, plan["indexed"],
+                key = (sms, limit, plan["sublayer"], bits, quant, plan["indexed"],
                        positive(plan["experts"]), top_k, plan["n"] - plan["pad_n"],
                        plan["k"] - plan["pad_k"])
-                if key in selectors:
-                    raise ValueError(f"{name}: duplicate Humming selector {key}")
-                selectors.add(key)
+                # Runtime matches the device name with starts_with. Reject
+                # intersections only for otherwise identical logical plans.
+                prefixes = selectors.setdefault(key, set())
+                for other in prefixes:
+                    if prefix.startswith(other) or other.startswith(prefix):
+                        raise ValueError(f"{name}: duplicate Humming selector {key} "
+                                         f"with overlapping prefixes {other!r} and {prefix!r}")
+                prefixes.add(prefix)
                 end = 0
                 for lo, hi, override, index in plan["bounds"]:
                     if lo != end or hi <= lo or not 0 <= override <= sms or not 0 <= index < len(plan["configs"]):

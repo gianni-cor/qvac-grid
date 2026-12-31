@@ -30,7 +30,7 @@ def main():
     parser.add_argument("--base-url", required=True)
     parser.add_argument("--constraint", action="store_true")
     parser.add_argument("--speculative", action="store_true",
-                        help="check pinned-upstream DSpark's relaxed penalty semantics")
+                        help="check DSpark sampling and generation semantics")
     args = parser.parse_args()
     base = args.base_url.rstrip("/")
 
@@ -45,12 +45,8 @@ def main():
         stopped["meta_info"]["completion_tokens"] == 1, stopped
     minimum = generate(base, temperature=0, max_new_tokens=4,
                        min_new_tokens=3, stop_token_ids=[9419])
-    if args.speculative:
-        # DSpark can emit a stop token before min_new_tokens: the control
-        # applies to ordinary target decoding only.
-        assert minimum["output_ids"][0] != 9419, minimum
-    else:
-        assert len(minimum["output_ids"]) >= 3, minimum
+    assert len(minimum["output_ids"]) >= 3, minimum
+    assert 9419 not in minimum["output_ids"][:3], minimum
     # Regression: a short greedy request that ran at least one speculative
     # round (the generates above) must not poison later long requests. The
     # CUDA-graph runner once captured the warm-up's FlashMLA split plan and
@@ -98,11 +94,8 @@ def main():
     for name in ("repetition_penalty", "presence_penalty", "frequency_penalty"):
         penalized = generate(base, temperature=0, max_new_tokens=3,
                              ignore_eos=True, **{name: 2.0})["output_ids"]
-        if args.speculative or name != "repetition_penalty":
-            # DSpark verification keeps repeating the prompt token under every
-            # penalty; the target-only path does too for presence/frequency
-            # 2.0 (the greedy margin exceeds the additive penalty) and only
-            # repetition_penalty 2.0 flips the second token.
+        if name != "repetition_penalty":
+            # The greedy margin exceeds the additive penalty on this fixture.
             assert penalized == [9419] * 3, (name, penalized)
         else:
             assert penalized[0] == 9419 and penalized[1] != 9419, (name, penalized)

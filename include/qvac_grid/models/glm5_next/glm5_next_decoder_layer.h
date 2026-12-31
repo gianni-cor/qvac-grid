@@ -12,6 +12,17 @@ namespace qvac_grid {
 class NcclGroup;
 // The FFN input's attention-DP gather, replaced for one boundary call.
 struct Glm5NextGatherHook {
+  // Eager ordered prefill uses the original per-request reduction shapes.
+  std::vector<std::int64_t> vector_rows;
+  std::vector<std::int64_t> ffn_segments;
+  bool split_mhc = false;
+  bool split_linear = false;
+  void clear_prefill() {
+    vector_rows.clear();
+    ffn_segments.clear();
+    split_mhc = split_linear = false;
+  }
+  void prepare_prefill(const ForwardBatch&, NcclGroup&, std::int64_t hidden);
   using Gather = std::function<at::Tensor(at::Tensor, ForwardBatch&)>;
   std::function<at::Tensor(const at::Tensor&, ForwardBatch&, const Gather&)> replace;
 };

@@ -7,6 +7,10 @@
 #include "qvac_grid/model_executor/prefill_cuda_graph_runner.h"
 #include "qvac_grid/layers/attention/kda_prefill_graph.h"
 #include <algorithm>
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+#include "native_shapes.h"
+#include "qvac_grid/layers/quantization/nvfp4_marlin.h"
+#endif
 
 namespace qvac_grid {
 void Glm5NextExecutableModel::release_cuda_graphs() {
@@ -17,6 +21,15 @@ void Glm5NextExecutableModel::release_cuda_graphs() {
 std::uint64_t Glm5NextExecutableModel::prefill_graph_replays() const noexcept {
   return prefill_graph_ ? prefill_graph_->replays() : 0;
 }
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+std::int64_t Glm5NextPools::ordered_prefill_min_length(std::int64_t hidden) const {
+  const auto state = kda->kda_temporal_state(0);
+  const auto* linear = native_shapes::kda(state.size(3), state.size(1));
+  const auto* mhc = native_shapes::mhc(hidden);
+  if (!linear || !mhc) throw std::invalid_argument("Missing native GLM KDA or mHC profile");
+  return std::max<std::int64_t>(linear->chunk_tokens, mhc->ffn_rows + 1);
+}
+#endif
 CudaGraphInit::Prefill Glm5NextExecutableModel::prefill_graph_init(ModelRunner& runner,
     const std::vector<std::int64_t>& buckets,std::int64_t live,bool enable_hicache) {
   if(prefill_graph_ || buckets.empty() || !runner.attention_backend())
@@ -34,6 +47,16 @@ CudaGraphInit::Prefill Glm5NextExecutableModel::prefill_graph_init(ModelRunner& 
   init.supports_input_embeds=true;
   // Captured KDA tables bound the replay vote.
   init.max_batch_size = pools_.prefill_graph_limit();
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  if (bindings_.ordered_dp_prefill && runner.dp_attention_config()) {
+    // The global bucket may cross an mHC split/fusion boundary on any
+    // shard. Short requests need the per-sequence eager readout.
+    const auto minimum = pools_.ordered_prefill_min_length(runner.dp_attention_config()->hidden_size);
+    init.on_built = [minimum](PrefillCudaGraphRunner& graphs) {
+      graphs.set_extend_requirements(minimum, nvfp4_marlin_tile_rows);
+    };
+  }
+#endif
   init.model=this;
   return init;
 }

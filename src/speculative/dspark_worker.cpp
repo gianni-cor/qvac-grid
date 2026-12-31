@@ -148,8 +148,7 @@ at::Tensor build_dflash_verify_target_probs(
 }
 
 
-// DFLASH verify adjustments without penalties (DFLASH decode accumulates no
-// output ids): each row's logit_bias on its verify window.
+// Apply each row's logit bias after its candidate-dependent penalties.
 at::Tensor adjust_dspark_verify_logits(
     const at::Tensor& logits, std::int64_t verify_window,
     const std::vector<RoundSampling>& rows) {
@@ -881,11 +880,13 @@ DSparkWorker::DeviceRound DSparkWorker::compute_round(
   auto verify_batch=device_prefixes.defined()
       ?prepared_future_batch(verify_ids,verify_slots,inputs,width,false,captured(Phase::Verify,verify_batch_size),block_positions_)
       :prepared_batch(verify_ids,verify_slots,verify_prefixes,width,device,&inputs,false,block_positions_);
-  const bool fold_greedy=!round_dp_ && !any_sampled && std::all_of(adjustments.begin(),adjustments.end(),[](const auto& a){return !a.grammar && (!a.logit_bias || a.logit_bias->empty());});
+  const bool fold_greedy=!round_dp_ && !any_sampled && sampling.chain_prefix_lengths.empty() && std::all_of(adjustments.begin(),adjustments.end(),[](const auto& a){return !a.grammar && (!a.logit_bias || a.logit_bias->empty());});
   auto [verified_target,used_verify]=run_phase(Phase::Verify,verify_batch,{},fold_greedy?batch:0);
   const bool folded=fold_greedy && verified_target.can_run_graph;
   if(grammar_barrier)grammar_barrier();
-  auto logits=adjust_dspark_verify_logits(verified_target.logits_output.next_token_logits.narrow(0,0,batch*width).contiguous(),width,adjustments);
+  auto logits=verified_target.logits_output.next_token_logits.narrow(0,0,batch*width).contiguous();
+  sampling.apply_chain_penalties(logits,candidates,hooks_->kernels());
+  logits=adjust_dspark_verify_logits(logits,width,adjustments);
   apply_dspark_grammar_tree_mask(hooks_->ops(),logits,candidates,width,adjustments);
   const auto sync_site=any_sampled?SpecTpSyncSite::DSPARK_ACCEPT_SAMPLE:SpecTpSyncSite::DSPARK_ACCEPT_GREEDY;
   const auto sync=[&](at::Tensor& x){synchronize(x,sync_site);};

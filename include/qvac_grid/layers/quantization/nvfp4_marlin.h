@@ -4,6 +4,9 @@
 
 namespace qvac_grid {
 class PackageKernels;
+// Maximum M tile of the pinned Marlin BF16 kernel. A partial tile can
+// change the partition of the K reduction in a wide projection.
+inline constexpr std::int64_t nvfp4_marlin_tile_rows = 64;
 // NVFP4 Marlin transformations, shared by linears and MoE.
 at::Tensor nvfp4_marlin_process_scales(const at::Tensor& scales);
 at::Tensor nvfp4_marlin_process_global_scale(const at::Tensor& global_scale);

@@ -2,7 +2,9 @@
 
 #include "qvac_grid/model_executor/breakable_cuda_graph.h"
 #include "qvac_grid/layers/dp_attention.h"
+#include <algorithm>
 #include <cstdint>
+#include <numeric>
 #include <limits>
 #include <optional>
 #include <vector>
@@ -35,6 +37,18 @@ struct PrefillReplayQuery {
   bool is_target_verify = false;
   bool is_mixed = false;
   bool packed_prefill = true;
+  std::int64_t min_extend_len = 0;
+  std::int64_t extend_len_gcd = 0;
+  template <class T>
+  void set_extend_lengths(const std::vector<T>& lengths) {
+    if (lengths.empty()) return;
+    min_extend_len = lengths.front();
+    extend_len_gcd = 0;
+    for (auto n : lengths) {
+      min_extend_len = std::min<std::int64_t>(min_extend_len, n);
+      extend_len_gcd = std::gcd(extend_len_gcd, n);
+    }
+  }
 };
 
 // The token buckets with every size-class boundary up to the largest bucket
@@ -85,6 +99,9 @@ class PrefillCudaGraphRunner final {
       const BreakableCudaGraph::Tensors&, const BreakableCudaGraph::Work&,
       const std::function<void(const std::function<void()>&)>& capture_context = {});
   [[nodiscard]] std::uint64_t breakable_replays() const noexcept;
+  // A DP peer can raise the common bucket beyond the local one. Models
+  // with row-dependent reductions can constrain each request's shape.
+  void set_extend_requirements(std::int64_t minimum, std::int64_t alignment);
   // prefill_padded_replay_limit for the captured forward; set before capture.
   void set_padded_replay_limit(std::int64_t tokens);
   [[nodiscard]] std::int64_t padded_replay_limit() const noexcept {
@@ -113,6 +130,8 @@ class PrefillCudaGraphRunner final {
   std::vector<std::int64_t> buckets_;
   std::vector<int> devices_;
   std::int64_t max_capture_tokens_;
+  std::int64_t min_extend_len_ = 0;
+  std::int64_t extend_alignment_ = 1;
   std::int64_t padded_replay_limit_ = std::numeric_limits<std::int64_t>::max();
   std::vector<std::int64_t> captured_;
   bool started_ = false;

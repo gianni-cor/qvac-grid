@@ -76,6 +76,12 @@ struct SamplingBatchInfo {
   at::Tensor positions;      // i64 [B]
   BatchedPenalizerOrchestrator::BatchPenalties penalties;
   at::Tensor logit_bias;  // f32 [B, V], or undefined
+
+  // Linear verification starts at the last generated token (the anchor).
+  // Prefix lengths count generated tokens strictly before that anchor.
+  std::vector<std::int64_t> chain_prefix_lengths;
+  void apply_chain_penalties(at::Tensor& logits, const at::Tensor& candidates,
+                             const PackageKernels& kernels) const;
 };
 
 }  // namespace qvac_grid

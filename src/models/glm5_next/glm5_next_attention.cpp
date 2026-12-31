@@ -88,23 +88,35 @@ bool Glm5NextAttention::should_run_indexer(const at::Tensor& carried) const {
   // is available. Dense prefill calls without carry.
   return indexer_ && (!is_nextn_ || !carried.defined());
 }
-Glm5NextMlaProjections Glm5NextAttention::project(const at::Tensor& hidden, bool absorbed) const {
-  bool tiny = hidden.size(0) >= 1 && hidden.size(0) <= 16;
+Glm5NextMlaProjections Glm5NextAttention::project(const at::Tensor& hidden, bool absorbed,
+    [[maybe_unused]] std::int64_t verify_width) const {
+  constexpr std::int64_t max_rows = 16;  // dsv3_fused_a_gemm contract
+  bool tiny = hidden.size(0) >= 1 && hidden.size(0) <= max_rows;
 #ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  // A verify block that uses fused GEMM alone must keep that reduction
+  // when its peers raise the combined row count above the kernel limit.
+  if (verify_width > 0 && verify_width <= max_rows) tiny = true;
   // Small prefills can share a batch with rows on either side of the
   // tiny GEMM limit. Keep the same reduction for both.
   if (has_forward_context() && get_forward_context().is_prefill) tiny = false;
 #endif
+  const auto project_tiles = [&](TVMFFISafeCallType op, const at::Tensor& x,
+                                 const at::Tensor& weight, const at::Tensor& out) {
+    for (std::int64_t first = 0; first < x.size(0); first += max_rows) {
+      const auto n = std::min(max_rows, x.size(0) - first);
+      tvm_ffi_call(op, x.device(), x.narrow(0, first, n), weight.t(), out.narrow(0, first, n));
+    }
+  };
   auto latent = fused_a_gemm_ && tiny
       ? at::empty({hidden.size(0), q_rank_ + kv_rank_}, hidden.options()) : fused_a_->forward(hidden);
   if (fused_a_gemm_ && tiny)
-    tvm_ffi_call(fused_a_gemm_, hidden.device(), hidden, fused_a_->param("weight").data.t(), latent);
+    project_tiles(fused_a_gemm_, hidden, fused_a_->param("weight").data, latent);
   auto q_lora = q_norm_->forward(latent.narrow(-1, 0, q_rank_));
   auto kv = kv_norm_->forward(latent.narrow(-1, q_rank_, kv_rank_));
   auto query = absorbed && q_b_gemm_ && tiny
       ? at::empty({hidden.size(0), heads_ * q_dim_}, hidden.options()) : q_b_->forward(q_lora);
   if (absorbed && q_b_gemm_ && tiny)
-    tvm_ffi_call(q_b_gemm_, hidden.device(), q_lora, q_b_->param("weight").data.t(), query);
+    project_tiles(q_b_gemm_, q_lora, q_b_->param("weight").data, query);
   return {q_lora, query.view({-1, heads_, q_dim_}), kv};
 }
 at::Tensor Glm5NextAttention::absorb_query(const at::Tensor& q) const {
@@ -137,7 +149,9 @@ at::Tensor Glm5NextAttention::forward(const at::Tensor& hidden, ForwardBatch& ba
   if (auto* hybrid = dynamic_cast<HybridLinearAttnBackend*>(full)) full = &hybrid->backend_for_layer(layer_);
   const auto* attention = dynamic_cast<DsaAttentionMetadata*>(full->forward_metadata.get());
   if (!attention) throw std::logic_error("GLM MLA requires typed DSA attention metadata");
-  auto p = project(hidden, !attention->use_mha);
+  const auto verify_width = is_target_verify(batch.forward_mode) && batch.spec_info
+      ? batch.spec_info->uniform_verify_tokens() : 0;
+  auto p = project(hidden, !attention->use_mha, verify_width);
   if (should_run_indexer(attention->use_mha ? at::Tensor() : carried))
     carried = indexer_->forward(p.q_lora, hidden, layer_, batch, backend, pool, topk, !attention->use_mha);
   if (attention->use_mha) {

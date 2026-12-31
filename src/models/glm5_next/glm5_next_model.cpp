@@ -178,6 +178,9 @@ class Glm5NextModel {
     const bool local_shared = dp_attention_ && dp_attention_->row_transport && dp.topology.attn_dp_size() > 1 &&
         dp.topology.attn_tp_size() == 1 && !fused_shared_experts_ && config.integer("n_shared_experts");
     auto gather_hook = local_shared ? std::make_shared<Glm5NextGatherHook>() : nullptr;
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+    if (moe_backend == "humming") ordered_gather_ = gather_hook;
+#endif
     std::shared_ptr<DpPackedRowGather> packed_gather;
     if (local_shared && moe_backend == "flashinfer_trtllm") {
       // A quantized row, its scales (E4M3 per 16 NVFP4 values, fp32 per 128
@@ -259,6 +262,10 @@ class Glm5NextModel {
   void prepare(ForwardBatch& b, const std::vector<std::int64_t>& slots) {
     if (!pools_.requests || !pools_.dsa || !pools_.kda)
       throw std::logic_error("GLM forward before profiled pool binding");
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+    if (ordered_gather_)
+      ordered_gather_->prepare_prefill(b, *group_, dp_attention_->config.hidden_size);
+#endif
     metadata_ = make_glm5_next_forward_metadata(b, slots, pools_.kda->capacity(),
         config_.text_config().object().at("linear_attn_config").object().at("short_conv_kernel_size").integer() - 1,
         pools_.requests->size(), flashinfer_prefill_);
@@ -267,8 +274,17 @@ class Glm5NextModel {
     if(b.prefill_cuda_graph_num_tokens>0) {
       auto& graph=prefill_metadata_by_bucket_[b.prefill_cuda_graph_num_tokens];
       if (!graph) {
+        auto capacity = pools_.prefill_graph_limit();
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+        // Every live request passed the graph vote. Excess dummy sequences
+        // would lower the average below the KDA chunked solve threshold.
+        if (ordered_gather_) {
+          const auto minimum = pools_.ordered_prefill_min_length(dp_attention_->config.hidden_size);
+          capacity = std::min(capacity, std::max<std::int64_t>(1, b.prefill_cuda_graph_num_tokens / minimum));
+        }
+#endif
         graph = std::make_unique<KDAPrefillGraphMetadata>(b.prefill_cuda_graph_num_tokens, pools_.mamba_extra_buffer,
-            b.device, pools_.prefill_graph_limit(), flashinfer_prefill_);
+            b.device, capacity, flashinfer_prefill_);
         // One buffer for every layer and bucket: the graphs replay one at a time.
         const auto state = pools_.kda->kda_temporal_state(0);
         const auto planes = 3 * b.prefill_cuda_graph_num_tokens * state.size(1) * state.size(3);
@@ -291,6 +307,7 @@ class Glm5NextModel {
   }
   void prepare_graph(ForwardBatch& b, const Glm5NextForwardMetadata& metadata) {
     prefill_metadata_=nullptr;
+    if (ordered_gather_) ordered_gather_->clear_prefill();
     metadata_ = metadata;
     metadata_.linear.backend = &get_attn_backend();
     carried_topk_ = at::Tensor(); batch_ = &b;
@@ -399,6 +416,7 @@ class Glm5NextModel {
   std::shared_ptr<PackageKernels> kernels_;
   AutotuneTable tuning_;
   std::shared_ptr<NcclGroup> group_;
+  std::shared_ptr<Glm5NextGatherHook> ordered_gather_;
   std::shared_ptr<TopkV2Ops> topk_;
   std::unique_ptr<QuantizationConfig> quant_;
   ModelWeights weights_;

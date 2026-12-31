@@ -56,11 +56,25 @@ def main():
             return result["output_ids"]
 
         assert prompts and all(isinstance(row, list) and row for row in prompts)
-        for length in (None, 256, 512):
+        # Include single-vector routing, mHC reduction boundaries and
+        # recurrent/chunked KDA in the same attention shard.
+        for length in (None, 1, 7, 17, 32, 65, 256, 512, "mixed"):
             rows = [prompts[i % len(prompts)] for i in range(2 * ranks)]
             if length:
-                rows = [(row * (length // len(row) + 1))[:length] for row in rows]
+                sizes = [1] * ranks + [257] * ranks if length == "mixed" else [length] * len(rows)
+                rows = [(row * (n // len(row) + 1))[:n] for row, n in zip(rows, sizes)]
             reference = [greedy(row, i % ranks) for i, row in enumerate(rows)]
+            if length == 1:
+                # A verification block may fit a fused projection alone
+                # but exceed its row limit with several local requests.
+                with ThreadPoolExecutor(max_workers=ranks) as pool:
+                    barrier = Barrier(ranks, timeout=30)
+
+                    def same_rank(i):
+                        barrier.wait()
+                        return greedy(rows[i], 0)
+
+                    assert list(pool.map(same_rank, range(ranks))) == reference[:ranks]
             for count in (ranks, 2 * ranks):
                 with ThreadPoolExecutor(max_workers=count) as pool:
                     for offset in range(ranks):
@@ -79,6 +93,12 @@ def main():
         generate()  # Check progress on the model, not just the HTTP listener.
 
     generate({"repetition_penalty": 1.2})
+    if info.get("speculative_algorithm") in ("DFLASH", "DSPARK"):
+        token = generate()["output_ids"][0]
+        forced = dict(logit_bias={str(token): 100}, stop_token_ids=[token])
+        assert generate(forced)["output_ids"] == [token]
+        minimum = generate(dict(forced, min_new_tokens=12))["output_ids"]
+        assert len(minimum) == 13 and token not in minimum[:12] and minimum[-1] == token, minimum
     if os.environ.get("QVAC_GRID_TEST_NATIVE_INPUT_LOGPROBS") == "1":
         for k in (0, 3):
             meta = generate(return_logprob=True, logprob_start_len=0,

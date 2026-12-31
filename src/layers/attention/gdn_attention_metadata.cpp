@@ -101,6 +101,10 @@ void track_mamba_states_all_layers(
       cache_indices.device() != conv.device() || track_mask.device() != conv.device() ||
       track_indices.device() != conv.device())
     throw std::invalid_argument("Mamba tracking requires packed pools and matching device row metadata");
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  native_moe::track_mamba(conv, ssm, cache_indices, track_mask, track_indices, batch_size);
+  return;
+#endif
   // Launch geometry of track_mamba_state_if_needed_kernel.
   constexpr std::int64_t block = 8192, chunk_bytes = 32768, programs_per_sm = 4;
   const auto conv_elements = conv.numel() / (conv.size(0) * conv.size(1));

@@ -212,7 +212,14 @@ uses cuBLASLt without split-K for prefill layers and restores its previous
 BLAS settings before verification and draft execution. For narrow projections
 listed in the native `ordered_bf16` profile, the router and pooled DSA indexer
 pad short matrices with zero rows to give cuBLASLt more independent work.
-A single vector keeps its original matrix-vector reduction.
+A single vector keeps its original matrix-vector reduction. In GLM ordered
+DP prefill, token counts locate single-row requests in the gathered router
+input. Packed shards exchange a row mask once per forward. The gate uses
+the original vector operation for these rows before selecting experts.
+Local mHC readouts and Marlin projections retain the per-request reduction
+when packing crosses a split, fusion or tile boundary. A short speculative
+verification block keeps the fused attention projection through tiled calls
+when the combined input exceeds the kernel row limit.
 The indexer shares the padded input between its dense key and compression
 gate projections. Quantized key projections keep their original inputs.
 Only live rows reach normalization, routing and the KV cache. Quantized
@@ -231,8 +238,13 @@ keeps the attention reduction order independent of page allocation.
 Native KDA prefill normalizes queries and keys and scans gates over
 64-token chunks. Each triangular solve uses four 16-row diagonal blocks.
 A warp carries eight value channels of FP32 state across chunks. Sequence
-offsets identify partial chunks and empty sequences. Short batches,
-checkpoint tracking and unbounded gates use the recurrent path.
+offsets identify partial chunks and empty sequences. Short requests,
+checkpoint tracking and unbounded gates use the recurrent path. Eager
+prefill groups adjacent requests that use the same solve. GLM's ordered
+DP prefill graph vote checks the shortest request against the packaged
+KDA and mHC thresholds and requires whole Marlin tiles per request
+and per graph bucket. Graphs reserve only as many sequence slots as
+can fit at that minimum length, so padding cannot select a different solve.
 
 During speculative verification, the recurrent path records raw keys,
 values, gates and update rates in the replay ring. Only the accepted
@@ -1668,7 +1680,12 @@ eager prefill normally uses expanded BF16 MHA. Native Humming workers with
 an attention-DP row transport keep absorbed MLA for both eager and captured
 prefill so that concurrent arrivals cannot switch the projection order.
 Index keys retain their FP8 values and FP32 group scales, and the compressor
-keeps its BF16 tail. The DFLASH drafter has a separate paged MHA pool.
+keeps its BF16 tail. Native single-token decode uses the current sequence
+length for pooled metadata. Verification starts from the committed prefix
+and expands it by the candidate width. Decode updates the circular tail and
+compresses only completed pools. Recurrent checkpoints copy the masked
+convolution and temporal slots across all layers on the device.
+The DFLASH drafter has a separate paged MHA pool.
 Capacity planning accounts for each pool at its resolved storage dtype.
 
 On SM103, block-FP8 checkpoints run on the TRT-LLM FP8 experts and the

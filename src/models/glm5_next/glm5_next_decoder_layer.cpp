@@ -4,6 +4,7 @@
 #include "qvac_grid/models/glm5_next/glm5_next_decoder_layer.h"
 #include "qvac_grid/layers/hyperconnection/package_mhc_kernels.h"
 #include "qvac_grid/layers/norm/rms_norm.h"
+#include "qvac_grid/layers/quantization/nvfp4_marlin.h"
 #include "qvac_grid/distributed/nccl_group.h"
 #include "qvac_grid/model_executor/breakable_cuda_graph.h"
 #include "qvac_grid/model_executor/forward_batch.h"
@@ -27,7 +28,79 @@ std::int64_t ffn_fusion_limit(std::int64_t width) {
   return 16;
 #endif
 }
+
+template <class Project>
+at::Tensor local_projection(const at::Tensor& rows, const Glm5NextGatherHook* hook, Project project) {
+  if (!hook || !hook->split_linear) return project(rows);
+  std::vector<at::Tensor> outputs;
+  std::int64_t first = 0;
+  for (auto n : hook->ffn_segments) {
+    outputs.push_back(project(rows.narrow(0, first, n)));
+    first += n;
+  }
+  return at::cat(outputs);
+}
 }  // namespace
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+void Glm5NextGatherHook::prepare_prefill(const ForwardBatch& b, NcclGroup& group, std::int64_t hidden) {
+  clear_prefill();
+  if (!b.is_extend_in_batch || b.prefill_cuda_graph_num_tokens || !b.global_num_tokens_cpu) return;
+  const auto& counts = *b.global_num_tokens_cpu;
+  if (b.global_dp_buffer_len <= 1) return;
+  const auto* policy = native_shapes::mhc(hidden);
+  if (!policy) throw std::invalid_argument("Missing native GLM mHC profile");
+  const auto reduction = [policy](std::int64_t n) {
+    if (n > policy->ffn_rows) return std::int64_t{0};
+    return std::int64_t(n < policy->switch_rows ? policy->small_splits : policy->splits);
+  };
+  const auto local = counts.at(group.rank());
+  if (b.extend_seq_lens_cpu && local) {
+    std::int64_t remaining = local;
+    for (auto n : *b.extend_seq_lens_cpu) {
+      if (!n) continue;
+      ffn_segments.push_back(n);
+      remaining -= n;
+    }
+    if (remaining < 0) throw std::invalid_argument("GLM request lengths exceed the local shard");
+    if (remaining > 0) ffn_segments.push_back(remaining);
+    split_mhc = std::any_of(ffn_segments.begin(), ffn_segments.end(),
+        [&](auto n) { return reduction(n) != reduction(local); });
+    split_linear = local >= nvfp4_marlin_tile_rows && ffn_segments.size() > 1 &&
+        std::any_of(ffn_segments.begin(), ffn_segments.end(),
+            [](auto n) { return n % nvfp4_marlin_tile_rows != 0; });
+  }
+
+  // Every request contributes at least one logprob row. With at most
+  // one per rank the synchronized counts already identify every GEMV.
+  // Exchange a mask only when the counts alone are ambiguous.
+  const auto& logits = b.global_num_tokens_for_logprob_cpu.value();
+  const bool packed = std::any_of(logits.begin(), logits.end(), [](auto n) { return n > 1; }) ||
+      (b.dp_padding_mode == DpPaddingMode::MAX_LEN && !b.original_global_num_tokens_cpu);
+  const auto& live = b.original_global_num_tokens_cpu ? *b.original_global_num_tokens_cpu : counts;
+  std::vector<std::vector<std::uint8_t>> masks;
+  if (packed) {
+    std::vector<std::uint8_t> mask(*std::max_element(counts.begin(), counts.end()));
+    std::int64_t first = 0;
+    if (b.extend_seq_lens_cpu) {
+      for (auto n : *b.extend_seq_lens_cpu) {
+        if (n == 1) mask.at(first) = 1;
+        first += n;
+      }
+    } else if (is_decode(b.forward_mode)) {
+      std::fill_n(mask.begin(), local, 1);
+    }
+    masks = group.all_gather_bytes(mask);
+  }
+  std::int64_t offset = 0;
+  for (std::size_t rank = 0; rank < counts.size(); ++rank) {
+    if (packed) {
+      for (std::int64_t j = 0; j < counts[rank]; ++j)
+        if (masks.at(rank)[j]) vector_rows.push_back(offset + j);
+    } else if (live.at(rank) == 1) vector_rows.push_back(offset);
+    offset += counts[rank];
+  }
+}
+#endif
 Glm5NextDecoderLayer::Glm5NextDecoderLayer(ModelWeights& weights,
     const Glm5NextConfig& config, const QuantizationConfig* quant,
     std::int64_t fused_shared_experts, const std::string& prefix, int64_t layer,
@@ -89,7 +162,9 @@ MhcBoundaryOutput Glm5NextDecoderLayer::read_ffn(const at::Tensor& output,
 at::Tensor Glm5NextDecoderLayer::feed_forward(const at::Tensor& input) {
   if (moe_) return moe_->forward(input);
   // A local dense layer (no gather) can see an idle shard.
-  return input.size(0) ? dense_->forward(input) : at::empty_like(input);
+  if (!input.size(0)) return at::empty_like(input);
+  return local_projection(input, gather_hook_.get(),
+      [&](const at::Tensor& rows) { return dense_->forward(rows); });
 }
 at::Tensor Glm5NextDecoderLayer::finish_ffn(const at::Tensor& output,
     const MhcBoundaryOutput& state) const {
@@ -111,6 +186,23 @@ void Glm5NextDecoderLayer::bind_stages(layer_boundary::LayerStack& stack,
   };
   const auto fused = [this](at::Tensor h, at::Tensor r, at::Tensor comb,
       at::Tensor scale, const ReadNorm& norm) -> std::optional<MHCState::FusedOutput> {
+    if (gather_hook_ && gather_hook_->split_mhc) {
+      // A packed batch can cross either the split-K or fusion boundary.
+      // Keep the fused and unfused readouts in their serial row classes.
+      std::vector<at::Tensor> inputs, combines, posts, residuals;
+      std::int64_t first = 0;
+      for (auto n : gather_hook_->ffn_segments) {
+        const auto slice = [&](const at::Tensor& t) { return t.narrow(0, first, n); };
+        auto value = read_ffn(slice(h), slice(r), {{}, slice(scale), slice(comb)});
+        inputs.push_back(value.pre.layer_input);
+        combines.push_back(value.pre.combine);
+        posts.push_back(value.pre.post);
+        residuals.push_back(value.residual.flatten(1));
+        first += n;
+      }
+      return MHCState::FusedOutput{{at::cat(inputs), at::cat(combines), at::cat(posts), true},
+          at::cat(residuals)};
+    }
     if (h.size(0) > ffn_fusion_limit(hidden_)) return {};
     auto value=ffn_mhc_->fused_post_pre(h,r.view({r.size(0),hc_,hidden_}),scale,comb,
         norm ? ffn_norm_ : at::Tensor{});
@@ -177,17 +269,21 @@ at::Tensor Glm5NextDecoderLayer::gather_local_moe(const at::Tensor& rows, Forwar
   const auto compute_shared = [&](std::int64_t live) {
     if (live == 0) return;
     local.rows = rows.narrow(0, 0, live).contiguous();
+    const auto shared = [&] {
+      return local_projection(local.rows, gather_hook_.get(),
+          [&](const at::Tensor& part) { return moe_->shared(part); });
+    };
     if (alt_stream_ && overlap && !BreakableCudaGraph::active()) {
       // Beside the gather, router and routed experts; joined before its sum.
       at::cuda::CUDAEvent fork;
       fork.record(c10::cuda::getCurrentCUDAStream(rows.device().index()));
       fork.block(*alt_stream_);
       c10::cuda::CUDAStreamGuard guard(*alt_stream_);
-      local.shared = moe_->shared(local.rows);
+      local.shared = shared();
       local.shared_done.emplace();
       local.shared_done->record(*alt_stream_);
     } else {
-      local.shared = moe_->shared(local.rows);
+      local.shared = shared();
     }
   };
 #ifdef QVAC_GRID_NATIVE_MOE_CUDA
@@ -284,7 +380,7 @@ at::Tensor Glm5NextDecoderLayer::forward_local_moe(const at::Tensor& contributio
   }
   if (!gathered) throw std::logic_error("GLM FFN boundary did not gather its rows");
   auto output = local.prequantized ? moe_->forward_prequantized(*local.prequantized, local.stage)
-      : local.shared_on_gathered && tp_group_->rank() == 0 ? moe_->forward(input) : moe_->routed(input);
+      : local.shared_on_gathered && tp_group_->rank() == 0 ? moe_->forward(input) : moe_->routed(input, gather_hook_->vector_rows);
   if (local.shared.defined()) {
     const auto current = c10::cuda::getCurrentCUDAStream(output.device().index());
     if (local.shared_done) {

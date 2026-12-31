@@ -188,15 +188,23 @@ void PrefillCudaGraphRunner::prepare_capture_batch(
   (void)get_dp_local_info(batch, *dp_attention_);
 }
 
+void PrefillCudaGraphRunner::set_extend_requirements(std::int64_t minimum, std::int64_t alignment) {
+  if (minimum < 0 || alignment <= 0) throw std::invalid_argument("invalid prefill graph row requirements");
+  min_extend_len_ = minimum;
+  extend_alignment_ = alignment;
+}
+
 bool PrefillCudaGraphRunner::can_replay_locally(const PrefillReplayQuery& query) const {
   if (buckets_.empty()) return false;
+  if (query.min_extend_len < min_extend_len_ || query.extend_len_gcd % extend_alignment_) return false;
   if (max_batch_size_ && query.batch_size > *max_batch_size_) return false;
   // The breakable adapters require a packed prefill-only body.
   if (query.is_mixed && !query.packed_prefill) return false;
   if (query.input_embeds && !supports_input_embeds_) return false;
   if (query.replace_embeds || query.is_target_verify) return false;
   if (!query.num_tokens) return true;
-  return padded_num_tokens(*query.num_tokens) > 0;
+  const auto padded = padded_num_tokens(*query.num_tokens);
+  return padded > 0 && padded % extend_alignment_ == 0;
 }
 
 bool PrefillCudaGraphRunner::can_run_graph(const ForwardBatch& batch) const {
@@ -208,14 +216,16 @@ bool PrefillCudaGraphRunner::can_run_graph(const ForwardBatch& batch) const {
   if (batch.global_num_tokens_cpu && batch.global_num_tokens_cpu->size() > 1 &&
       std::find(batch.global_num_tokens_cpu->begin(), batch.global_num_tokens_cpu->end(), 0) !=
           batch.global_num_tokens_cpu->end()) return false;
-  return can_replay_locally({
+  PrefillReplayQuery query{
       .batch_size = batch.batch_size,
       .num_tokens = batch.input_ids.numel(),
       .input_embeds = batch.input_embeds.defined(),
       .replace_embeds = batch.replace_embeds.defined(),
       .is_target_verify = is_target_verify(batch.forward_mode),
       .is_mixed = is_mixed(batch.forward_mode),
-      .packed_prefill = batch.num_prefill_reqs == batch.batch_size});
+      .packed_prefill = batch.num_prefill_reqs == batch.batch_size};
+  if (batch.extend_seq_lens_cpu) query.set_extend_lengths(*batch.extend_seq_lens_cpu);
+  return can_replay_locally(query);
 }
 
 std::int64_t PrefillCudaGraphRunner::padded_num_tokens(

@@ -284,7 +284,9 @@ templates and runtime recipes still serve the default build.
 
 The target's `native.json` lists the model profiles to compile and the
 target `devices`. Each device specifies its SM count in `sms` and its
-Humming name match in `device_prefix`. It also sets the target's normalization thread
+Humming name match in `device_prefix`. Generation rejects overlapping prefixes
+when the SM count and all other Humming selection fields match.
+The target also sets the normalization thread
 boundaries, default vectorized mHC post threshold and narrow Marlin limits.
 The SM90 implementation reads the following files.
 

@@ -136,6 +136,7 @@ bool local_prefill_cuda_graph_vote(
                            .num_tokens = num_tokens};
   const auto mode = batch->forward_mode;
   if (mode == ForwardMode::EXTEND || mode == ForwardMode::MIXED) {
+    query.set_extend_lengths(batch->extend_lens);
     // Native multimodal merges become ForwardBatch input embeddings.
     query.input_embeds = batch->input_embeds ||
         std::any_of(batch->reqs.begin(), batch->reqs.end(),
@@ -147,6 +148,7 @@ bool local_prefill_cuda_graph_vote(
              !batch->return_logprob && !batch->has_grammar && !vote.uses_ssm_state) {
     // Conversion replays breakable graphs over the one-token-extend view.
     query.num_tokens = query.batch_size;
+    query.min_extend_len = query.extend_len_gcd = 1;
   } else {
     return false;
   }

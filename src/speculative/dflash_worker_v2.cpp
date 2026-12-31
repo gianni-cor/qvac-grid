@@ -969,10 +969,7 @@ DFlashVerifyCompletionOutput DFlashWorkerV2::forward_decode_batch(
   target_sampling.uniform_top_k_value = input.uniform_top_k_value;
 
   auto adjustments = dflash_verify_sampling_snapshot(sampling);
-  // copy_for_forward removes the live orchestrator in both scheduling modes.
-  // The verify utility does not read the remaining additive/scaling fields. The
-  // worker builds the chain mask below and clears the prefill mask before these
-  // adjustments, so no stale mask or dense-penalty fallback is supplied.
+  if (!sampling.chain_prefix_lengths.empty()) adjustments.chain_sampling = &sampling;
   auto decode = in;
   decode.sampling_info = &adjustments;
   decode.grammars = sampling.grammars;
@@ -1244,8 +1241,11 @@ void DFlashWorkerV2::idle_verify() {
 
 void DFlashWorkerV2::adjust_verify_logits(
     at::Tensor& logits, const DFlashVerifyCompletionInput& in) {
-  if (in.sampling_info && !in.target_predict.defined())
+  if (in.sampling_info && !in.target_predict.defined()) {
+    if (in.sampling_info->chain_sampling)
+      in.sampling_info->chain_sampling->apply_chain_penalties(logits, in.candidates, kernels_);
     apply_dflash_verify_logits_adjustments(logits, in.sampling_info, block_size_);
+  }
   if (in.apply_grammar_mask) in.apply_grammar_mask(logits);
 }
 
