@@ -1,5 +1,5 @@
 #include "qvac_grid/model_executor/two_batch_overlap.h"
-#include "qvac_grid/distributed/nccl_group.h"
+#include "qvac_grid/distributed/reduce_scatter_rows.h"
 
 #include <c10/cuda/CUDACachingAllocator.h>
 #include <c10/cuda/CUDAGuard.h>
@@ -74,17 +74,17 @@ void TwoBatchOverlap::issue_gather(std::size_t child, const at::Tensor& local) {
 }
 
 at::Tensor TwoBatchOverlap::forward(const at::Tensor& local, const Transform& route,
-    const Transform& shared, const RoutedExperts& routed, bool defer_second) {
+    const Transform& shared, const RoutedExperts& routed, bool defer_second, bool rank_ordered) {
   return forward_deferred(local, route, shared, [&](const at::Tensor& x, const at::Tensor& metadata) {
     return [partials = routed(x, metadata)](std::int64_t start, at::Tensor slot, const at::Tensor& shard) {
       at::add_out(slot, partials.narrow(0, start, slot.size(0)), shard);
       return slot;
     };
-  }, defer_second);
+  }, defer_second, rank_ordered);
 }
 
 at::Tensor TwoBatchOverlap::forward_deferred(const at::Tensor& local, const Transform& route,
-    const Transform& shared, const DeferredExperts& routed, bool defer_second) {
+    const Transform& shared, const DeferredExperts& routed, bool defer_second, bool rank_ordered) {
   const auto rank = group_.rank();
   if (deferred_) throw std::logic_error("two-batch return of the previous layer is still in flight");
   if (local.dim() != 2 || local.size(0) != sizes_[0][rank] + sizes_[1][rank])
@@ -140,7 +140,7 @@ at::Tensor TwoBatchOverlap::forward_deferred(const at::Tensor& local, const Tran
   auto first_shared = shared(first);
   gathered_.block(compute);
   auto finalize = routed(hidden_, routes_);
-  // Add in the original BF16 order. NCCL owns the first slice while the
+  // Add in the original BF16 order. The return owns the first slice while the
   // compute stream produces the second child's shared expert and sum.
   auto finish_child = [&](std::size_t child, at::Tensor slot, const at::Tensor& shared_out) {
     const auto start = child == 0 ? 0 : totals_[0];
@@ -152,10 +152,12 @@ at::Tensor TwoBatchOverlap::forward_deferred(const at::Tensor& local, const Tran
     computed_.block(comm_);
     auto destination = output.narrow(0, child == 0 ? 0 : sizes_[0][rank], sizes_[child][rank]);
     const auto& sizes = sizes_[child];
-    if (std::all_of(sizes.begin(), sizes.end(), [&](auto n) { return n == sizes.front(); }))
-      group_.reduce_scatter_tensor(destination, send);
-    else
-      group_.reduce_scatterv(destination, send, sizes);
+    if (!rank_ordered || !reduce_scatter_ordered_rows(group_, destination, send, sizes)) {
+      if (std::all_of(sizes.begin(), sizes.end(), [&](auto n) { return n == sizes.front(); }))
+        group_.reduce_scatter_tensor(destination, send);
+      else
+        group_.reduce_scatterv(destination, send, sizes);
+    }
     returned_[child].record(comm_);
   };
   finish_child(0, first, first_shared);

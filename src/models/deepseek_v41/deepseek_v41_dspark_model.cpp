@@ -1,4 +1,3 @@
-#include "qvac_grid/model_executor/forward_context.h"
 #include "qvac_grid/layers/norm/rms_norm.h"
 #include "qvac_grid/layers/radix_attention.h"
 #include <cmath>
@@ -108,7 +107,6 @@ void DeepseekV41DSparkModel::set_dp_attention(DeepseekV4DpAttention dp) {
   dp_=std::move(dp);
 }
 ModelRunnerOutput DeepseekV41DSparkModel::forward(ForwardBatch& b,std::int64_t splits) {
-  ForwardContextScope context({attention_backend_});
   // Attention DP (target layout): the stages' MoE gathers every
   // shard's MLP-synchronized rows; an IDLE shard enters only those collectives.
   std::optional<DeepseekV4LayerCall> dp_call;

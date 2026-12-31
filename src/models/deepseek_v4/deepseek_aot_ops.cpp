@@ -36,7 +36,12 @@
 #include <stdexcept>
 #include <string>
 #include <tuple>
+#include <type_traits>
 #include <vector>
+
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+extern "C" std::remove_pointer_t<TVMFFISafeCallType> __tvm_ffi_grid_ordered_paged;
+#endif
 
 namespace qvac_grid {
 
@@ -472,6 +477,12 @@ at::Tensor DeepseekAotOps::dspark_softmax_temp(
   }
   c10::cuda::CUDAGuard guard(logits.device());
   at::Tensor temperature = temperatures.contiguous();
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  const auto vocab = logits.size(1);
+  auto scaled = logits.view({-1, rows_per_request, vocab}).to(at::kFloat) /
+                temperature.view({-1, 1, 1});
+  return at::softmax(scaled.view_as(logits), -1);
+#else
   at::Tensor out = at::empty(logits.sizes(), logits.options().dtype(at::kFloat));
   // softmax_temp_triton: BLOCK_V 4096.
   TritonLaunchArgs args;
@@ -480,6 +491,7 @@ at::Tensor DeepseekAotOps::dspark_softmax_temp(
   launch_triton("_softmax_temp_kernel", args,
                 {static_cast<std::uint32_t>(logits.size(0)), 1, 1});
   return out;
+#endif
 }
 
 void DeepseekAotOps::scatter_compact_to_strided(
@@ -677,6 +689,10 @@ DeepseekDsparkVerifyAotOutput DeepseekAotOps::dspark_verify_sampled_probs(
     throw std::invalid_argument("invalid DSpark sampled verification ABI");
   }
   c10::cuda::CUDAGuard guard(candidates.device());
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  auto [correct_len, bonus] = sample_contiguous_chain(
+      candidates, target_probs, draft_probs, uniform_samples, uniform_samples_final);
+#else
   at::Tensor retrieve_index = at::arange(
       batch * kWindow, candidates.options()).view({batch, kWindow});
   at::Tensor predicts = at::empty(
@@ -698,6 +714,7 @@ DeepseekDsparkVerifyAotOutput DeepseekAotOps::dspark_verify_sampled_probs(
                   {static_cast<std::uint32_t>((batch + 255) / 256), 1, 1});
   }
 
+#endif
   at::Tensor cap_trim_lens = at::zeros_like(correct_len);
   // DSpark syncs the acceptance decision (correct length, bonus, trim), not the
   // random uniforms. Each rank then finalizes the identical committed state
@@ -748,6 +765,11 @@ DeepseekDsparkVerifyAotOutput DeepseekAotOps::dspark_verify_mixed_probs(
   DeepseekDsparkVerifyAotOutput sampled = dspark_verify_sampled_probs(
       candidates, target_probs, draft_probs, prefix_lens,
       uniform_samples, uniform_samples_final);
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  auto correct_len = at::where(greedy_mask, greedy.correct_len, sampled.correct_len);
+  auto bonus = at::where(greedy_mask, greedy.bonus, sampled.bonus);
+  auto cap_trim_lens = at::where(greedy_mask, greedy.cap_trim_lens, sampled.cap_trim_lens);
+#else
   at::Tensor correct_len = at::empty_like(sampled.correct_len);
   at::Tensor bonus = at::empty_like(sampled.bonus);
   at::Tensor cap_trim_lens = at::empty_like(sampled.cap_trim_lens);
@@ -761,6 +783,7 @@ DeepseekDsparkVerifyAotOutput DeepseekAotOps::dspark_verify_mixed_probs(
     launch_triton("_mixed_accept_select_kernel", args,
                   {static_cast<std::uint32_t>((batch + 255) / 256), 1, 1});
   }
+#endif
   if (sync_accept) {
     sync_accept(correct_len);
     sync_accept(bonus);
@@ -1786,12 +1809,19 @@ at::Tensor DeepseekAotOps::topk_raw_v2(
       metadata.device()!=scores.device() || metadata.scalar_type()!=at::kInt ||
       metadata.sizes()!=at::IntArrayRef({scores.size(0)+1,2}) || !metadata.is_contiguous())
     throw std::invalid_argument("invalid raw Top-K v2 input");
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  // Sorting logical IDs after selection cannot resolve ties at the cutoff.
+  // Use the pinned selector's deterministic mode for the selected set too.
+  const auto select = __tvm_ffi_grid_ordered_paged;
+#else
   if (!topk_v2_library_) load_topk_v2();
+  const auto select = reinterpret_cast<TVMFFISafeCallType>(
+      topk_v2_library_->symbol("__tvm_ffi_topk_transform_paged"));
+#endif
   auto out=at::empty({scores.size(0),topk},lengths.options());
   tvm_bridge::DlView sv(scores),lv(lengths),mv(metadata),ov(out);
   tvm_bridge::StreamScope stream(scores.device());
-  tvm::ffi::Function::InvokeExternC(nullptr,
-      reinterpret_cast<TVMFFISafeCallType>(topk_v2_library_->symbol("__tvm_ffi_topk_transform_paged")),
+  tvm::ffi::Function::InvokeExternC(nullptr, select,
       sv.view(),lv.view(),nullptr,ov.view(),std::uint32_t{1},mv.view(),nullptr);
   return out;
 }

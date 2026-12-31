@@ -8,7 +8,7 @@ file(READ "${native_generated}/plans.json" hum_plans)
 
 # Humming 0.1.18 normally lets multiple Stream-K contributions add to a
 # BF16 tile in arrival order. Reuse its slice-ordered acquire/release pair
-# for NVFP4, including TMA stores. Leave the vendor tree and MXFP4 alone.
+# for plans requesting ordered reduction, including TMA stores.
 set(hum_pipeline "humming/epilogue/pipeline.cuh")
 set(hum_source "${QVAC_GRID_HUMMING_ROOT}/include/${hum_pipeline}")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${hum_source}")

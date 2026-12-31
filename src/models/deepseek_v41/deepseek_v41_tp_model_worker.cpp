@@ -275,6 +275,8 @@ DeepseekV41TpModelWorker::DeepseekV41TpModelWorker(Config args) {
     // Target layout: the draft runs on the target's DP geometry and
     // attention-TP group.
     if(draft_dp) {
+      // Idle draft ranks prepare their MLP-sync batch in ModelRunner.
+      draft_config.sampling_kernels=kernels_.get();
       draft_config.dp_attention=draft_dp;
       draft_config.attention_tp_group=runner_->attention_tp_group();
     }

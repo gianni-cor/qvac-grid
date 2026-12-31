@@ -29,6 +29,11 @@ class DeepseekV41DSparkModel final : public ExecutableModel {
   std::string_view architecture() const noexcept override {return "DeepseekV4ForCausalLMDSpark";}
   std::int64_t vocab_size() const noexcept override {return config_.at("vocab_size").integer();}
   void load_weights() override;
+  // The runner provides the forward context and uses this backend's padding
+  // value when synchronizing eager draft windows across attention ranks.
+  std::unique_ptr<AttentionBackend> make_attention_backend() override {
+    return std::make_unique<DeepseekV4AttnBackend>();
+  }
   void bind_shared_vocabulary(LinearBase& embedding,ParallelLMHead& head);
   void bind_cache(DeepseekV41PoolOptions options,DeepseekV41PoolSizes sizes,at::Device device);
   // The draft pool's device infos: each stage's SWA buffer, addressed by the
@@ -40,7 +45,6 @@ class DeepseekV41DSparkModel final : public ExecutableModel {
   at::Tensor step_bias(const at::Tensor& previous);
   const DeepseekV41DSparkConfig& draft_config() const {return draft_;}
  private:
-  DeepseekV4AttnBackend attention_backend_;
   json::Value config_,stage_config_;
   DeepseekV41DSparkConfig draft_;
   std::filesystem::path checkpoint_;

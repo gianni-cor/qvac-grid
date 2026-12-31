@@ -3,6 +3,11 @@
 If you still need a build, start with the [Docker quick start](BUILD.md#quick-start-h100-with-docker).
 Otherwise, check the [host requirements](#runtime-requirements) and choose a launch.
 
+Native CUDA builds use the PyTorch sampler by default. Leave
+`--sampling-backend` unset or choose `pytorch`. The FlashInfer sampler
+listed in the model tables requires a build with the FlashInfer sampling module.
+Deterministic inference always selects PyTorch.
+
 | Checkpoint | Launch instructions |
 |---|---|
 | DeepSeek V4.1 Flash | [Eight H100s](#deepseek-v41-flash) or [four or eight B300s](#b300) |

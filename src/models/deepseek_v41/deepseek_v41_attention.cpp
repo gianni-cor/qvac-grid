@@ -159,8 +159,12 @@ void DeepseekV41MqaProjections::compute_q_b(const at::Tensor& positions,
     // In place (no head padding): rotate only the RoPE tail, not all of Q.
     const bool inplace=output.data_ptr()==result.q.data_ptr() && output.strides()==result.q.strides();
 #ifdef QVAC_GRID_NATIVE_MOE_CUDA
-    if(inplace && (heads_&(heads_-1))==0 && (rope_&(rope_-1))==0)
+    // Two-batch children share a parent buffer even without head padding.
+    // Use the same FP32 rotation as an unsplit query for both layouts.
+    if(padded_sink_.numel()==heads_ && (heads_&(heads_-1))==0 && (rope_&(rope_-1))==0) {
+      if(!inplace) output.copy_(result.q);
       native_moe::query_rope_tail(output.narrow(2,dim_-rope_,rope_),freqs_,positions);
+    }
 #else
     if(triton_inv_rope_ && inplace)
       rope_tail_triton(output.narrow(2,dim_-rope_,rope_),positions,false);

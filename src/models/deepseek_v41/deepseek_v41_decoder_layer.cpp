@@ -292,6 +292,7 @@ DeepseekHcState DeepseekV41DecoderLayer::forward(
       if (defer) rows->two_batch->join_second_early();
       return routed_out.add_(local_out);
     }
+    const bool rank_ordered = moe_config_.moe_runner_backend == "humming_adaptive";
     if (rows->config->fused_moe_finalize) {
       return rows->two_batch->forward_deferred(x, route_local, shared,
           [&](const at::Tensor& hidden, const at::Tensor& packed) {
@@ -301,12 +302,12 @@ DeepseekHcState DeepseekV41DecoderLayer::forward(
         return [this, parts](std::int64_t start, at::Tensor slot, const at::Tensor& shard) {
           return moe_->finish_expert_rows(parts, start, shard, slot);
         };
-      }, defer);
+      }, defer, rank_ordered);
     } else {
       return rows->two_batch->forward(x, route_local, shared,
           [&](const at::Tensor& hidden, const at::Tensor& packed) {
         return moe_->routed_experts(hidden, unpack(packed));
-      }, defer);
+      }, defer, rank_ordered);
     }
   };
   if (split) {
@@ -455,10 +456,9 @@ DeepseekHcState DeepseekV41DecoderLayer::forward(
     const auto moe_local=ffn_input.defined()?ffn_input:ffn_hc_->combine(state);
     const bool local_shared=call.dp_rows() && deepseek_v41_local_shared(moe_config_.moe_runner_backend,
         call.dp_rows()->config->topology.attn_tp_size());
-    std::optional<DeepseekV4RoutingOutput> gathered_routing;
-    auto prequant = local_shared ? prequant_moe(call, moe_local, input_ids) : std::nullopt;
-    if (prequant) gathered_routing = std::move(prequant->routing);
-    const auto moe=prequant ? std::move(prequant->transport) : call.bind_moe(moe_local,input_ids);
+    auto gathered = gather_moe(call, moe_local, input_ids);
+    const auto* prequant = gathered && !gathered->parts.empty() ? &*gathered : nullptr;
+    const auto moe=gathered ? std::move(gathered->transport) : call.bind_moe(moe_local,input_ids);
     const auto& x=moe.input;
     const auto& shared_input=local_shared ? moe_local : x;
     // A prequantized gather leaves the BF16 input a placeholder.
@@ -473,7 +473,7 @@ DeepseekHcState DeepseekV41DecoderLayer::forward(
       c10::cuda::CUDACachingAllocator::recordStream(shared_input.storage().data_ptr(),*shared_stream);
     }
     // Vision routing renormalizes with a 1e-20 sum epsilon.
-    auto routing=gathered_routing ? std::move(*gathered_routing)
+    auto routing=gathered ? std::move(gathered->routing)
         : moe_->route(x,moe.input_ids,vision_correction_bias_,image_token_id_,image_token_id_?1e-20:0.0);
     dump(".mlp.gate",routing.logits);
     dump(".mlp.topk_weights",routing.weights);
@@ -485,8 +485,7 @@ DeepseekHcState DeepseekV41DecoderLayer::forward(
     const bool fuse_post=fused_moe_post_ && !call.dp_rows() &&
         moe_config_.moe_runner_backend != "humming_adaptive" && moe_->supports_deferred_finalize() &&
         routing.weights.scalar_type()==at::kFloat && fused_moe_post_->can_fuse(x.size(0));
-    // The expert-parallel return takes the routed rows unfinalized: one
-    // launch stores them plus the shared shard where the return reads them.
+    // Finalize routed rows and add the shared shard in one launch.
     const bool defer_return=!fuse_post && x.size(0)>0 &&
         moe_config_.moe_runner_backend == "humming_adaptive" && moe_->supports_deferred_finalize() &&
         routing.weights.scalar_type()==at::kFloat && x.scalar_type()==at::kBFloat16 &&
@@ -527,17 +526,18 @@ DeepseekHcState DeepseekV41DecoderLayer::forward(
       return state;
     }
     dump(".mlp.experts",routed);
-    if(returned)
-      output=moe.return_sharded_deferred([&](const at::Tensor& shard,const at::Tensor& destination) {
-        return moe_->finish_expert_rows(*returned,0,shard,destination);
-      },shared);
-    else if (local_shared) {
+    // A rooted BF16 reduction can round differently on each destination.
+    // Use the TP sum for every attention shard, including idle peers.
+    if (returned) {
+      output = moe.return_tp_sum(moe_->finish_expert_rows(*returned, 0, shared));
+    } else if (local_shared) {
       output = moe.return_output(std::move(routed));
       output.add_(shared);
-    } else
-    output = moe_config_.moe_runner_backend == "humming_adaptive"
-        ? moe.return_sharded_output(std::move(routed), shared)
-        : moe.return_output(routed + shared);
+    } else if (moe_config_.moe_runner_backend == "humming_adaptive") {
+      output = moe.return_tp_sum(routed + shared);
+    } else {
+      output = moe.return_output(routed + shared);
+    }
   }
   dump(".ffn.output",output);
   if(overlap_stats) {
@@ -571,19 +571,18 @@ DeepseekHcState DeepseekV41DecoderLayer::forward(
   dump(".ffn.residual",state.residual);
   return state;
 }
-std::optional<DeepseekV41DecoderLayer::PrequantMoe> DeepseekV41DecoderLayer::prequant_moe(
+std::optional<DeepseekV41DecoderLayer::GatheredMoe> DeepseekV41DecoderLayer::gather_moe(
     const AllReduce& call, const at::Tensor& local, const at::Tensor& input_ids) const {
   const auto* rows = call.dp_rows();
-  // MXFP8 for the MXFP4 TRT-LLM runner; otherwise the routed method's own
-  // row-wise quantization (NVFP4 TRT-LLM). Both are fixed per model, so
-  // every rank takes the same branch.
+  if (!rows || !call.moe_parts_eligible()) return std::nullopt;
+  // A replicated router must see the local row count. Changing the GEMM
+  // shape with other ranks' prompts can change the FP32 accumulation order,
+  // even when both calls select the same expert IDs.
+  const bool bf16 = moe_config_.moe_runner_backend == "humming_adaptive";
   const bool mxfp8 = moe_config_.moe_runner_backend == "flashinfer_mxfp4";
-  if (!rows ||
-      !(mxfp8 ? hidden_ % 32 == 0 : moe_->supports_prequantized_rows()) ||
-      !call.moe_parts_eligible())
+  if (!bf16 && !(mxfp8 ? hidden_ % 32 == 0
+                       : moe_->supports_prequantized_rows() && prequant_scale_agreed_))
     return std::nullopt;
-  // NVFP4 rows need the scale every rank agreed at startup.
-  if (!mxfp8 && !prequant_scale_agreed_) return std::nullopt;
   const auto k = moe_config_.num_experts_per_tok;
   const auto byte = local.options().dtype(at::kByte);
   std::vector<at::Tensor> parts;
@@ -597,7 +596,9 @@ std::optional<DeepseekV41DecoderLayer::PrequantMoe> DeepseekV41DecoderLayer::pre
   } else {
     packed = at::empty({0, 2 * k}, local.options().dtype(at::kInt));
   }
-  if (mxfp8) {
+  if (bf16) {
+    parts = {local};
+  } else if (mxfp8) {
     if (local.size(0) > 0) {
       static thread_local std::unique_ptr<FlashinferMxfp8Quantizer> quantizer;
       if (!quantizer || quantizer->k() != hidden_)
@@ -614,13 +615,14 @@ std::optional<DeepseekV41DecoderLayer::PrequantMoe> DeepseekV41DecoderLayer::pre
     if (parts.empty()) throw std::logic_error("V4.1 prequantized MoE rows: the method returned none");
   }
   parts.push_back(std::move(packed));
-  PrequantMoe out;
+  GatheredMoe out;
   out.mxfp8 = mxfp8;
   auto transport = call.bind_moe_parts(local, parts, out.parts);
   if (!transport) return std::nullopt;
   out.transport = std::move(*transport);
   auto routes = std::move(out.parts.back());
   out.parts.pop_back();
+  if (bf16) out.parts.clear();
   if (mxfp8) out.parts[0] = out.parts[0].view(at::kFloat8_e4m3fn);
   out.routing.ids = routes.narrow(1, 0, k).contiguous();
   out.routing.weights = routes.narrow(1, k, k).contiguous().view(at::kFloat);
@@ -649,7 +651,7 @@ void DeepseekV41DecoderLayer::agree_prequant_input_scale(NcclGroup& group,
   prequant_scale_agreed_ = true;
 }
 
-void DeepseekV41DecoderLayer::stage_prequant(const PrequantMoe& prequant, const at::Tensor& input) const {
+void DeepseekV41DecoderLayer::stage_prequant(const GatheredMoe& prequant, const at::Tensor& input) const {
   if (prequant.mxfp8) {
     mxfp8_moe_staged() = {input.data_ptr(), input.size(0), input.size(1),
                           {prequant.parts[0], prequant.parts[1]}};
@@ -658,7 +660,7 @@ void DeepseekV41DecoderLayer::stage_prequant(const PrequantMoe& prequant, const 
   }
 }
 
-void DeepseekV41DecoderLayer::check_prequant_taken(const PrequantMoe& prequant) const {
+void DeepseekV41DecoderLayer::check_prequant_taken(const GatheredMoe& prequant) const {
   if (prequant.mxfp8 ? mxfp8_moe_staged().input != nullptr : prequantized_moe_rows().input != nullptr) {
     mxfp8_moe_staged() = {};
     prequantized_moe_rows() = {};
@@ -687,23 +689,22 @@ void DeepseekV41DecoderLayer::forward_idle(const AllReduce& call) const {
     (void)engram_->forward(*kernels_,at::empty({0,engram_columns_},options.dtype(at::kLong)),
         [&](at::Tensor& t){call(t);},call.dp_rows());
   const auto empty=at::empty({0,hidden_},options.dtype(at::kBFloat16));
-  if (deepseek_v41_local_shared(moe_config_.moe_runner_backend,
-        call.dp_rows()->config->topology.attn_tp_size())) {
-    if (auto prequant = prequant_moe(call, empty, ids)) {
-      const auto& moe = prequant->transport;
-      stage_prequant(*prequant, moe.input);
-      auto routed = moe_->routed_experts(moe.input, prequant->routing);
-      check_prequant_taken(*prequant);
-      (void)moe.return_output(std::move(routed));
-      return;
-    }
+  auto gathered = gather_moe(call, empty, ids);
+  if (gathered && !gathered->parts.empty()) {
+    const auto& moe = gathered->transport;
+    stage_prequant(*gathered, moe.input);
+    auto routed = moe_->routed_experts(moe.input, gathered->routing);
+    check_prequant_taken(*gathered);
+    (void)moe.return_output(std::move(routed));
+    return;
   }
-  const auto moe=call.bind_moe(empty,ids);
+  const auto moe=gathered ? std::move(gathered->transport) : call.bind_moe(empty,ids);
   if(!moe.input.size(0)) {
     (void)moe.return_output(at::zeros({0,hidden_},moe.input.options()));
     return;
   }
-  auto routing=moe_->route(moe.input,moe.input_ids,vision_correction_bias_,image_token_id_,image_token_id_?1e-20:0.0);
+  auto routing=gathered ? std::move(gathered->routing)
+      : moe_->route(moe.input,moe.input_ids,vision_correction_bias_,image_token_id_,image_token_id_?1e-20:0.0);
   moe_->exclude_rows(routing,moe.padding_rows);
   auto routed = moe_->routed_experts(moe.input,routing);
   if (deepseek_v41_local_shared(moe_config_.moe_runner_backend,
@@ -714,7 +715,7 @@ void DeepseekV41DecoderLayer::forward_idle(const AllReduce& call) const {
   }
   auto shared = moe_->shared_expert(moe.input);
   if (moe_config_.moe_runner_backend == "humming_adaptive")
-    (void)moe.return_sharded_output(std::move(routed), shared);
+    (void)moe.return_tp_sum(routed + shared);
   else
     (void)moe.return_output(routed + shared);
 }

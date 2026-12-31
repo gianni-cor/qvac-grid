@@ -28,12 +28,12 @@ class TwoBatchOverlap {
   using DeferredExperts = std::function<FinishChild(const at::Tensor&, const at::Tensor&)>;
   at::Tensor forward_deferred(const at::Tensor& local, const Transform& route,
                               const Transform& shared, const DeferredExperts& routed,
-                              bool defer_second = false);
+                              bool defer_second = false, bool rank_ordered = false);
   // defer_second: return once the first child's rows are back; the second
   // child's return stays in flight until join_second().
   at::Tensor forward(const at::Tensor& local, const Transform& route,
                      const Transform& shared, const RoutedExperts& routed,
-                     bool defer_second = false);
+                     bool defer_second = false, bool rank_ordered = false);
   void join_second();
   // Joins the deferred return now; the next join_second() is then a no-op.
   void join_second_early();

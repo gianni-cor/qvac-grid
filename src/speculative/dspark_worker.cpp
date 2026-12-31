@@ -61,6 +61,17 @@ DSparkRoundInputs make_dspark_round_inputs(
       view(at::kInt,sizeof(std::int32_t)),view(at::kBool,sizeof(std::uint8_t))};
 }
 namespace {
+// Use the same whole-request slots for eager DSpark phases and graph
+// replay. Packing idle shards out of a sparse round changes the expert
+// dispatch and reduction layout. Leave ordinary prefill padding alone.
+DpAttentionConfig phase_geometry(const ModelRunner& runner) {
+  const auto& dp=runner.dp_attention_config();
+  if(!dp)throw std::logic_error("DSpark DP rows require the runner's attention-DP geometry");
+  auto geometry=*dp;
+  geometry.force_max_len=true;
+  return geometry;
+}
+
 struct RoundSampling {
   const std::vector<std::pair<std::int64_t,float>>* logit_bias{};
   TokenConstraint* grammar{};
@@ -477,8 +488,8 @@ std::optional<SpeculativeStep> DSparkWorker::launch_speculative_step(
   round_dp_=dp_step?&*dp_step:nullptr;
   if(dp_step && adaptive_)throw std::logic_error("adaptive speculation is off under attention DP");
   if(dp_step && slots.empty()) {
-    // An IDLE batch: the draft (MoE drafts only) and the verify run their
-    // collectives over zero local rows; nothing is committed.
+    // Idle ranks participate in draft and verify collectives using sink
+    // requests only. No local tokens are committed.
     idle_round();
     return std::nullopt;
   }
@@ -509,12 +520,14 @@ std::optional<SpeculativeStep> DSparkWorker::launch_speculative_step(
     default_sampling=std::make_unique<SamplingBatchInfo>(defaults,c.vocab_size,c.device,nullptr,false);
     sampling=default_sampling.get();
   }
+  round_graph_nodes_=0;
   auto round=compute_round(rows,*sampling,next.seq_lens,next.bonus_tokens,grammar_barrier);
   const auto round_steps=active_steps_;
   const auto ticket=future_->publish(indices,round.accepted.new_seq_lens,round.accepted.bonus,
       round.accepted.commit_lens,round.accepted.out_tokens,round.logprobs,round.top_values,round.top_indices);
   pending_steps_[ticket%pending_steps_.size()]=round_steps;
   SpeculativeStep step;step.state_slots.assign(slots.begin(),slots.end());step.buffer=ticket;
+  step.replayed_graph_nodes=round_graph_nodes_;
   step.track_slots.assign(tracks.begin(),tracks.end());step.track_interval=interval;
   pending_slots_[ticket%pending_slots_.size()]=step.state_slots;
   for(std::size_t i=0;i<slots.size();++i) {
@@ -701,9 +714,7 @@ std::int64_t DSparkWorker::dp_eager_rows(SpeculativeCudaGraphRunner::Phase phase
   const auto width=phase==SpeculativeCudaGraphRunner::Phase::Draft && c.sample_from_anchor
       ?active_steps_:active_steps_+1;
   const auto& runner=phase==SpeculativeCudaGraphRunner::Phase::Draft?hooks_->draft_runner():hooks_->target_runner();
-  const auto& dp=runner.dp_attention_config();
-  if(!dp)throw std::logic_error("DSpark DP rows require the runner's attention-DP geometry");
-  const auto rows=speculative_dp_padded_requests(round_dp_->num_tokens,width,*dp);
+  const auto rows=speculative_dp_padded_requests(round_dp_->num_tokens,width,phase_geometry(runner));
   if(rows<live)throw std::logic_error("DSpark DP shard counts do not cover the local window");
   return rows;
 }
@@ -728,12 +739,11 @@ std::pair<ModelRunnerOutput,ForwardBatch*> DSparkWorker::run_phase(SpeculativeCu
     if(phase==SpeculativeCudaGraphRunner::Phase::Draft)input.stage_sampling(step_temperatures);
     else input.stage_greedy_commit(greedy_commit_rows);
     graphs->replay(phase,b.batch_size);++graph_replays_;
+    round_graph_nodes_+=graphs->node_count(phase,b.batch_size);
     return {input.output(),&input.batch()};
   }
   if(round_dp_) {
-    // Eager under DP (prepare_mlp_sync_batch on the draft/verify batch): counts
-    // scale by the window width, shards pad together, an empty shard forwards
-    // IDLE.
+    // Counts scale by the window width. All shards pad together.
     const auto width=b.batch_size?b.input_ids.numel()/b.batch_size:idle_width_;
     b.spec_info=std::make_shared<DSparkPhaseInput>(width);
     b.init_speculative_mlp_sync_fields(round_dp_->num_tokens,round_dp_->num_tokens_for_logprob,false);
@@ -744,8 +754,10 @@ std::pair<ModelRunnerOutput,ForwardBatch*> DSparkWorker::run_phase(SpeculativeCu
     }
     // graph_batch already padded the window to its MLP-synchronized rows
     // (dp_eager_rows), so every row carries uniform window metadata.
-    b.prepare_mlp_sync_batch(*runner.dp_attention_config(),
-        runner.attention_backend()->get_cuda_graph_seq_len_fill_value(),&hooks_->kernels());
+    auto* backend=runner.attention_backend();
+    if(!backend)throw std::logic_error("DSpark eager DP phase requires an attention backend");
+    b.prepare_mlp_sync_batch(phase_geometry(runner),
+        backend->get_cuda_graph_seq_len_fill_value(),&hooks_->kernels());
     if(b.batch_size*width!=b.input_ids.numel())
       throw std::logic_error("DSpark DP window was not padded to its synchronized rows");
   }
@@ -760,8 +772,8 @@ void DSparkWorker::idle_round() {
   const auto& c=hooks_->config();
   const auto query=c.sample_from_anchor?active_steps_:active_steps_+1,width=active_steps_+1;
   const auto run=[&](Phase phase,std::int64_t tokens) {
-    const auto bucket=dp_graph_bucket(phase).value_or(0);
-    // A replaying idle shard stages padding rows only (the request sink).
+    const auto bucket=graph_batch(phase,0);
+    // Match the busy shards' window width and pad every request slot.
     std::vector<std::int64_t> slots(bucket,0),prefixes(bucket,0);
     auto ids=at::full({bucket,tokens},c.noise_token,at::TensorOptions().device(c.device).dtype(at::kLong));
     auto b=prepared_batch(ids,slots,prefixes,tokens,c.device,nullptr,phase==Phase::Draft,block_positions_);

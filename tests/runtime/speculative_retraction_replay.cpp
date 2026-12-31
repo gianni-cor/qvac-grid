@@ -67,6 +67,7 @@ class Worker final:public TpModelWorker {
   std::int64_t max_decode_step_batch()const override{return 0;}
   std::optional<SpeculativeStep> launch_speculative_step(std::span<const std::int64_t> slots,std::size_t,std::span<const std::int64_t>,std::int64_t)override{
     SpeculativeStep step;step.buffer=++ticket_;step.state_slots.assign(slots.begin(),slots.end());
+    if(check_penalties_ && ticket_%2==0)step.replayed_graph_nodes=17;
     for(auto s:slots){auto& state=sessions_.at(s);require(state.pending<2,"two-window limit");++state.pending;}
     if(!launches)first_verify_row=max_placed;
     pending_.emplace(step.buffer,step.state_slots);++launches;return step;}
@@ -116,7 +117,12 @@ class Worker final:public TpModelWorker {
           "target embeddings lost request/chunk alignment during draft handoff");
       extend_speculative_sequence(r.state_slot,r.start,r.token_ids,r.positions,r.hidden_states,r.tail_token,r.seed);}}
   void end_speculative_sequence(std::int64_t s)override{if(sessions_.contains(s))require(sessions_.at(s).pending==0,"release before drain");sessions_.erase(s);}
-  DecodeGraphState decode_cuda_graph_state()const override{return {};}
+  DecodeGraphState decode_cuda_graph_state()const override{
+    DecodeGraphState state;
+    // Alternate speculative eager and replay launches in the penalty test.
+    if(check_penalties_){state.capture_count=1;state.replay_count=ticket_/2;}
+    return state;
+  }
   std::size_t decode_cuda_graph_node_count(const DecodeGraphKey&)const override{return 0;}
   void invalidate_decode_cuda_graphs()override{}
   bool flashinfer_allreduce_enabled()const override{return false;}
@@ -216,13 +222,26 @@ int main(){
       request.prompt_token_ids={10,20,21,22};request.sampling.temperature=0;
       request.sampling.max_new_tokens=12;request.sampling.ignore_eos=true;request.sampling.frequency_penalty=0.25;
       require(penalties.submit(request),"penalty submit refused");bool finished=false;
+      bool saw_replay=false, saw_eager=false;
       for(std::uint64_t epoch=1;epoch<32 && !finished;++epoch){
+        const auto before=launches;
         auto result=penalties.execute_epoch({epoch,{}},[](auto,auto){});
+        if(result.output && launches>before){
+          const bool replay=launches%2==0;
+          require(result.output->runtime_metrics.cuda_graph_used_this_epoch==replay,
+                  "speculative graph use must describe the current launch");
+          if(replay)require(result.output->runtime_metrics.cuda_graph_nodes==17 &&
+                            result.output->runtime_metrics.cuda_graph_replay_count>0,
+                            "speculative replay is missing graph nodes or replay count");
+          saw_replay|=replay;
+          saw_eager|=!replay;
+        }
         if(result.output)for(const auto& reason:result.output->finish_reasons)if(reason){
           if(reason->kind!=scheduler_ipc::FinishReasonKind::Length)std::cerr<<reason->message<<'\n';
           require(reason->kind==scheduler_ipc::FinishReasonKind::Length,"penalty snapshot regression");finished=true;}
       }
       require(finished && launches>=10,"penalty snapshot coverage incomplete");
+      require(saw_replay && saw_eager,"speculative graph reporting coverage incomplete");
       std::cout<<"step penalty host token overlap="<<overlap<<" PASS\n";
     }
     // No leftover speculative round: with two tokens per verify, the round

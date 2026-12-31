@@ -1,4 +1,4 @@
-# Build only the deterministic pooled attention entry points. Reuse
+# Build deterministic paged and pooled attention entry points. Reuse
 # the packaged selector's architecture and checked occupancy constants.
 if(QVAC_GRID_NATIVE_MOE_CUDA AND id STREQUAL "dpsk_v4_topk_v2_true")
   set(ordered_flags ${extra_flags})

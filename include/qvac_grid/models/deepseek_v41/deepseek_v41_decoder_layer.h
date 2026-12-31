@@ -123,25 +123,25 @@ class DeepseekV41DecoderLayer {
     return attention_hc_->combine(state);
   }
  private:
-  // Local shared experts with attention DP: the MoE transport of an extend round whose local
-  // rows were routed and quantized before the gather. Every rank decides from
-  // the round's global state, so idle and empty shards take the same path.
-  struct PrequantMoe {
+  // Packed extends route local rows before gathering them. Runners with
+  // prequantized inputs also gather the activation in its encoded form.
+  // The round's global state determines participation, including idle ranks.
+  struct GatheredMoe {
     DeepseekV4MoeTransport transport;
     std::vector<at::Tensor> parts;  // the gathered quantized activation
     DeepseekV4RoutingOutput routing;
     bool mxfp8 = false;
   };
-  void stage_prequant(const PrequantMoe& prequant, const at::Tensor& input) const;
+  void stage_prequant(const GatheredMoe& prequant, const at::Tensor& input) const;
  public:
   // NVFP4 prequantized gathers: agree on one MoE input scale across the
   // attention-DP ranks (collective; call for every layer before serving).
   void agree_prequant_input_scale(NcclGroup& group, std::int64_t attn_tp_size) const;
  private:
-  void check_prequant_taken(const PrequantMoe& prequant) const;
+  void check_prequant_taken(const GatheredMoe& prequant) const;
   mutable bool prequant_scale_agreed_ = false;
   bool mhc_post_combine_prefill(const at::Tensor& output,const DeepseekHcTriplet& stats,bool two_batch) const;
-  std::optional<PrequantMoe> prequant_moe(const AllReduce& call, const at::Tensor& local,
+  std::optional<GatheredMoe> gather_moe(const AllReduce& call, const at::Tensor& local,
                                           const at::Tensor& input_ids) const;
   DeepseekV4ModelConfig moe_config_;
   std::unique_ptr<DeepseekV2MoE> moe_;

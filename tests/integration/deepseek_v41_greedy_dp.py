@@ -1,0 +1,97 @@
+#!/usr/bin/env python3
+"""Check greedy token IDs on each attention rank of an idle V4.1 server."""
+from concurrent.futures import ThreadPoolExecutor
+import json
+import os
+from pathlib import Path
+from threading import Barrier
+import urllib.request
+
+
+def main():
+    url = os.environ.get("QVAC_GRID_TEST_V41_HTTP_URL", "").rstrip("/")
+    corpus = os.environ.get("QVAC_GRID_TEST_V41_HTTP_CORPUS")
+    if not url or not corpus or not Path(corpus).is_file():
+        return 77
+    with urllib.request.urlopen(url + "/get_server_info", timeout=30) as response:
+        info = json.load(response)
+    ranks = info["attn_dp_size"]
+    if (ranks < 2 or info["ep_size"] != ranks or info["moe_runner_backend"] != "humming_adaptive"
+            or not info["disable_radix_cache"]):
+        return 77
+
+    prompts = json.loads(Path(corpus).read_text())
+    sampling = dict(temperature=0, max_new_tokens=32, ignore_eos=True)
+
+    def generate(prompt, rank, params=sampling):
+        payload = dict(input_ids=prompt, sampling_params=params, routed_dp_rank=rank)
+        request = urllib.request.Request(
+            url + "/generate", data=json.dumps(payload).encode(),
+            headers={"Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(request, timeout=120) as response:
+            result = json.load(response)
+        assert result["meta_info"]["dp_rank"] == rank, result["meta_info"]
+        tokens = result["output_ids"]
+        assert len(tokens) == params["max_new_tokens"], result
+        return tokens
+
+    def check(prompt, owners):
+        reference = None
+        for _ in range(2):
+            for rank in owners:
+                tokens = generate(prompt, rank)
+                if reference is None:
+                    reference = tokens
+                assert tokens == reference, (len(prompt), rank, tokens, reference)
+
+    def repeated(index, length):
+        ids = prompts[index % len(prompts)]["input_ids"]
+        return (ids * (length // len(ids) + 1))[:length]
+
+    check(prompts[0]["input_ids"], range(ranks))
+    print(f"Identical greedy tokens across {ranks} attention ranks")
+
+    # Repeated input creates tied scores at the sparse indexer's top-k cutoff.
+    # Hold the owner fixed to isolate selection from the expert reduction.
+    length = 2048
+    if info["context_length"] >= length + sampling["max_new_tokens"]:
+        for index in range(min(4, len(prompts))):
+            check(repeated(index, length), [0])
+        print(f"Identical greedy tokens with {length}-token repeated inputs")
+    # Move each prompt through different positions in the gathered expert
+    # input. An uneven wave also exercises the return on idle ranks.
+    workloads = [(512, ranks), (2048, ranks // 2)]
+    # Only a full chunk on every shard exercises two-batch overlap.
+    chunk = info.get("chunked_prefill_size")
+    if info.get("enable_two_batch_overlap") and chunk and chunk > 0:
+        workloads.append((chunk, ranks))
+    for length, count in workloads:
+        if info["context_length"] < length + sampling["max_new_tokens"]:
+            continue
+        barrier = Barrier(count, timeout=30)
+
+        def wave(index):
+            prompt = repeated(index, length)
+            barrier.wait()
+            return generate(prompt, (index + offset) % ranks)
+
+        reference = [generate(repeated(i, length), i) for i in range(count)]
+        with ThreadPoolExecutor(max_workers=count) as pool:
+            for offset in (0, 1, ranks - 1):
+                tokens = list(pool.map(wave, range(count)))
+                for i, (actual, expected) in enumerate(zip(tokens, reference)):
+                    assert actual == expected, (length, count, offset, i, actual, expected)
+        print(f"Identical greedy tokens after rotating {count} concurrent {length}-token inputs")
+    if info.get("speculative_algorithm") == "DSPARK":
+        # Exercise the unfiltered temperature softmax and the filtered
+        # first-token sampler before speculative acceptance and correction.
+        for top_k, top_p in [(-1, 1.0), (20, 0.8)]:
+            params = dict(sampling, temperature=0.8, top_k=top_k, top_p=top_p)
+            generate(prompts[0]["input_ids"], 0, params)
+        print("DSpark generated full sampled responses with and without filtering")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -51,18 +51,9 @@ class DeepseekV4MoeTransport {
   // shard's rows (dp_scatter after a DP gather).
   [[nodiscard]] at::Tensor return_output(at::Tensor output) const;
 
-  // Both partials belong to this layer. The equal-slot NCCL return may
-  // consume the routed allocation and return a view of its local slot.
-  [[nodiscard]] at::Tensor return_sharded_output(at::Tensor routed, const at::Tensor& shared) const;
-
-  // The same return for routed rows whose finalize is deferred:
-  // `finish(shared, destination)` stores the routed partial plus `shared`
-  // into `destination` when it is defined and the method can write there,
-  // else into a tensor it allocates, and returns the tensor it wrote. Where
-  // the return is the ring-ordered sum over the pull plane, the destination
-  // is this rank's staging memory there, which saves the staging copy.
-  using FinishSharded = std::function<at::Tensor(const at::Tensor& shared, const at::Tensor& destination)>;
-  [[nodiscard]] at::Tensor return_sharded_deferred(const FinishSharded& finish, const at::Tensor& shared) const;
+  // Use the TP all-reduce order (or its equivalent reduce-scatter)
+  // before selecting this attention shard's rows.
+  [[nodiscard]] at::Tensor return_tp_sum(at::Tensor output) const;
 
  private:
   friend class DeepseekV4LayerCall;
@@ -96,11 +87,9 @@ class DeepseekV4LayerCall {
   // gather when attention is data parallel.
   [[nodiscard]] DeepseekV4MoeTransport bind_moe(const at::Tensor& local,
                                                 const at::Tensor& input_ids) const;
-  // A full extend round's MoE transport without gathering the operand: each
-  // of `parts` (rows aligned with `local`) is gathered instead, into
-  // `gathered`; the transport's input is an uninitialized placeholder of the
-  // gathered BF16 shape. Empty when the round does not take the all_gatherv
-  // path.
+  // Gather row-aligned parts for a packed extend. If the first part is
+  // the local operand, its gather supplies the transport input. Encoded
+  // gathers use an uninitialized placeholder of the gathered BF16 shape.
   // Whether bind_moe_parts takes this round; decided from global state only.
   [[nodiscard]] bool moe_parts_eligible() const;
   [[nodiscard]] std::optional<DeepseekV4MoeTransport> bind_moe_parts(

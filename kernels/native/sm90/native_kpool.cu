@@ -1,4 +1,4 @@
-// Pooled DSA uses the pinned selector's exact tie break (mode 2).
+// Paged and pooled DSA use the pinned selector's exact tie break (mode 2).
 // The selected set alone is insufficient for repeatable sparse attention:
 // arrival order changes which values land in each softmax reduction lane.
 #include <tvm/ffi/function.h>
@@ -90,6 +90,7 @@ SGL_DEVICE void paged_transform<TopKMode::KPOOL>(
   }
   kpool_expand(problem.seq_len, problem.topk, out, transform, [ids](uint32_t r) { return ids[r]; });
 }
+TVM_FFI_DLL_EXPORT_TYPED_FUNC(grid_ordered_paged, (TopKKernel<true>::transform_paged));
 TVM_FFI_DLL_EXPORT_TYPED_FUNC(grid_ordered_kpool, (TopKKernel<true>::transform_kpool));
 TVM_FFI_DLL_EXPORT_TYPED_FUNC(grid_ordered_kpool_ragged, (TopKKernel<true>::transform_kpool_ragged));
 }  // namespace SGL_TOPK_MODE_NAMESPACE

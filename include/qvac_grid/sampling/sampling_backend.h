@@ -7,10 +7,8 @@ namespace qvac_grid {
 // --sampling-backend.
 enum class SamplingBackend { kFlashInfer, kPyTorch };
 
-// --sampling-backend: `flag` (empty when unset) resolves to flashinfer by
-// default (every package ships FlashInfer's sampling kernels), pytorch under
-// --enable-deterministic-inference whatever the flag says. ascend and other
-// backends are rejected.
+// An unset backend uses PyTorch on native CUDA and FlashInfer on builds
+// with the sampling module. Deterministic inference always uses PyTorch.
 [[nodiscard]] SamplingBackend resolve_sampling_backend(std::string_view flag,
                                                        bool enable_deterministic_inference);
 

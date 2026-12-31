@@ -273,6 +273,8 @@ struct SpeculativeStep {
   at::Tensor logprobs, top_values, top_indices;  // pinned host [B, width, ...]
   std::vector<bool> return_logprobs;
   std::vector<std::int64_t> top_logprobs;
+  // Nodes in the graphs actually replayed by this launch, across phases.
+  std::size_t replayed_graph_nodes = 0;
 };
 
 // One request of a whole EAGLE round (draft, verify, eagle_sample, draft

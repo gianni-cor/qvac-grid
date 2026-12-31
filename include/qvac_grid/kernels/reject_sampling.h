@@ -5,6 +5,12 @@
 namespace qvac_grid {
 class PackageKernels;
 
+// Classic rejection sampling for contiguous draft chains. The first
+// candidate is the anchor. Return the accepted draft count and bonus ID.
+std::pair<at::Tensor, at::Tensor> sample_contiguous_chain(
+    const at::Tensor& candidates, const at::Tensor& target, const at::Tensor& draft,
+    const at::Tensor& uniforms, const at::Tensor& final_uniforms);
+
 // Borrowed tensors for the speculative rejection-sampling kernels.
 // predict/index/count are caller-owned scratch, overwritten by each launch.
 struct ChainSamplingInput {

@@ -197,6 +197,7 @@ class DSparkWorker final : public TpModelWorker, private AdaptiveSpecWorker {
   at::Tensor noise_offset_;
   at::Tensor block_positions_;
   std::uint64_t graph_replays_{};
+  std::size_t round_graph_nodes_{};
   std::optional<SpeculativeDpStep> dp_step_;
   // The synchronized counts of the round being launched (null outside DP).
   const SpeculativeDpStep* round_dp_{};

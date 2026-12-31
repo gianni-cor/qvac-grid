@@ -127,6 +127,24 @@ int main() {
       require(idle_live.defined() && idle_live.numel() == 12 && idle_live.sum().item<std::int64_t>() == 0,
               "an idle shard's synchronized rows are all padding");
     }
+    {
+      // DSpark runs the same whole verify windows on sparse eager shards
+      // as on replay. A shard with no live requests stages sink slots.
+      const std::vector<std::int64_t> requests{0, 2, 0, 0};
+      DpAttentionConfig geometry{ParallelTopology(4, 4), 0, 128};
+      geometry.speculative = true;
+      geometry.force_max_len = true;
+      const auto rows = speculative_dp_padded_requests(requests, 3, geometry);
+      require(rows == 2, "an idle shard covers the widest DSpark window");
+      auto idle = window(rows, 3);
+      idle.req_pool_indices.zero_();
+      idle.req_pool_indices_cpu.assign(rows, 0);
+      idle.init_speculative_mlp_sync_fields(requests, requests, false);
+      idle.prepare_mlp_sync_batch(geometry, 1, nullptr);
+      require(idle.dp_padding_mode == DpPaddingMode::MAX_LEN && idle.num_tokens() == 6 &&
+                  idle.global_dp_buffer_len == 24 && dp_uniform_live_rows(idle).sum().item<int>() == 0,
+              "an idle DSpark window has the replay layout and no live rows");
+    }
     std::cout << "speculative DP rows pass (" << cases << " shard layouts)\n";
   } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

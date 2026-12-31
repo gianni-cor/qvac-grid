@@ -1,7 +1,7 @@
-#include "qvac_grid/distributed/reduce_scatter_rows.h"
 #include "qvac_grid/models/deepseek_v4/deepseek_v4_boundary.h"
 
 #include "qvac_grid/distributed/dp_row_transport.h"
+#include "qvac_grid/distributed/reduce_scatter_rows.h"
 #include "qvac_grid/model_executor/forward_batch.h"
 #include "qvac_grid/distributed/nccl_group.h"
 
@@ -12,6 +12,19 @@
 #include <stdexcept>
 
 namespace qvac_grid {
+namespace {
+bool packed_expert_rows(const DeepseekV4DpRows* rows) {
+  if (!rows || get_is_capture_mode()) return false;
+  const auto& batch = *rows->batch;
+  const auto& sizes = batch.global_num_tokens_cpu;
+  const auto world = rows->tp->world_size();
+  return batch.dp_padding_mode && batch.is_extend_in_batch &&
+      batch.dp_padding_mode == DpPaddingMode::SUM_LEN &&
+      rows->config->topology.attn_tp_size() == 1 && rows->config->topology.attn_dp_size() == world &&
+      sizes && static_cast<std::int64_t>(sizes->size()) == world &&
+      std::accumulate(sizes->begin(), sizes->end(), std::int64_t{0}) == batch.global_dp_buffer_len;
+}
+}  // namespace
 
 DeepseekV4LayerCall::DeepseekV4LayerCall(Reduce tp_all_reduce, Reduce attn_tp_all_reduce,
                                          std::shared_ptr<const DeepseekV4DpRows> rows)
@@ -63,12 +76,8 @@ DeepseekV4MoeTransport DeepseekV4LayerCall::bind_moe(const at::Tensor& local,
     // DP slot directly, including when the rank sizes differ. Short gathers
     // stay on the group's existing size-invariant reduction path.
     const auto& sizes = batch.global_num_tokens_cpu;
-    if (batch.is_extend_in_batch && batch.dp_padding_mode == DpPaddingMode::SUM_LEN &&
-        !get_is_capture_mode() && rows_->config->topology.attn_tp_size() == 1 &&
-        rows_->config->topology.attn_dp_size() == rows_->tp->world_size() &&
-        transport.input.nbytes() > static_cast<std::size_t>(rows_->tp->size_invariant_all_reduce_bytes()) &&
-        sizes && static_cast<std::int64_t>(sizes->size()) == rows_->tp->world_size() &&
-        std::accumulate(sizes->begin(), sizes->end(), std::int64_t{0}) == batch.global_dp_buffer_len) {
+    if (moe_parts_eligible() &&
+        transport.input.nbytes() > static_cast<std::size_t>(rows_->tp->size_invariant_all_reduce_bytes())) {
       const auto count = sizes->at(rows_->tp->rank());
       auto shard = source.size(0) >= count
           ? source.narrow(0, 0, count)
@@ -85,15 +94,7 @@ DeepseekV4MoeTransport DeepseekV4LayerCall::bind_moe(const at::Tensor& local,
 }
 
 bool DeepseekV4LayerCall::moe_parts_eligible() const {
-  if (!rows_ || get_is_capture_mode()) return false;
-  const auto& batch = *rows_->batch;
-  const auto& sizes = batch.global_num_tokens_cpu;
-  const auto world = rows_->tp->world_size();
-  return batch.dp_padding_mode && batch.is_extend_in_batch &&
-      batch.dp_padding_mode == DpPaddingMode::SUM_LEN &&
-      rows_->config->topology.attn_tp_size() == 1 && rows_->config->topology.attn_dp_size() == world &&
-      sizes && static_cast<std::int64_t>(sizes->size()) == world &&
-      std::accumulate(sizes->begin(), sizes->end(), std::int64_t{0}) == batch.global_dp_buffer_len;
+  return packed_expert_rows(rows_.get());
 }
 
 std::optional<DeepseekV4MoeTransport> DeepseekV4LayerCall::bind_moe_parts(
@@ -120,63 +121,12 @@ std::optional<DeepseekV4MoeTransport> DeepseekV4LayerCall::bind_moe_parts(
   transport.tp_all_reduce_ = &tp_all_reduce_;
   transport.source_rows_ = local.size(0);
   transport.rows_ = rows_.get();
-  transport.input = at::empty({batch.global_dp_buffer_len, local.size(1)}, local.options());
+  transport.input = !parts.empty() && parts.front().is_same(local)
+      ? gathered.front()
+      : at::empty({batch.global_dp_buffer_len, local.size(1)}, local.options());
   transport.input_ids = rows_->input_ids_global;
   transport.padding_rows = rows_->moe_padding_rows;
   return transport;
-}
-
-at::Tensor DeepseekV4MoeTransport::return_sharded_output(
-    at::Tensor routed, const at::Tensor& shared) const {
-  if (rows_ && rows_->batch->dp_padding_mode == DpPaddingMode::MAX_LEN &&
-      !rows_->batch->is_extend_in_batch && rows_->tp->world_size() > 1 &&
-      rows_->config->topology.attn_dp_size() == rows_->tp->world_size() &&
-      rows_->config->topology.moe_ep_size() == rows_->tp->world_size()) {
-    // MAX_LEN pads the collective sizes uniformly, including idle peers.
-    // The local receive pointer is exactly NCCL's in-place destination.
-    routed.add_(shared);
-    // The same ring-ordered sum over the pull plane where the group proved
-    // it equal (DpRowTransport), else the NCCL collective.
-    const auto rows = routed.size(0) / rows_->tp->world_size();
-    auto local = routed.narrow(0, rows_->tp->rank() * rows, rows);
-    if (!rows_->row_transport || !routed.is_contiguous() || routed.size(0) % rows_->tp->world_size() ||
-        !rows_->row_transport->ring_reduce_scatter(local, routed))
-      local = reduce_scatter_owned_rows(*rows_->tp, routed);
-    return local.narrow(0, 0, source_rows_);
-  }
-  return return_output(routed + shared);
-}
-
-at::Tensor DeepseekV4MoeTransport::return_sharded_deferred(const FinishSharded& finish,
-                                                           const at::Tensor& shared) const {
-  if (rows_ && rows_->batch->dp_padding_mode == DpPaddingMode::MAX_LEN &&
-      !rows_->batch->is_extend_in_batch && rows_->tp->world_size() > 1 &&
-      rows_->config->topology.attn_dp_size() == rows_->tp->world_size() &&
-      rows_->config->topology.moe_ep_size() == rows_->tp->world_size()) {
-    const auto world = rows_->tp->world_size();
-    const auto rows = shared.size(0) / world;
-    at::Tensor routed;
-    if (rows_->row_transport && shared.size(0) % world == 0) {
-      if (auto stage = rows_->row_transport->ring_stage(rows); stage.defined()) {
-        routed = finish(shared, stage);
-        if (routed.data_ptr() == stage.data_ptr()) {
-          // Peers read the stage until this rank's launch ends, so the local
-          // slot is returned into its own rows.
-          auto local = at::empty({rows, shared.size(1)}, shared.options());
-          if (!rows_->row_transport->ring_reduce_scatter(local, routed))
-            throw std::logic_error("ring reduce-scatter declined the rows it staged");
-          return local.narrow(0, 0, source_rows_);
-        }
-      }
-    }
-    if (!routed.defined()) routed = finish(shared, {});
-    auto local = routed.narrow(0, rows_->tp->rank() * rows, rows);
-    if (!rows_->row_transport || !routed.is_contiguous() || routed.size(0) % world ||
-        !rows_->row_transport->ring_reduce_scatter(local, routed))
-      local = reduce_scatter_owned_rows(*rows_->tp, routed);
-    return local.narrow(0, 0, source_rows_);
-  }
-  return return_output(finish(shared, {}));
 }
 
 at::Tensor DeepseekV4MoeTransport::return_output(at::Tensor output) const {
@@ -193,6 +143,10 @@ at::Tensor DeepseekV4MoeTransport::return_output(at::Tensor output) const {
       rows_->tp->reduce_scatterv(local, output, sizes);
     return local.narrow(0, 0, source_rows_);
   }
+  return return_tp_sum(std::move(output));
+}
+
+at::Tensor DeepseekV4MoeTransport::return_tp_sum(at::Tensor output) const {
   if (rows_ && rows_->row_transport && output.is_contiguous() &&
       output.size(0) == rows_->tp->world_size() * rows_->local_rows) {
     // The reduce-scatter half of the all-reduce the TP sum would run: this
@@ -200,6 +154,13 @@ at::Tensor DeepseekV4MoeTransport::return_output(at::Tensor output) const {
     at::Tensor local = at::empty({rows_->local_rows, output.size(1)}, output.options());
     if (rows_->row_transport->reduce_scatter(local, output))
       return local.size(0) == source_rows_ ? local : local.narrow(0, 0, source_rows_);
+  }
+  // Large packed prefills can exceed the rank-ordered all-reduce workspace.
+  if (packed_expert_rows(rows_) &&
+      output.nbytes() > static_cast<std::size_t>(rows_->tp->size_invariant_all_reduce_bytes())) {
+    auto local = at::empty({source_rows_, output.size(1)}, output.options());
+    if (reduce_scatter_ordered_rows(*rows_->tp, local, output, *rows_->batch->global_num_tokens_cpu))
+      return local;
   }
   // A partial output: its MOE_OUTPUT (TP) sum precedes the row return.
   (*tp_all_reduce_)(output);

@@ -58,38 +58,63 @@ void exercise(bool up, bool fp8, int width, int local = 0) {
   auto pattern = at::arange(k, ints).remainder(8).ge(4).to(at::kFloat) + 1;
   op.a = (signs.view({rows, 1}) * pattern).to(fp8 ? at::kFloat8_e4m3fn : at::kBFloat16);
   if (fp8) op.as = at::ones({rows, k / 128}, gpu.dtype(at::kFloat));
+  const auto align_rows = [&](GemmOperands& args, int count) {
+    const auto block = gemm.kernel_data(args.valid_shape_m).block_shape_m;
+    const auto blocks = (count + block - 1) / block;
+    args.sorted_ids = at::arange(blocks * block, ints).clamp_max(count);
+    args.expert_ids = at::ones({blocks}, ints);
+    args.num_tokens_padded = at::full({1}, blocks * block, ints);
+  };
   for (const auto& interval : plan.at("intervals").array()) {
     // The launcher selects using the estimated valid rows, independently
     // of the actual expert offsets. Keep the fixture small across all bins.
     op.valid_shape_m = interval.at("min").integer() + 1;
-    if (indexed) {
-      const auto block = gemm.kernel_data(op.valid_shape_m).block_shape_m;
-      const auto blocks = (rows + block - 1) / block;
-      op.sorted_ids = at::arange(blocks * block, ints).clamp_max(rows);
-      op.expert_ids = at::ones({blocks}, ints);
-      op.num_tokens_padded = at::full({1}, blocks * block, ints);
-    }
+    if (indexed) align_rows(op, rows);
     auto output = gemm.launch(op).to(at::kFloat);
     const auto error = (output - expected).abs().max().item<float>();
     TORCH_CHECK(error == 0, "m=", op.valid_shape_m, " k=", k, " fp8=", fp8,
                 " error=", error, " first=", output[0][0].item<float>());
   }
-  if (local) {
-    // A mostly idle EP shard can split one tile across many CTAs. Unlike
+  if (local || draft || (fp8 && !indexed)) {
+    // A sparse expert batch can split one tile across many CTAs. Unlike
     // the integral fixture above, these sums expose BF16 addition order.
     auto sample = op;
+    at::Tensor first_input, first_scale, first_output;
     for (int active : {1, 3, 8, 24, 93}) {
-      sample.a = at::randn({active, k}, gpu.dtype(at::kBFloat16));
+      auto values = at::randn({active, k}, gpu.dtype(at::kBFloat16));
+      sample.a = fp8 ? values.to(at::kFloat8_e4m3fn) : values;
+      if (fp8) sample.as = at::rand({active, k / 128}, gpu.dtype(at::kFloat));
+      if (fp8) {
+        // Keep expert zero's row unchanged as other experts gain work.
+        // A different Stream-K partition can change the rounded result
+        // even when every partition reduces its partials in order.
+        if (first_input.defined()) {
+          sample.a[0].copy_(first_input);
+          (*sample.as)[0].copy_(first_scale);
+        } else {
+          first_input = sample.a[0].clone();
+          first_scale = (*sample.as)[0].clone();
+        }
+      }
       sample.valid_shape_m = active;
-      auto offsets = at::arange(experts + 1, ints).clamp_max(active);
-      offsets[experts].fill_(active);
-      sample.expert_layout = offsets;
+      if (indexed) {
+        align_rows(sample, active);
+      } else {
+        auto offsets = at::arange(experts + 1, ints).clamp_max(active);
+        offsets[experts].fill_(active);
+        sample.expert_layout = offsets;
+      }
       const auto ref = gemm.launch(sample);
       TORCH_CHECK(at::isfinite(ref).all().item<bool>() && ref.abs().max().item<float>() > 0);
+      if (fp8) {
+        if (!first_output.defined()) first_output = ref[0].clone();
+        TORCH_CHECK(at::equal(ref[0].view(at::kShort), first_output.view(at::kShort)),
+                    "neighboring routes changed the first expert row, rows=", active, " up=", up);
+      }
       for (int trial = 0; trial < 20; ++trial) {
         const auto got = gemm.launch(sample);
         TORCH_CHECK(at::equal(got.view(at::kShort), ref.view(at::kShort)),
-                    "non-repeatable NVFP4 Stream-K output, rows=", active, " up=", up, " ep=", experts);
+                    "non-repeatable Stream-K output, fp8=", fp8, " rows=", active, " up=", up, " ep=", experts);
       }
     }
   }

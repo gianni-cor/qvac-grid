@@ -68,6 +68,36 @@ SplitScratch split_scratch(const at::Tensor& probs, std::int64_t tiles,
 }
 }
 
+std::pair<at::Tensor, at::Tensor> sample_contiguous_chain(
+    const at::Tensor& candidates, const at::Tensor& target, const at::Tensor& draft,
+    const at::Tensor& uniforms, const at::Tensor& final_uniforms) {
+  // SGLang reject_sampling.py, speculative_sampling_classic_kernel with
+  // block verification off. Only the uninterrupted accepted prefix counts.
+  const auto batch = candidates.size(0), steps = candidates.size(1) - 1, vocab = target.size(2);
+  TORCH_CHECK(steps > 0 && vocab > 0 && target.sizes() == at::IntArrayRef({batch, steps + 1, vocab}) &&
+              draft.sizes() == at::IntArrayRef({batch, steps, vocab}) &&
+              uniforms.sizes() == at::IntArrayRef({batch, steps}) && final_uniforms.numel() == batch,
+              "invalid contiguous speculative chain");
+  const auto ids = candidates.narrow(1, 1, steps).unsqueeze(-1);
+  const auto p = target.gather(2, ids).squeeze(-1);
+  const auto q = draft.gather(2, ids).squeeze(-1);
+  const auto accept = q.gt(0) & q.le(1) & (uniforms * q).lt(p);
+  const auto count = accept.cumprod(1, at::kInt).sum(1, false, at::kInt);
+  const auto row = count.to(at::kLong).view({batch, 1, 1}).expand({batch, 1, vocab});
+  const auto next = target.gather(1, row).squeeze(1);
+  // A full acceptance uses pure target probabilities. Never index past
+  // the last draft. Invalid draft probabilities have zero residual weight.
+  const auto proposal = draft.gather(1, row.clamp_max(steps - 1)).squeeze(1);
+  const auto valid = count.lt(steps).unsqueeze(1) & proposal.ge(0) & proposal.le(1);
+  const auto residual = (next - at::where(valid, proposal, 0.0)).clamp_min_(0);
+  const auto cdf = residual.cumsum(1);
+  const auto cutoff = final_uniforms.view({batch, 1}) * residual.sum(1, true);
+  // The upstream test is strictly greater. If no entry crosses the draw,
+  // including zero residual mass, the last vocabulary ID is selected.
+  auto bonus = at::searchsorted(cdf, cutoff, false, true).view({batch}).clamp_max_(vocab - 1);
+  return {count, bonus};
+}
+
 void launch_speculative_sampling_classic(const PackageKernels& kernels,
     const ChainSamplingInput& x, bool block_verification) {
   validate(kernels,x);

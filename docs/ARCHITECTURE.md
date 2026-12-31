@@ -192,9 +192,16 @@ dual-stream calls, the mapped permutation also gathers local expert IDs
 and scales route weights. The final reduction rounds the routed sum to
 BF16 before adding the shared branch.
 
-Native NVFP4 Humming combines Stream-K partials in slice order. The
-shared expert uses ordered FP32 Marlin accumulation for BF16 inputs.
-For narrow projections with regular splits, each block writes its own
+Humming combines Stream-K partials in slice order for GLM's grouped
+NVFP4 plans and the indexed DSpark draft plans. This keeps the order of
+BF16 additions independent of which thread block finishes first.
+DeepSeek's grouped MXFP4 projections with FP8 activations keep each
+dot product in one thread block. Otherwise, changing the number of
+routes to another expert can move the slice boundaries and change
+the rounded result even with ordered accumulation.
+
+On GLM, the shared expert uses ordered FP32 Marlin accumulation for BF16
+inputs. For narrow projections with regular splits, each block writes its own
 partial sum and a second kernel reduces them in a fixed order. The
 512-entry pooled sparse selector breaks score ties deterministically
 and sorts logical group IDs before looking up physical pages. This
@@ -528,7 +535,13 @@ recurrent tracking and graph metadata.
 
 Sampling runs outside graphs through the runner's shared `Sampler`: device
 penalties, grammar masks and logit bias feed FlashInfer or PyTorch selection
-(`--sampling-backend`). `SamplingBatchInfo` owns per-row settings and
+(`--sampling-backend`). Native CUDA builds use PyTorch and reject explicit
+FlashInfer sampling when the module is unavailable. Deterministic inference
+always selects PyTorch. Native DSpark uses FP32 ATen temperature scaling and
+softmax, accepts the uninterrupted prefix of the proposed chain and samples
+from the positive target-minus-draft residual at the first rejection. When
+every proposal passes, the final target row supplies the bonus token.
+`SamplingBatchInfo` owns per-row settings and
 penalty state. `GrammarManager` owns asynchronous grammar compilation, its
 cache and the grammar queue (`--grammar-backend`).
 
@@ -1024,9 +1037,11 @@ experts are partitioned.
   only when the full reduction would choose that same path. Without the
   multicast capability and both package records, use NCCL gather followed
   by all-reduce and `dp_scatter`.
-- **Expert parallel.** Whole experts need only reduce-scatter.
-  `ring_reduce_scatter` reads each peer's partials in ring order, rounding
-  after each addition. The producer may write directly into `ring_stage`.
+- **Expert parallel.** Whole experts can use reduce-scatter. When the
+  model requires the same sum for every attention rank, it uses the TP
+  return above. For NCCL-compatible returns, `ring_reduce_scatter` reads
+  each peer's partials in ring order, rounding after each addition.
+  The producer may write directly into `ring_stage`.
   The result must go elsewhere while peers still read that staging area.
 
 NCCL's ring order depends on the interconnect. At startup, compare both
@@ -1090,7 +1105,14 @@ worker from the resolved `--speculative-algorithm`. Model factories construct
 draft models and backends; shared selection never branches on model names.
 EAGLE workers use typed target and draft runners; DeepSeek V4 and V4.1 use
 the shared `DSparkWorker` with model hooks for the compressor, Engram history
-and KV commits. `SpecTpSync` broadcasts rank zero's token values at the
+and KV commits. The V4.1 draft runner owns its attention backend. Eager
+attention-DP rounds use the backend's sequence-length padding value and
+the kernel package to synchronize draft windows, including idle ranks.
+Decode metrics count graph replays inside speculative workers. A replay
+during the current launch marks the epoch even when the previous step is
+still being collected.
+
+`SpecTpSync` broadcasts rank zero's token values at the
 sites `SGLANG_SPEC_TP_SYNC` selects (by default `init`: none at draft or
 accept time).
 
@@ -1640,8 +1662,29 @@ and infeasible default sizing rejects with the byte shortfall.
 DeepSeek V4.1 loads contiguous EP expert shards. With
 `--moe-runner-backend humming_adaptive`, every rank keeps its whole experts
 for every batch size, in prefill and in decode, grouping sorted routes by
-local expert. The DSpark draft uses TP Humming. The layer boundary returns
-each rank's rows in its NCCL reduce-scatter receive slot.
+local expert. The DSpark draft uses TP Humming. For packed prefills with
+one attention shard per TP rank, each rank computes its expert IDs and
+weights before gathering them with the BF16 activations. The router's
+matrix shape then depends on the local rows alone, including when late
+layers process only the tail of a prompt.
+
+The adaptive runner sums
+the expert partials in TP order before selecting each attention rank's
+rows, including each child of [two-batch overlap](#two-batch-overlap).
+A rooted BF16 reduction can round differently when a request moves
+to another rank.
+Equal-sized slots can use the reduce-scatter half of the same TP sum.
+When each attention shard owns a TP rank, large packed prefills split
+aligned rows into chunks that fit the rank-ordered all-reduce workspace.
+Every rank reduces each chunk and keeps only its own rows. Idle ranks
+participate in the same reductions. The collective backend still determines
+the arithmetic order. With NCCL alone, different row offsets can use
+different reduction orders.
+
+For DSpark, eager draft and verify phases pad to the largest shard's
+request count. Like graph replay, an idle shard stages complete windows
+using the request sink. The live-row mask excludes those slots from
+routing. Regular prefill keeps its own padding policy.
 
 An EP step of that runner takes the router's global expert IDs and returns
 its rows unfinalized. For a decode-sized batch (33 to 4,096 routed slots)
@@ -1651,17 +1694,18 @@ the route weights and writes the expert offsets and the inverse permutation;
 other sizes keep the dispatcher's gather, the sort and the packaged permute
 preparation. The layer boundary then finalizes the rows with the fused
 kernel described under two-batch overlap (routed experts accumulated in FP32
-in top-k order, rounded to BF16, plus the BF16 shared shard), and where the
-return is the ring-ordered sum over the pull plane that launch writes
-straight into the rank's staging memory there. Each of these equals the
-separate gather, multiply, post-reorder, addition and staging copy bit for
-bit.
+in top-k order, rounded to BF16, plus the BF16 shared shard). This equals
+the separate gather, multiply, post-reorder and addition bit for bit.
 
 The V4.1 indexer stores FP8 keys, except with a package that declares
 the SM100 FP4 indexer (`kernel_dispatch` `dsv41_indexer`, the B300
 package): there the index cache keeps FP4 keys and 128-slot pages,
 written by the package's fused index-K store and scored by DeepGEMM's FP4
-paged MQA logits.
+paged MQA logits. For raw block and token IDs, the native CUDA indexer
+uses the pinned selector's deterministic mode to resolve equal scores
+at the top-k cutoff. Its 20-bit tie keys allow up to 1,048,576 scores per
+row. The indexer orders selected token IDs before mapping them to
+physical pages.
 
 During target verification the paged MQA
 indexer can score consecutive queries of one request as a group: the WGMMA
@@ -1692,16 +1736,21 @@ to override the profile.
    If the smaller share is below `--tbo-token-distribution-threshold`
    (default 0.48), split the long sequence at the token midpoint. Zero keeps
    sequence boundaries. The TP group checks the split once per forward.
-2. **Overlap.** Run each child's gather and reduce-scatter on a communication
+2. **Overlap.** Run each child's gather and row return on a communication
    stream. The first child's shared experts overlap the second gather.
-   Its reduce-scatter overlaps the second child's shared experts.
+   Its return overlaps the second child's shared experts. With
+   `humming_adaptive`, the return uses the same rank-ordered chunks as
+   packed prefill when the group provides a size-invariant workspace.
+   Other returns use reduce-scatter.
 3. **Preserve arithmetic.** Store gathered rows in adjacent slices to keep
    the parent GEMM shape. Attention, sparse indexing and DSpark feature
    capture use parent rows. Row-wise stages use the parent's kernel choices
-   for each child.
+   for each child. When native query rotation runs in place on an unsplit
+   query, each child writes its queries into the parent buffer and rotates
+   the same tail with the same kernel.
 4. **Finalize.** With `--enable-tbo-fused-moe-finalize` and
    `humming_adaptive`, accumulate routed experts in FP32 in top-k order,
-   round to BF16 and add the BF16 shared shard before reduce-scatter.
+   round to BF16 and add the BF16 shared shard before the row return.
    `--disable-tbo-fused-moe-finalize` uses separate reorder and ATen addition.
 
 Only full chunks with equal child sizes on every rank qualify. Empty

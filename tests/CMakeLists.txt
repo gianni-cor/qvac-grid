@@ -2002,6 +2002,10 @@ qvac_grid_test(qvac_grid_deepseek_v41_late_layer_smoke
   deepseek/deepseek_v41_late_layer_smoke.cpp LINK qvac_grid_checkpoint)
 add_test(NAME qvac_grid_deepseek_v41_late_layer_smoke COMMAND qvac_grid_deepseek_v41_late_layer_smoke)
 set_tests_properties(qvac_grid_deepseek_v41_late_layer_smoke PROPERTIES LABELS "cpu;deepseek")
+add_test(NAME qvac_grid_deepseek_v41_greedy_dp
+  COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/integration/deepseek_v41_greedy_dp.py)
+set_tests_properties(qvac_grid_deepseek_v41_greedy_dp PROPERTIES
+  LABELS "gpu;integration;distributed;deepseek" SKIP_RETURN_CODE 77 TIMEOUT 1200)
 add_test(NAME qvac_grid_deepseek_v41_tail_http
   COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/integration/deepseek_v41_tail_integration.py)
 set_tests_properties(qvac_grid_deepseek_v41_tail_http PROPERTIES
@@ -2343,6 +2347,13 @@ qvac_grid_test(qvac_grid_dflash_launch_args_smoke runtime/dflash_launch_args_smo
 qvac_grid_ctest(qvac_grid_dflash_launch_args_smoke LABELS cpu runtime speculative)
 qvac_grid_test(qvac_grid_adaptive_spec_args_smoke runtime/adaptive_spec_args_smoke.cpp LINK ${R})
 qvac_grid_ctest(qvac_grid_adaptive_spec_args_smoke LABELS cpu runtime speculative)
+qvac_grid_test(qvac_grid_sampling_backend runtime/sampling_backend.cpp LINK ${R})
+if(QVAC_GRID_NATIVE_MOE_CUDA)
+  target_compile_definitions(qvac_grid_sampling_backend PRIVATE QVAC_GRID_TEST_NATIVE_SAMPLER)
+endif()
+qvac_grid_ctest(qvac_grid_sampling_backend LABELS cpu runtime sampling)
+qvac_grid_test(qvac_grid_contiguous_chain_sampling kernels/contiguous_chain_sampling.cpp LINK ${R})
+qvac_grid_ctest(qvac_grid_contiguous_chain_sampling LABELS cpu kernels speculative)
 qvac_grid_test(qvac_grid_dp_speculative_rows_smoke runtime/dp_speculative_rows_smoke.cpp LINK ${R})
 qvac_grid_ctest(qvac_grid_dp_speculative_rows_smoke LABELS cpu runtime distributed dp_attention speculative)
 qvac_grid_test(qvac_grid_dflash_dp_smoke runtime/dflash_dp_smoke.cpp LINK ${R})

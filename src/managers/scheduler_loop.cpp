@@ -2736,7 +2736,7 @@ public:
   }
 
   std::optional<SpeculativeStep>
-  launch_speculative(const ScheduleBatch &batch, const HybridVerifyPlan &plan) {
+  launch_speculative(const ScheduleBatch &batch, const HybridVerifyPlan &plan, EpochMetrics &metrics) {
     const auto& rows = batch.reqs;
     worker_->set_hicache_consumer(batch.hicache_consumer_index);
     auto sampling = step_sampling_info(rows);
@@ -2744,6 +2744,7 @@ public:
     if (sampling && std::any_of(sampling->grammars.begin(), sampling->grammars.end(),
                                 [](auto *g) { return g != nullptr; }))
       barrier = [this] { advance_pending_speculative_grammar(); };
+    std::optional<SpeculativeStep> launched;
     if (worker_->needs_speculative_request_context()) {
       std::vector<SpeculativeRequestView> requests;
       requests.reserve(rows.size());
@@ -2758,11 +2759,20 @@ public:
         requests.push_back(speculative_request_view(*req,
             runtimes_.at(req->rid).model_state_slot, inflight));
       }
-      return worker_->launch_speculative_batch(requests, speculative_num_draft_tokens_,
+      launched = worker_->launch_speculative_batch(requests, speculative_num_draft_tokens_,
+          verify_track_slots(plan), cache_->config().track_interval, sampling.get(), barrier);
+    } else {
+      launched = worker_->launch_speculative_step(state_slots_of(rows), speculative_num_draft_tokens_,
           verify_track_slots(plan), cache_->config().track_interval, sampling.get(), barrier);
     }
-    return worker_->launch_speculative_step(state_slots_of(rows), speculative_num_draft_tokens_,
-        verify_track_slots(plan), cache_->config().track_interval, sampling.get(), barrier);
+    // A speculative worker owns its graphs. Account for the new launch
+    // even when we are still collecting the previous step.
+    if (launched && launched->replayed_graph_nodes) {
+      metrics.cuda_graph_used_this_epoch = true;
+      metrics.cuda_graph_nodes = launched->replayed_graph_nodes;
+      metrics.concurrent_batch_cuda_graph_used = rows.size() > 1;
+    }
+    return launched;
   }
 
   [[nodiscard]] bool speculative_eligible(const ReqPtr &req) const {
@@ -3218,7 +3228,7 @@ public:
     const std::vector<ReqPtr> &rows = next_batch.reqs;
     HybridVerifyPlan cache_plan = prepare_verify(rows);
     const auto step_stats = start_step(next_batch);
-    std::optional<SpeculativeStep> launched = launch_speculative(next_batch, cache_plan);
+    std::optional<SpeculativeStep> launched = launch_speculative(next_batch, cache_plan, result.metrics);
     if (!launched)
       return false;
     PendingSpeculative previous = std::move(*pending_speculative_);
@@ -4598,7 +4608,7 @@ public:
             // Launch and keep the step pending: the next epoch overlaps its
             // collection with the following launch.
             std::optional<SpeculativeStep> launched =
-                launch_speculative(main, verify_plan);
+                launch_speculative(main, verify_plan, result.metrics);
             if (launched) {
               pending_speculative_ = PendingSpeculative{
                   std::move(*launched), main.reqs, original, verify_plan,
@@ -4611,7 +4621,7 @@ public:
             }
           } else {
             std::vector<SpeculativeModelOutput> outputs;
-            auto launched = launch_speculative(main, verify_plan);
+            auto launched = launch_speculative(main, verify_plan, result.metrics);
             outputs = launched ? worker_->collect_speculative_step(*launched, collect_requests(main.reqs))
                 : std::vector<SpeculativeModelOutput>(main.reqs.size(),
                       SpeculativeModelOutput{{}, 0, false, false, true});

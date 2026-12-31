@@ -48,7 +48,15 @@ SamplingBackend resolve_sampling_backend(std::string_view flag,
                                 " is not supported (flashinfer, pytorch)");
   // Deterministic inference samples with pytorch whatever the flag says.
   if (enable_deterministic_inference || flag == "pytorch") return SamplingBackend::kPyTorch;
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  // The native runtime has no FlashInfer sampling module or compile sidecar.
+  if (flag == "flashinfer")
+    throw std::invalid_argument("--sampling-backend flashinfer requires the FlashInfer sampling "
+                                "module unavailable in native CUDA builds. Use pytorch");
+  return SamplingBackend::kPyTorch;
+#else
   return SamplingBackend::kFlashInfer;
+#endif
 }
 
 Sampler::Sampler(const PackageKernels& kernels, const at::Device& device, std::uint64_t seed,
