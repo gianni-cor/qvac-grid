@@ -1,6 +1,6 @@
 # Instantiate the pinned DeepGEMM 0.2.8 C++ headers with NVCC. Each
 # specialization keeps Grid's existing request key, launch and shared memory.
-set(dg_spec "${CMAKE_CURRENT_SOURCE_DIR}/kernels/specs/deep_gemm_native_sm90.json")
+set(dg_spec "${native_specs}/deep_gemm.json")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${dg_spec}")
 file(READ "${dg_spec}" dg_rows)
 set(dg_decls "")

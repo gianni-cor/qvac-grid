@@ -1,0 +1,16 @@
+{
+  "rms_striped": [
+    {"width": 1280, "threads": 32},
+    {"width": 5120, "threads": 64}
+  ],
+  "mix4_striped": [
+    {"width": 4096, "splits": [64], "prefetch_splits": [4, 8, 64], "prefetch_rows": 128, "steps": 20}
+  ],
+  "humming": [
+    {
+      "device_prefix": "NVIDIA H100",
+      "sms": 132,
+      "plans": ["humming_deepseek.json", "humming_glm.json"]
+    }
+  ]
+}

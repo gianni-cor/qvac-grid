@@ -275,3 +275,28 @@ carry `flashinfer_modules`; its SHA-256 binds each entry to its pinned
 version and target architecture. Executable FlashInfer outputs belong only
 in the external sidecar cache. See
 [runtime compilation](../BUILD.md#flashinfer-runtime-compilation).
+
+## Experimental native CUDA
+
+The opt-in native build links its specializations into the runtime. These
+files are configure inputs and contain no binaries. The regular package
+templates and runtime recipes still serve the default build.
+
+- For an existing target, add compatible shapes to its `native.json` or to
+  the plan files it lists. `sm90/native.json` records striped RMS widths and
+  thread counts, striped mix4 widths and split policies, and device profiles
+  for Humming. A separate profile can reuse a plan file when the device has
+  been validated with the same tuning.
+- A Humming plan describes one projection. Set `sublayer`, `indexed`, `bits`,
+  `quant_method`, `top_k`, `experts`, and the compiled `n` and `k`. Optional
+  `pad_n` and `pad_k` are subtracted for matching. `ordered_stream_k` selects
+  slice-ordered reduction. Keep the tile configurations, bounds and input
+  quantization intervals together. The generator assigns launch indices.
+- For a new architecture, supply `kernels/native/<target>/build.cmake` and
+  matching specs. The optional `tvm_module.cmake` hook adds target-specific
+  wrappers during TVM-FFI module construction. Implement new instructions or
+  layouts in the target directory. Model adapters own model-specific calls.
+  Adding a profile alone cannot enable an unsupported instruction set.
+- Run `ctest -R qvac_grid_native_specializations` in the CPU build to check
+  plan selection and generation. Validate the GPU kernels and serving behavior
+  on the target hardware before enabling new configurations.

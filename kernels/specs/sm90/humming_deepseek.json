@@ -1,5 +1,8 @@
 {
   "w13_16": {
+    "sublayer": "w13",
+    "quant_method": "nvfp4",
+    "top_k": 6,
     "indexed": false,
     "bits": 16,
     "bounds": [
@@ -530,6 +533,9 @@
     "quant": []
   },
   "w13_8": {
+    "sublayer": "w13",
+    "quant_method": "mxfp4",
+    "top_k": 6,
     "indexed": false,
     "bits": 8,
     "bounds": [
@@ -1002,6 +1008,9 @@
     ]
   },
   "w2_16": {
+    "sublayer": "w2",
+    "quant_method": "nvfp4",
+    "top_k": 6,
     "indexed": false,
     "bits": 16,
     "bounds": [
@@ -1565,6 +1574,9 @@
     "quant": []
   },
   "w2_8": {
+    "sublayer": "w2",
+    "quant_method": "mxfp4",
+    "top_k": 6,
     "indexed": false,
     "bits": 8,
     "bounds": [
@@ -2058,6 +2070,9 @@
     ]
   },
   "w13_16_256": {
+    "sublayer": "w13",
+    "quant_method": "nvfp4",
+    "top_k": 6,
     "indexed": true,
     "bits": 16,
     "bounds": [
@@ -2308,6 +2323,9 @@
     "quant": []
   },
   "w13_16_384": {
+    "sublayer": "w13",
+    "quant_method": "nvfp4",
+    "top_k": 6,
     "indexed": true,
     "bits": 16,
     "bounds": [
@@ -2677,6 +2695,9 @@
     "quant": []
   },
   "w13_8_256": {
+    "sublayer": "w13",
+    "quant_method": "mxfp4",
+    "top_k": 6,
     "indexed": true,
     "bits": 8,
     "bounds": [
@@ -3223,6 +3244,9 @@
     ]
   },
   "w13_8_384": {
+    "sublayer": "w13",
+    "quant_method": "mxfp4",
+    "top_k": 6,
     "indexed": true,
     "bits": 8,
     "bounds": [
@@ -3768,6 +3792,9 @@
     ]
   },
   "w2_16_256": {
+    "sublayer": "w2",
+    "quant_method": "nvfp4",
+    "top_k": 6,
     "indexed": true,
     "bits": 16,
     "bounds": [
@@ -3927,6 +3954,9 @@
     "quant": []
   },
   "w2_16_384": {
+    "sublayer": "w2",
+    "quant_method": "nvfp4",
+    "top_k": 6,
     "indexed": true,
     "bits": 16,
     "bounds": [
@@ -4086,6 +4116,9 @@
     "quant": []
   },
   "w2_8_256": {
+    "sublayer": "w2",
+    "quant_method": "mxfp4",
+    "top_k": 6,
     "indexed": true,
     "bits": 8,
     "bounds": [
@@ -4330,6 +4363,9 @@
     ]
   },
   "w2_8_384": {
+    "sublayer": "w2",
+    "quant_method": "mxfp4",
+    "top_k": 6,
     "indexed": true,
     "bits": 8,
     "bounds": [
@@ -4592,6 +4628,9 @@
     ]
   },
   "w13_16_288": {
+    "sublayer": "w13",
+    "quant_method": "mxfp4",
+    "top_k": 3,
     "indexed": true,
     "bits": 16,
     "bounds": [
@@ -4925,6 +4964,9 @@
     "pad_k": 0
   },
   "w2_16_288": {
+    "sublayer": "w2",
+    "quant_method": "mxfp4",
+    "top_k": 3,
     "indexed": true,
     "bits": 16,
     "bounds": [

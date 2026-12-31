@@ -129,10 +129,10 @@ __global__ void weighted_vectors(const Values8* down, const int* routes, const f
 // Match the FlashInfer row layout for the DeepSeek hidden and
 // query projections. Each lane accumulates its 8-element vectors
 // in increasing order before reducing across the participating warps.
-template<int Width>
+template<int Width, int threads>
 __global__ void rms_striped(const Values8* in, const Values8* gain, Values8* out,
                             I stride, I out_stride, float eps) {
-  constexpr int threads = Width == 1280 ? 32 : 64;
+  static_assert((threads == 32 || threads == 64) && Width % (8 * threads) == 0);
   constexpr int count = Width / (threads * 8);
   __shared__ float partial[2];
   const int j = threadIdx.x;
@@ -225,17 +225,18 @@ void norm(const Tensor& x, const Tensor& w, const Tensor& out, double eps, const
   } else {
     if (width % 256 == 0 && width <= 8192 && x.stride(0) % 8 == 0 && out.stride(0) % 8 == 0 &&
         aligned8(x) && aligned8(out) && aligned8(w)) {
-      if (width == 1280 || width == 5120) {
-        auto launch = [&]<int D>() {
-          rms_striped<D><<<x.size(0), D == 1280 ? 32 : 64, 0, stream(x)>>>(
+      auto launch = [&]<int D, int Threads>() {
+        rms_striped<D, Threads><<<x.size(0), Threads, 0, stream(x)>>>(
+            reinterpret_cast<const Values8*>(bf(x)), reinterpret_cast<const Values8*>(bf(w)),
+            reinterpret_cast<Values8*>(bf(out)), x.stride(0) / 8, out.stride(0) / 8, eps);
+      };
+      switch (width) {
+#include "rms.inc"
+        default:
+          rms_vectors<<<x.size(0), width / 8, 0, stream(x)>>>(
               reinterpret_cast<const Values8*>(bf(x)), reinterpret_cast<const Values8*>(bf(w)),
-              reinterpret_cast<Values8*>(bf(out)), x.stride(0) / 8, out.stride(0) / 8, eps);
-        };
-        if (width == 1280) launch.operator()<1280>();
-        else launch.operator()<5120>();
-      } else rms_vectors<<<x.size(0), width / 8, 0, stream(x)>>>(
-          reinterpret_cast<const Values8*>(bf(x)), reinterpret_cast<const Values8*>(bf(w)),
-          reinterpret_cast<Values8*>(bf(out)), width, x.stride(0) / 8, out.stride(0) / 8, eps);
+              reinterpret_cast<Values8*>(bf(out)), width, x.stride(0) / 8, out.stride(0) / 8, eps);
+      }
       C10_CUDA_KERNEL_LAUNCH_CHECK();
       return;
     }
@@ -584,7 +585,7 @@ __global__ void mix4(const float* dot, const float* sq, const BF* r, const float
   // with the independent projection reduction. Each copy is 16 bytes.
   __shared__ __align__(16) BF staged[Prefetch ? 5 * Width : 1];
   if constexpr (Prefetch) {
-    static_assert(!Decode && Parts && Width == 4096);
+    static_assert(!Decode && Parts && Width > 0);
     if (i >= 32) {
 #pragma unroll
       for (int j = (i - 32) * 8; j < 5 * Width; j += 256 * 8) {
@@ -648,11 +649,11 @@ __global__ void mix4(const float* dot, const float* sq, const BF* r, const float
     }
     if (sq) {
       float variance = fmaf(s, 1.f / (4 * h), rms_eps);
-      v *= Width == 4096 ? rsqrtf(variance) : __fdividef(1.f, approx_sqrt(variance));
+      v *= Width != 0 ? rsqrtf(variance) : __fdividef(1.f, approx_sqrt(variance));
     }
     values[i] = fmaf(v, scale[min(i / 4, 2)], base[i]);
     if (i < 8) {
-      const float gate = (Width == 4096 || split_sinkhorn) ? 1.f / (1.f + expf(-values[i]))
+      const float gate = (Width != 0 || split_sinkhorn) ? 1.f / (1.f + expf(-values[i]))
                                        : __fdividef(1.f, 1.f + __expf(-values[i]));
       if (i < 4) {
         pre[i] = gate + eps;
@@ -671,7 +672,7 @@ __global__ void mix4(const float* dot, const float* sq, const BF* r, const float
     peak = fmaxf(peak, __shfl_xor_sync(0xffff, peak, 2));
     // The 4096-wide fused RMS kernel and standalone Sinkhorn use
     // CUDA expf and rounded division for each normalization.
-    if (Width == 4096 || split_sinkhorn) {
+    if (Width != 0 || split_sinkhorn) {
       v = expf(v - peak);
       v = v / sum4(v, 1) + eps;
       v /= sum4(v, 4) + eps;
@@ -695,13 +696,14 @@ __global__ void mix4(const float* dot, const float* sq, const BF* r, const float
   if (!r || i < 32) return;
   const int lane = i - 32;
   BF* out = static_cast<BF*>(input) + t * h;
-  // The GLM residual has 16 elements per lane. Hold the rounded BF16
+  // Each stripe contributes four elements per lane. Hold the rounded BF16
   // values until the warp reductions finish, avoiding an extra round trip.
   const BF* residual = Prefetch ? staged : r + t * 4 * h;
   const BF* gain = Prefetch ? staged + 4 * Width : weight;
   BF rounded[Width ? Width / 256 : 1];
-  if constexpr (Width == 4096) {
-    // Each of the 1024 positions first accumulates across four stripes.
+  if constexpr (Width != 0) {
+    static_assert(Width % 1024 == 0);
+    // Each of the 1024 positions first accumulates across all stripes.
     // Preserve the reference's alternating halves, then reduce 64 lanes.
     __shared__ float squares[1024];
 #pragma unroll
@@ -709,7 +711,7 @@ __global__ void mix4(const float* dot, const float* sq, const BF* r, const float
       const int col = lane + j * 256;
       float sum = 0;
 #pragma unroll
-      for (int stripe = 0; stripe < 4; ++stripe) {
+      for (int stripe = 0; stripe < Width / 1024; ++stripe) {
         const int d = stripe * 1024 + col;
         float a = 0;
 #pragma unroll
@@ -737,7 +739,7 @@ __global__ void mix4(const float* dot, const float* sq, const BF* r, const float
     }
     asm volatile("bar.sync 1, 256;" ::: "memory");
 #pragma unroll
-    for (int j = 0; j < 16; j++) {
+    for (int j = 0; j < Width / 256; j++) {
       int col = lane + 256 * j;
       out[col] = weight ? BF(float(rounded[j]) * partial[0] * float(gain[col])) : rounded[j];
     }
@@ -1005,13 +1007,9 @@ void mhc_mix(const Tensor& dot, const Tensor& sq, const Tensor& r, const Tensor&
     TORCH_CHECK(weight.numel() == h);
   }
   if (!n) return;
-  auto mix = h == 4096 ? mix4<false, 4096> : mix4<false>;
-  if (h == 4096 && splits == 64) mix = mix4<false, 4096, 64>;
-  // One block per row. Keep the low shared-memory variant for larger grids.
-  if (h == 4096 && n <= 128 && steps == 20 && weight.defined() && aligned8(weight) && aligned8(r)) {
-    if (splits == 4) mix = mix4<false, 4096, 4, true>;
-    if (splits == 8) mix = mix4<false, 4096, 8, true>;
-    if (splits == 64) mix = mix4<false, 4096, 64, true>;
+  auto mix = mix4<false>;
+  switch (h) {
+#include "mix4.inc"
   }
   mix<<<n, h ? 288 : 32, 0, stream(dot)>>>(
       dot.data_ptr<float>(), sq.defined() ? sq.data_ptr<float>() : nullptr, h ? bf(r) : nullptr,

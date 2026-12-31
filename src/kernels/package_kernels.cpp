@@ -51,6 +51,11 @@ PackageKernels::PackageKernels(std::shared_ptr<const AotKernelPackage> package,
                              cudaGetErrorString(status));
   const std::string device_target =
       AotKernelPackage::compute_capability_target(properties.major, properties.minor);
+#ifdef QVAC_GRID_NATIVE_TARGET
+  if (device_target != QVAC_GRID_NATIVE_TARGET)
+    throw std::runtime_error("Native CUDA kernels target " QVAC_GRID_NATIVE_TARGET
+                             " but the device requires " + device_target);
+#endif
   if (package_->manifest().target() != device_target)
     throw std::runtime_error("AOT package " + package_->manifest().manifest_id() +
                              " is built for " + package_->manifest().target() +
@@ -487,7 +492,7 @@ const json::Value& PackageKernels::humming_plan(const std::string& entry_json) c
   require_not_capturing(current_stream(), what);
 #ifdef QVAC_GRID_NATIVE_HUMMING
   json::Value plan = humming::native_plan(entry_json, compile_device_.multiprocessors);
-  std::cerr << "humming native SM90a: " << entry_json << " -> "
+  std::cerr << "humming native: " << entry_json << " -> "
             << plan.at("intervals").array().size() << " linked intervals\n";
 #else
   json::Value plan = sidecar.compile_humming(entry_json, compile_device_);

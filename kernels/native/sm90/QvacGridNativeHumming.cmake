@@ -1,22 +1,10 @@
 # Humming 0.1.18, H100 SM90a, grouped and indexed FP4 experts.
 # The tuning document contains numeric choices only. No JIT or Python
 # package is loaded to instantiate or register the kernels.
-set(hum_root "${CMAKE_CURRENT_LIST_DIR}/..")
+set(hum_root "${PROJECT_SOURCE_DIR}")
 set(hum_dir "${CMAKE_CURRENT_BINARY_DIR}/native-humming")
-set(hum_spec "${hum_root}/kernels/specs/humming_native_sm90.json")
 file(MAKE_DIRECTORY "${hum_dir}")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${hum_spec}")
-file(READ "${hum_spec}" hum_plans)
-set(nvfp4_spec "${hum_root}/kernels/specs/humming_nvfp4_sm90.json")
-set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${nvfp4_spec}")
-file(READ "${nvfp4_spec}" nvfp4_plans)
-string(JSON nvfp4_count LENGTH "${nvfp4_plans}")
-math(EXPR nvfp4_last "${nvfp4_count}-1")
-foreach(i RANGE 0 ${nvfp4_last})
-  string(JSON name MEMBER "${nvfp4_plans}" ${i})
-  string(JSON plan GET "${nvfp4_plans}" "${name}")
-  string(JSON hum_plans SET "${hum_plans}" "${name}" "${plan}")
-endforeach()
+file(READ "${native_generated}/plans.json" hum_plans)
 
 # Humming 0.1.18 normally lets multiple Stream-K contributions add to a
 # BF16 tile in arrival order. Reuse its slice-ordered acquire/release pair
@@ -42,7 +30,7 @@ function(grid_humming_object symbol src)
     COMMAND "${QVAC_GRID_NVCC_EXECUTABLE}" -gencode=arch=compute_90a,code=sm_90a -O3
       -std=c++20 --diag-suppress=161,177,186 -Xcompiler=-fPIC --expt-relaxed-constexpr --expt-extended-lambda
       --extra-device-vectorization --ptxas-options=-O3 --ptxas-options=--register-usage-level=10
-      ${hum_extra_includes} "-I${QVAC_GRID_HUMMING_ROOT}/include" "-I${hum_root}/include" -MD -MF "${obj}.d"
+      ${hum_extra_includes} "-I${native_generated}" "-I${QVAC_GRID_HUMMING_ROOT}/include" "-I${hum_root}/include" -MD -MF "${obj}.d"
       -c "${src}" -o "${obj}"
     DEPENDS "${src}" DEPFILE "${obj}.d" VERBATIM)
   target_sources(qvac_grid_libtorch_runtime PRIVATE "${obj}")
@@ -61,7 +49,7 @@ function(hum_parameter key default)
 endfunction()
 
 function(grid_humming_gemm symbol)
-  foreach(key n k bits experts)
+  foreach(key n k bits experts pad_n pad_k quant_method)
     string(JSON ${key} GET "${plan}" "${key}")
   endforeach()
   foreach(dim 0 1 2)
@@ -105,12 +93,10 @@ function(grid_humming_gemm symbol)
     set(opcode "k16.f32.bf16.bf16")
     set(transpose ", 0")
   endif()
-  set(pad_n 0)
-  set(pad_k 0)
-  if(experts EQUAL 128)
+  set(mxfp4_bf16 false)
+  if(quant_method STREQUAL "mxfp4" AND bits EQUAL 16)
     set(bg 32)
-    string(JSON pad_n GET "${plan}" pad_n)
-    string(JSON pad_k GET "${plan}" pad_k)
+    set(mxfp4_bf16 true)
   endif()
   # PTX requires an explicit list of wm/2 accumulator registers, followed
   # by four packed weight registers, the descriptor and the predicate.
@@ -131,24 +117,23 @@ function(grid_humming_gemm symbol)
   foreach(key outputs inputs constraints)
     list(JOIN ${key} ", " ${key})
   endforeach()
-  configure_file("${hum_root}/src/layers/moe/native_humming.cu.in" "${hum_dir}/${symbol}.cu" @ONLY)
-  string(JSON nvfp4_type ERROR_VARIABLE other_plan TYPE "${nvfp4_plans}" "${name}")
-  if(NOT other_plan AND use_stream_k)
+  configure_file("${native_dir}/native_humming.cu.in" "${hum_dir}/${symbol}.cu" @ONLY)
+  string(JSON ordered ERROR_VARIABLE missing GET "${plan}" ordered_stream_k)
+  if(ordered AND use_stream_k)
     set(hum_extra_includes "-I${hum_dir}/ordered")
   endif()
   grid_humming_object("${symbol}" "${hum_dir}/${symbol}.cu")
 endfunction()
 
-grid_humming_object(grid_hum_input "${hum_root}/src/layers/moe/native_humming_input.cu")
+grid_humming_object(grid_hum_input "${native_dir}/native_humming_input.cu")
 set(hum_decls "")
 set(hum_lookup "")
-set(hum_count 0)
 string(JSON plan_count LENGTH "${hum_plans}")
 math(EXPR plan_last "${plan_count}-1")
 foreach(plan_id RANGE 0 ${plan_last})
   string(JSON name MEMBER "${hum_plans}" ${plan_id})
   string(JSON plan GET "${hum_plans}" "${name}")
-  string(JSON hum_plans SET "${hum_plans}" "${name}" offset "${hum_count}")
+  string(JSON hum_count GET "${plan}" offset)
   string(JSON count LENGTH "${plan}" configs)
   math(EXPR last "${count}-1")
   foreach(i RANGE 0 ${last})
@@ -159,8 +144,8 @@ foreach(plan_id RANGE 0 ${plan_last})
     string(APPEND hum_lookup "    case ${hum_count}: return ::${symbol}::get();\n")
     math(EXPR hum_count "${hum_count}+1")
   endforeach()
-  string(JSON hum_plans REMOVE "${hum_plans}" "${name}" configs)
 endforeach()
+file(READ "${native_generated}/tuning.json" hum_tuning)
 file(CONFIGURE OUTPUT "${hum_dir}/registry.cpp" CONTENT [=[
 #include "qvac_grid/layers/moe/native_humming.h"
 #include <stdexcept>
@@ -172,7 +157,7 @@ NativeKernel native_kernel(int index) {
     default: throw std::out_of_range("Native Humming kernel index");
   }
 }
-const char* native_tuning() { return R"plans(@hum_plans@)plans"; }
+const char* native_tuning() { return R"plans(@hum_tuning@)plans"; }
 }
 ]=] @ONLY)
 target_sources(qvac_grid_libtorch_runtime PRIVATE "${hum_dir}/registry.cpp")

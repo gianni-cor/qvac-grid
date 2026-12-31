@@ -82,7 +82,7 @@ struct NativeKernel {
 NativeKernel native_kernel(int index);
 const void* native_repack(int bits);
 const void* native_process_mxfp4();
-const void* native_quant(bool scatter, int width, int columns, int threads, bool separate);
+const void* native_quant(int index);
 const char* native_tuning();
 json::Value native_plan(const std::string& entry_json, int sms);
 

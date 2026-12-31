@@ -279,9 +279,16 @@ CUDA_DISABLE_PTX_JIT=1 CUDA_CACHE_DISABLE=1 build-moe-sm90/qvac_grid_route_permu
   "$pkg/manifest.json" "$pkg" 0
 ```
 
+CMake loads `kernels/native/<target>/build.cmake` for the selected package
+target. The experimental implementation currently covers `sm90`. For native
+MoE, Python runs [the generator](../tools/aot/native_specializations.py) at
+configure time. It reads [the target specifications](../kernels/specs/README.md#experimental-native-cuda)
+and writes launch cases and plan metadata to `<build>/native-generated/`.
+Changes to these specifications trigger reconfiguration.
+
 NVCC compiles the CUDA C++ code and FlashInfer translation units directly.
 CMake instantiates the DeepGEMM templates listed in
-`kernels/specs/deep_gemm_native_sm90.json`. This list covers only observed
+`kernels/specs/sm90/deep_gemm.json`. This list covers only observed
 specializations. The file contains template arguments, without compiled code.
 The regular AOT shared libraries are built from source and remain required.
 

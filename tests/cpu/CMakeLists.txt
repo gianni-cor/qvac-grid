@@ -1,6 +1,7 @@
 # Explicit model/fixture-free subset; this is not the full LibTorch CPU suite.
 find_package(Threads REQUIRED)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
+include("${PROJECT_SOURCE_DIR}/tests/kernels/native_specializations.cmake")
 
 if(QVAC_GRID_SANITIZERS)
   if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")

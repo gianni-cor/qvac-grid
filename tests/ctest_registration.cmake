@@ -9,6 +9,7 @@
 # An unset EXE would otherwise silently select the replay executable itself.
 find_package(Python3 COMPONENTS Interpreter)
 if(Python3_EXECUTABLE)
+  include("${PROJECT_SOURCE_DIR}/tests/kernels/native_specializations.cmake")
   add_test(NAME qvac_grid_tilelang_compile_server
     COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/runtime/tilelang_compile_server_test.py")
   set_tests_properties(qvac_grid_tilelang_compile_server PROPERTIES

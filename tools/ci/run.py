@@ -22,7 +22,7 @@ STAGES = {
         'ci_runner', 'stage_reference_data', 'kernel_bundle', 'stage_packages_test',
         'test_input_skip']),
     'cpu': ('ci-cpu', 'ci_cpu', [
-        'http_socket_smoke', 'http_event_signal_smoke', 'http_intake_smoke',
+        'native_specializations', 'http_socket_smoke', 'http_event_signal_smoke', 'http_intake_smoke',
         'parallel_config_smoke', 'worker_exit_status_smoke', 'qsa_decode_schedule_smoke',
         'server_environment_smoke', 'decode_graph_schedule_smoke',
         'deepseek_v41_hc_projection_policy', 'deepseek_v41_hc_projection_policy_tp8']),

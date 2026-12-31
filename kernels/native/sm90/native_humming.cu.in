@@ -49,11 +49,11 @@ constexpr bool fp8 = @bits@ == 8;
 using Fp8 = FloatingPointType<8, 4, 3>;
 using A = std::conditional_t<fp8, Fp8, BFloat16>;
 using QB = FloatingPointType<4, 2, 1>;
-constexpr bool draft = @experts@ == 128;
-using BS = std::conditional_t<fp8 || draft, FloatingPointType<8, 8, 0>, Fp8>;
+constexpr bool mxfp4_bf16 = @mxfp4_bf16@;
+using BS = std::conditional_t<fp8 || mxfp4_bf16, FloatingPointType<8, 8, 0>, Fp8>;
 
 struct Layer {
-  static constexpr bool kHasTensorWeightScale = !draft, kHasChannelWeightScale = false;
+  static constexpr bool kHasTensorWeightScale = !mxfp4_bf16, kHasChannelWeightScale = false;
   static constexpr bool kUseNativeDequant = false, kUseLdmatrixDequant = false, kUseIntWeightScale = false;
   static constexpr uint32_t kWeightScaleGroupSizeN = 0;
   static constexpr uint32_t kSmVersion = 90, kNumExperts = @experts@;
@@ -65,7 +65,7 @@ struct Layer {
   static constexpr bool kIsTensorInputScale = false, kIsTensorInputScale2 = false;
   static constexpr bool kIsGroupWeightScale = true, kIsBlockWeightScale = false;
   static constexpr bool kIsChannelWeightScale = false, kIsChannelWeightScale2 = false;
-  static constexpr bool kIsTensorWeightScale2 = !draft, kIsTensorWeightScale = false;
+  static constexpr bool kIsTensorWeightScale2 = !mxfp4_bf16, kIsTensorWeightScale = false;
   static constexpr bool kUseBlockScaledMma = false, kUseRawWeight = false, kUseFlatWeight = false;
   static constexpr bool kUseFusedE8m0Scale = fp8, kUsePackedKLayout = fp8;
 };

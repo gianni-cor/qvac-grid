@@ -50,6 +50,16 @@ if(QVAC_GRID_CPU_TESTS_ONLY)
   add_subdirectory(tests/cpu)
   return()
 endif()
+option(QVAC_GRID_NATIVE_MOE_CUDA "Build native DeepGEMM and FlashInfer model operators" OFF)
+option(QVAC_GRID_NATIVE_CUDA "Use experimental native CUDA implementations for supported BF16 operators" OFF)
+if(QVAC_GRID_NATIVE_CUDA OR QVAC_GRID_NATIVE_MOE_CUDA)
+  set(native_dir "${PROJECT_SOURCE_DIR}/kernels/native/${QVAC_GRID_ARTIFACT_TARGET}")
+  set(native_specs "${PROJECT_SOURCE_DIR}/kernels/specs/${QVAC_GRID_ARTIFACT_TARGET}")
+  if(NOT EXISTS "${native_dir}/build.cmake")
+    message(FATAL_ERROR "No native CUDA implementation for ${QVAC_GRID_ARCH_TAG}")
+  endif()
+endif()
+
 # Preserve the serving target's existing optimization for extracted transport.
 target_compile_options(qvac_grid_http_transport PRIVATE -O3)
 target_compile_options(qvac_grid_hash PRIVATE -O3)
@@ -827,116 +837,10 @@ if(QVAC_GRID_ENABLE_QSA_AOT)
   target_link_libraries(qvac_grid_libtorch_runtime PUBLIC "${QVAC_GRID_TVM_FFI_LIBRARY}")
 endif()
 
-option(QVAC_GRID_NATIVE_MOE_CUDA "Build native SM90 DeepGEMM and FlashInfer model operators" OFF)
-option(QVAC_GRID_NATIVE_CUDA "Use experimental native CUDA implementations for supported BF16 operators" OFF)
-if(QVAC_GRID_NATIVE_CUDA)
-  if(NOT QVAC_GRID_CUDA_ARCH MATCHES "^90a?$" OR NOT QVAC_GRID_FLASHINFER_ROOT OR NOT QVAC_GRID_TVM_FFI_ROOT)
-    message(FATAL_ERROR "QVAC_GRID_NATIVE_CUDA requires SM90, FlashInfer sources and TVM-FFI")
-  endif()
-  # Compile only the communication entry points Grid calls. No JIT module,
-  # Python extension, or generated source is involved in this target.
-  set(fi_data "${QVAC_GRID_FLASHINFER_ROOT}/data")
-  foreach(op IN ITEMS trtllm_allreduce trtllm_allreduce_fusion)
-    set(obj "${CMAKE_CURRENT_BINARY_DIR}/${op}.o")
-    add_custom_command(OUTPUT "${obj}"
-      COMMAND "${QVAC_GRID_NVCC_EXECUTABLE}" -std=c++17 -O3 -Xcompiler=-fPIC
-        --expt-relaxed-constexpr -arch=sm_90a -use_fast_math -DNDEBUG
-        -DFLASHINFER_ENABLE_F16 -DFLASHINFER_ENABLE_BF16 -DFLASHINFER_ENABLE_FP8_E4M3
-        -DFLASHINFER_ENABLE_FP8_E5M2 -DFLASHINFER_ENABLE_FP4_E2M1 -DFLASHINFER_ENABLE_FP8_E8M0
-        "-I${QVAC_GRID_TVM_FFI_INCLUDE_DIR}" "-I${fi_data}/include" "-I${fi_data}/csrc"
-        "-I${fi_data}/cutlass/include" "-I${fi_data}/cutlass/tools/util/include"
-        "-I${fi_data}/spdlog/include" -MD -MF "${obj}.d"
-        -c "${fi_data}/csrc/${op}.cu" -o "${obj}"
-      DEPENDS "${fi_data}/csrc/${op}.cu"
-      DEPFILE "${obj}.d"
-      VERBATIM)
-    target_sources(qvac_grid_libtorch_runtime PRIVATE "${obj}")
-  endforeach()
-  target_link_libraries(qvac_grid_libtorch_runtime PUBLIC "${QVAC_GRID_TVM_FFI_LIBRARY}")
-  foreach(kernel IN ITEMS native_gdn native_context)
-    set(kernel_object "${CMAKE_CURRENT_BINARY_DIR}/${kernel}.o")
-    add_custom_command(OUTPUT "${kernel_object}"
-      COMMAND "${QVAC_GRID_NVCC_EXECUTABLE}" -std=c++20 -O3 -Xcompiler=-fPIC
-        --expt-relaxed-constexpr -arch=sm_90a -use_fast_math -DNDEBUG -DFLAT_SM90A_ENABLED
-        "-I${CMAKE_CURRENT_SOURCE_DIR}/include"
-        "-I${CMAKE_CURRENT_SOURCE_DIR}/third_party/flashinfer-gdn/include"
-        "-I${fi_data}/cutlass/include" "-I${fi_data}/cutlass/tools/util/include"
-        -MD -MF "${kernel_object}.d"
-        -c "${CMAKE_CURRENT_SOURCE_DIR}/src/kernels/${kernel}.cu" -o "${kernel_object}"
-      DEPENDS src/kernels/${kernel}.cu include/qvac_grid/kernels/${kernel}.h
-      DEPFILE "${kernel_object}.d"
-      VERBATIM)
-    target_sources(qvac_grid_libtorch_runtime PRIVATE "${kernel_object}")
-  endforeach()
-  set(native_cuda_object "${CMAKE_CURRENT_BINARY_DIR}/native_cuda.o")
-  set(native_includes)
-  foreach(dir IN LISTS TORCH_INCLUDE_DIRS)
-    list(APPEND native_includes "-I${dir}")
-  endforeach()
-  add_custom_command(OUTPUT "${native_cuda_object}"
-    COMMAND "${QVAC_GRID_NVCC_EXECUTABLE}" -std=c++20 -O3 -Xcompiler=-fPIC
-      --expt-relaxed-constexpr "-arch=sm_${QVAC_GRID_CUDA_ARCH}"
-      "-I${CMAKE_CURRENT_SOURCE_DIR}/include" ${native_includes}
-      -c "${CMAKE_CURRENT_SOURCE_DIR}/src/kernels/native_cuda.cu" -o "${native_cuda_object}"
-    DEPENDS src/kernels/native_cuda.cu include/qvac_grid/kernels/native_cuda.h
-    VERBATIM)
-  target_sources(qvac_grid_libtorch_runtime PRIVATE "${native_cuda_object}")
-  target_compile_definitions(qvac_grid_libtorch_runtime PRIVATE QVAC_GRID_NATIVE_CUDA=1)
-endif()
-
-if(QVAC_GRID_NATIVE_MOE_CUDA)
-  if(NOT QVAC_GRID_NATIVE_CUDA OR NOT QVAC_GRID_DEEP_GEMM_ROOT)
-    message(FATAL_ERROR "QVAC_GRID_NATIVE_MOE_CUDA requires QVAC_GRID_NATIVE_CUDA and DeepGEMM 0.2.8 headers")
-  endif()
-  if(NOT QVAC_GRID_CUDA_ARCH STREQUAL "90a")
-    message(FATAL_ERROR "Native MoE currently requires SM90a")
-  endif()
-  set(moe_object "${CMAKE_CURRENT_BINARY_DIR}/native_moe.o")
-  add_custom_command(OUTPUT "${moe_object}"
-    COMMAND "${QVAC_GRID_NVCC_EXECUTABLE}" -std=c++20 -O3 -Xcompiler=-fPIC
-      --expt-relaxed-constexpr -gencode=arch=compute_90a,code=sm_90a
-      "-I${CMAKE_CURRENT_SOURCE_DIR}/include" ${native_includes}
-      -c "${CMAKE_CURRENT_SOURCE_DIR}/src/kernels/native_moe.cu" -o "${moe_object}"
-    DEPENDS src/kernels/native_moe.cu src/kernels/native_kda_tile.cuh
-            include/qvac_grid/kernels/native_moe.h
-    VERBATIM)
-  target_sources(qvac_grid_libtorch_runtime PRIVATE "${moe_object}")
-  # Use the pinned Marlin math and FP32 scratch layout, but publish each
-  # complete stripe independently. The native launcher handles the final
-  # reduction. The original module and source tree are unchanged.
-  set(marlin_dir "${QVAC_GRID_JIT_KERNEL_ROOT}/csrc/gemm/marlin")
-  file(READ "${marlin_dir}/marlin_template.h" marlin_source)
-  string(REPLACE "thread_block_reduce();"
-    "thread_block_reduce(); locks_off = blockIdx.x; global_reduce_fp32(true, false); return;"
-    marlin_partial "${marlin_source}")
-  if(marlin_partial STREQUAL marlin_source)
-    message(FATAL_ERROR "Unexpected Marlin reduction. Verify the pinned device kernel.")
-  endif()
-  file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/marlin_partial.cuh" CONTENT "${marlin_partial}" @ONLY)
-  set(marlin_object "${CMAKE_CURRENT_BINARY_DIR}/native_marlin.o")
-  add_custom_command(OUTPUT "${marlin_object}"
-    COMMAND "${QVAC_GRID_NVCC_EXECUTABLE}" ${QVAC_GRID_TVM_FFI_CUDA_FLAGS}
-      "-I${CMAKE_CURRENT_SOURCE_DIR}/include" ${native_includes}
-      "-I${QVAC_GRID_TVM_FFI_INCLUDE_DIR}" "-I${QVAC_GRID_JIT_KERNEL_ROOT}/include"
-      "-I${QVAC_GRID_JIT_KERNEL_ROOT}/csrc" "-I${marlin_dir}" "-I${CMAKE_CURRENT_BINARY_DIR}"
-      -MD -MF "${marlin_object}.d"
-      -c "${CMAKE_CURRENT_SOURCE_DIR}/src/kernels/native_marlin.cu" -o "${marlin_object}"
-    DEPENDS src/kernels/native_marlin.cu include/qvac_grid/kernels/native_moe.h
-    DEPFILE "${marlin_object}.d" VERBATIM)
-  target_sources(qvac_grid_libtorch_runtime PRIVATE "${marlin_object}")
-  include(cmake/QvacGridNativeDeepGemm.cmake)
-  include(cmake/QvacGridNativeFlashInfer.cmake)
-  set(QVAC_GRID_HUMMING_ROOT "$ENV{QVAC_GRID_HUMMING_ROOT}" CACHE PATH "Humming 0.1.18 source headers")
-  if(QVAC_GRID_HUMMING_ROOT)
-    if(NOT EXISTS "${QVAC_GRID_HUMMING_ROOT}/include/humming/kernel/humming_ws.cuh")
-      message(FATAL_ERROR "QVAC_GRID_HUMMING_ROOT must contain include/humming/kernel")
-    endif()
-    include(cmake/QvacGridNativeHumming.cmake)
-    target_sources(qvac_grid_libtorch_runtime PRIVATE src/layers/moe/native_humming_plan.cpp)
-    set_property(SOURCE src/kernels/package_kernels.cpp src/layers/moe/humming_launcher.cpp
-                 src/layers/moe/mxfp4_humming.cpp APPEND PROPERTY COMPILE_DEFINITIONS QVAC_GRID_NATIVE_HUMMING=1)
-  endif()
-  target_compile_definitions(qvac_grid_libtorch_runtime PRIVATE QVAC_GRID_NATIVE_MOE_CUDA=1)
+if(QVAC_GRID_NATIVE_CUDA OR QVAC_GRID_NATIVE_MOE_CUDA)
+  include("${native_dir}/build.cmake")
+  set_property(SOURCE src/kernels/package_kernels.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    QVAC_GRID_NATIVE_TARGET="${QVAC_GRID_ARTIFACT_TARGET}")
 endif()
 
 target_include_directories(qvac_grid_libtorch_runtime PUBLIC include ${NCCL_INCLUDE_DIR})

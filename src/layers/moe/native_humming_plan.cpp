@@ -12,42 +12,44 @@ json::Value native_plan(const std::string& entry_json, int sms) {
   using V = json::Value;
   const auto entry = json::parse(entry_json);
   const auto bits = entry.at("activation_bits").integer();
-  const auto& layer = entry.at("sublayer").string();
   const bool fp8 = bits == 8;
-  const bool indexed = entry.at("gemm_type").string() == "indexed";
-  const bool draft = indexed && entry.at("num_experts").integer() == 128;
-  const auto experts = entry.at("num_experts").integer();
-  const auto width = layer == "w13" ? entry.at("shape_n").integer() / 2 : entry.at("shape_k").integer();
+  const auto& layout = entry.at("gemm_type").string();
   const auto unsupported = [&] {
     throw std::invalid_argument("No native Humming plan for " + entry_json +
                                 " on " + std::to_string(sms) + " SMs");
   };
-  if (sms != 132 || !entry.at("device_name").string().starts_with("NVIDIA H100") ||
-      (bits != 16 && !fp8) || (layer != "w13" && layer != "w2") ||
-      entry.at("quant_method").string() != (fp8 || draft ? "mxfp4" : "nvfp4") ||
-      entry.at("param_dtype").string() != "bfloat16" ||
-      (!indexed && entry.at("gemm_type").string() != "grouped_contiguous") ||
-      (draft && (fp8 || width != 288)) || (indexed && !draft && width != 256 && width != 384) ||
+  if (entry.at("param_dtype").string() != "bfloat16" ||
+      (layout != "indexed" && layout != "grouped_contiguous") ||
       entry.at("has_bias").boolean() || entry.at("use_f16_accum").boolean() ||
       entry.object().contains("channel_global") ||
       entry.at("input_activation").string() != "silu" ||
       !entry.at("input_limit").is_number() || entry.at("input_limit").number() != 10 ||
       !entry.at("fuse_down").boolean()) unsupported();
 
+  // PackageKernels caches this lookup before capture. Match logical shapes
+  // here and return the padded dimensions compiled into the selected kernel.
   static const auto plans = json::parse(native_tuning());
-  auto key = layer + "_" + std::to_string(bits);
-  if (indexed) key += "_" + std::to_string(width);
-  const auto grouped = key + "_ep" + std::to_string(experts);
-  if (!indexed && plans.object().contains(grouped)) key = grouped;
-  if (!plans.object().contains(key)) unsupported();
-  const auto& plan = plans.at(key);
-  const auto top_k = plan.object().contains("top_k") ? plan.at("top_k").integer() : (draft ? 3 : 6);
-  if (entry.at("input_top_k").integer() != top_k || plan.at("indexed").boolean() != indexed) unsupported();
-  const auto pad_n = draft ? plan.at("pad_n").integer() : 0;
-  const auto pad_k = draft ? plan.at("pad_k").integer() : 0;
-  if (entry.at("shape_n").integer() != plan.at("n").integer() - pad_n ||
-      entry.at("shape_k").integer() != plan.at("k").integer() - pad_k ||
-      entry.at("num_experts").integer() != plan.at("experts").integer()) unsupported();
+  const V* selected = nullptr;
+  for (const auto& [name, candidate] : plans.object()) {
+    if (candidate.at("sms").integer() != sms ||
+        !entry.at("device_name").string().starts_with(candidate.at("device_prefix").string()) ||
+        candidate.at("sublayer").string() != entry.at("sublayer").string() ||
+        candidate.at("indexed").boolean() != (layout == "indexed") ||
+        candidate.at("bits").integer() != bits ||
+        candidate.at("quant_method").string() != entry.at("quant_method").string() ||
+        candidate.at("experts").integer() != entry.at("num_experts").integer() ||
+        candidate.at("top_k").integer() != entry.at("input_top_k").integer() ||
+        candidate.at("n").integer() - candidate.at("pad_n").integer() != entry.at("shape_n").integer() ||
+        candidate.at("k").integer() - candidate.at("pad_k").integer() != entry.at("shape_k").integer())
+      continue;
+    if (selected) throw std::invalid_argument("Ambiguous native Humming plans for " + entry_json);
+    selected = &candidate;
+  }
+  if (!selected) unsupported();
+  const auto& plan = *selected;
+  const auto pad_n = plan.at("pad_n").integer();
+  const auto pad_k = plan.at("pad_k").integer();
+  const bool mxfp4 = plan.at("quant_method").string() == "mxfp4";
 
   V::Array intervals;
   for (const auto& bound : plan.at("bounds").array()) {
@@ -65,7 +67,7 @@ json::Value native_plan(const std::string& entry_json, int sms) {
   result.emplace("pad_shape_n", V(pad_n));
   result.emplace("pad_shape_k", V(pad_k));
   result.emplace("weight_bits", V(std::int64_t{4}));
-  result.emplace("weight_scale_group_size", V(std::int64_t{fp8 || draft ? 32 : 16}));
+  result.emplace("weight_scale_group_size", V(std::int64_t{mxfp4 ? 32 : 16}));
   result.emplace("repack", V(V::Object{{"interleave_mode", V(std::int64_t{fp8 ? 2 : 3})}}));
   return V(std::move(result));
 }

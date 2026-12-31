@@ -579,7 +579,7 @@ void recurrent(const Tensor& mixed, const Tensor& a, const Tensor& b, const Tens
       state.stride(0), 1.f / std::sqrt(128.f));
   check();
 }
-void gemma(const Tensor& x, const Tensor& weight, const Tensor& out, float eps,
+void shifted_rms_norm(const Tensor& x, const Tensor& weight, const Tensor& out, float eps,
            const Tensor* residual) {
   if (!x.numel()) return;
   TORCH_CHECK(x.size(1) > 3072 && x.size(1) <= 6144 && x.size(1) % 8 == 0 &&

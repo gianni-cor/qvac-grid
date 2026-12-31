@@ -36,6 +36,6 @@ void prepare_qkv(const Tensor& q, const Tensor& k, const Tensor& v,
 void recurrent(const Tensor& mixed, const Tensor& a, const Tensor& b, const Tensor& log,
                const Tensor& bias, const Tensor& state, const Tensor& ids,
                const Tensor& out, int heads);
-void gemma(const Tensor& x, const Tensor& weight, const Tensor& out, float eps,
+void shifted_rms_norm(const Tensor& x, const Tensor& weight, const Tensor& out, float eps,
            const Tensor* residual);
 }  // namespace qvac_grid::native_cuda

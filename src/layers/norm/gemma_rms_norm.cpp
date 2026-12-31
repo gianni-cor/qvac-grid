@@ -82,7 +82,7 @@ at::Tensor GemmaRmsNorm::forward(const at::Tensor& x) const {
   at::Tensor out = at::empty_like(x);
 #ifdef QVAC_GRID_NATIVE_CUDA
   if (!rmsnorm_) {
-    native_cuda::gemma(x, weight_, out, eps_, nullptr);
+    native_cuda::shifted_rms_norm(x, weight_, out, eps_, nullptr);
     return out;
   }
 #endif
@@ -104,7 +104,7 @@ void GemmaRmsNorm::forward_residual(at::Tensor& x, at::Tensor& residual) const {
     throw std::invalid_argument("GemmaRmsNorm residual mismatch");
 #ifdef QVAC_GRID_NATIVE_CUDA
   if (!fused_add_rmsnorm_) {
-    native_cuda::gemma(x, weight_, x, eps_, &residual);
+    native_cuda::shifted_rms_norm(x, weight_, x, eps_, &residual);
     return;
   }
 #endif

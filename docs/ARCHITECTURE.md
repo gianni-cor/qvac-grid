@@ -140,14 +140,33 @@ fail startup. Recheck correctness and performance after toolchain changes.
 TileLang TVM runtimes against pinned hashes. TVM loads once with
 `RTLD_GLOBAL`. The pinned TileLang runtime targets x86_64.
 
+### Experimental native CUDA dispatch
+
+The native build selects one implementation directory under `kernels/native/`
+and its data under `kernels/specs/` using the package target. The build rejects
+a missing implementation. At startup the linked target and the package target
+must both match the device. The default build keeps its compile sidecar.
+
+The [native specification](../kernels/specs/README.md#experimental-native-cuda)
+drives striped RMSNorm and four-way residual mixing, including the split counts
+and small-batch prefetch policy. The generated switches dispatch on actual
+dimensions and alignment. The general implementations in the same operators
+continue to handle the rest of their supported domain. Fixed-layout algorithms
+such as the 128-wide GDN path live in the target implementation.
+
 ### Native Humming on H100
 
 With native MoE enabled and `QVAC_GRID_HUMMING_ROOT` set, CMake instantiates
 the grouped and indexed FP4 GEMMs and transforms from Humming 0.1.18 CUDA headers.
-`kernels/specs/humming_native_sm90.json` records the DeepSeek plans.
-`kernels/specs/humming_nvfp4_sm90.json` holds the GLM top-8 grouped plans
+`kernels/specs/sm90/humming_deepseek.json` records the DeepSeek plans.
+`kernels/specs/sm90/humming_glm.json` holds the GLM top-8 grouped plans
 for EP4 and EP8. Numeric tile choices come from the Humming 0.1.18
 H100 heuristic used by Grid. The build instantiates them with NVCC.
+The runtime matches device prefix, SM count, sublayer, expert count, layout,
+precision, routing width and unpadded dimensions before capture. The plan name
+has no dispatch semantics. Missing or ambiguous matches fail. Each input tile
+references a generated transform by index. The sublayer selects whether the
+transform applies the gated activation, and the scatter width comes from top-k.
 Each bounds row contains the exclusive lower bound, inclusive upper
 bound, SM count override (zero uses the device count), and local configuration
 index. Repeated intervals share one specialization. The native launcher uses

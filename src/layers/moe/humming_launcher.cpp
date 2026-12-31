@@ -785,9 +785,7 @@ HummingGemm::HummingGemm(const json::Value& plan, int device) : device_(device) 
       k.cols=interval.at("cols").integer();k.tile=interval.at("tile").boolean();k.separate=interval.at("separate").boolean();
 #ifdef QVAC_GRID_NATIVE_HUMMING
       check(k.tile && k.tokens == 1, "unsupported native Humming input partition");
-      k.fn = linked(native_quant(plan.at("sublayer").string() == "w13" &&
-                                 plan.at("gemm_type").string() == "grouped_contiguous",
-                                 shape_k_, k.cols, k.threads, k.separate));
+      k.fn = linked(native_quant(interval.at("native_index").integer()));
 #else
       load(device_,interval.at("cubin").string(),interval.at("symbol").string(),k.module,k.fn);
 #endif

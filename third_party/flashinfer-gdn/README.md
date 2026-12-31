@@ -4,7 +4,7 @@ The files under `include/` are the 19 transitive FlashInfer headers used by
 `prefill_kernel_delta_rule_sm90.cuh` from
 [FlashInfer e8d31317](https://github.com/flashinfer-ai/flashinfer/tree/e8d31317bedb4efd52559a2234f4cb9e83428cb9/include/flashinfer/flat).
 The upstream C++ implementation predates the [move to CuTe DSL](https://github.com/flashinfer-ai/flashinfer/pull/3477).
-The build instantiates the CUDA templates in `src/kernels/native_gdn.cu`.
+The build instantiates the CUDA templates in `kernels/native/sm90/native_gdn.cu`.
 It uses the CUTLASS headers already supplied by the Grid toolchain.
 
 Grid changed two headers, both marked at the top of the file.
@@ -16,7 +16,7 @@ Grid changed two headers, both marked at the top of the file.
   masking. Checkpoint writes use complete token intervals and preserve the
   interval across chunk boundaries.
 
-Grid's `src/kernels/native_context.cu` implements the transfer, local state
+Grid's `kernels/native/sm90/native_context.cu` implements the transfer, local state
 and state propagation calculations from the [FlashInfer 0.7.4 SM90 context
 parallel implementation](https://github.com/flashinfer-ai/flashinfer/blob/v0.7.4/flashinfer/gdn_kernels/delta_rule_dsl/delta_rule_cp_sm90.py).
 For each chunk it computes the matrices M and N such that the incoming state

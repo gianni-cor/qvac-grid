@@ -1,5 +1,8 @@
 {
   "w13_16_ep36": {
+    "sublayer": "w13",
+    "quant_method": "nvfp4",
+    "ordered_stream_k": true,
     "indexed": false,
     "bits": 16,
     "experts": 36,
@@ -553,6 +556,9 @@
     "quant": []
   },
   "w2_16_ep36": {
+    "sublayer": "w2",
+    "quant_method": "nvfp4",
+    "ordered_stream_k": true,
     "indexed": false,
     "bits": 16,
     "experts": 36,
@@ -1151,6 +1157,9 @@
     "quant": []
   },
   "w13_16_ep72": {
+    "sublayer": "w13",
+    "quant_method": "nvfp4",
+    "ordered_stream_k": true,
     "indexed": false,
     "bits": 16,
     "experts": 72,
@@ -1742,6 +1751,9 @@
     "quant": []
   },
   "w2_16_ep72": {
+    "sublayer": "w2",
+    "quant_method": "nvfp4",
+    "ordered_stream_k": true,
     "indexed": false,
     "bits": 16,
     "experts": 72,
