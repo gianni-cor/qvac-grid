@@ -25,6 +25,8 @@ struct Glm5NextPools {
   std::shared_ptr<DSATokenToKVPool> dsa;
   std::shared_ptr<MambaStatePool> kda;
   bool mamba_extra_buffer = true;
+  std::int64_t prefill_graph_max_seqs = 0;
+  std::int64_t prefill_graph_limit() const;
 };
 // The GLM target's model boundary. The DSA attention and decoder layer
 // classes supply typed attention and decoder objects; embedding, final

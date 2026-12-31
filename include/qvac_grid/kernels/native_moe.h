@@ -53,7 +53,7 @@ void pool_layout(const Tensor& pages, const Tensor& offsets, const Tensor& sizes
 void pool_plan(const Tensor& start, const Tensor& req, const Tensor& pages, const Tensor& requests,
                const Tensor& ws, const Tensor& first, const Tensor& loc, const Tensor& lengths,
                const Tensor& pooled, int width, int pool);
-void pool_gather(const Tensor& buf, const Tensor& pages, const Tensor& key, const Tensor& scale);
+void pool_gather(const Tensor& buf, const Tensor& pages, const Tensor& key, const Tensor& scale, int pool);
 void pool_scatter(const Tensor& tk, const Tensor& ts, const Tensor& k, const Tensor& s, const Tensor& req,
                   const Tensor& dst, const Tensor& src, const Tensor& lengths, int pool);
 void pool_extend(const Tensor& tk, const Tensor& ts, const Tensor& k, const Tensor& s, const Tensor& req,
@@ -114,7 +114,7 @@ void engram_gather(const Tensor& w, const Tensor& scale, const Tensor& ids, cons
 void engram_gate(const Tensor& x, const Tensor& kv, const Tensor& q, const Tensor& k, const Tensor& ids,
                  const Tensor& out, float eps, float clamp, int64_t image);
 
-void dequant_page(const Tensor& cache, const Tensor& loc, const Tensor& out, int page);
+void dequant_page(const Tensor& cache, const Tensor& loc, const Tensor& out, int page, int rotary_dim, int scale_group);
 void gather_page(const Tensor& cache, const Tensor& pages, const Tensor& lens, const Tensor& keys,
                  const Tensor& scales, int page, int longest);
 void swa_map(const Tensor& table, const Tensor& map, const Tensor& slots, const Tensor& lengths,

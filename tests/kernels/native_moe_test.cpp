@@ -27,6 +27,10 @@ void check_linked_gdn_prefill() {
   domain.flashinfer_available = supports_gdn_prefill(16, 32);
   qvac_grid::LinearAttnBackendOptions options;
   TORCH_CHECK(flashinfer_gdn_prefill_default(options, domain) == "flashinfer");
+  domain.native_max_prefill_chunk = domain.chunk_size - 1;
+  TORCH_CHECK(flashinfer_gdn_prefill_default(options, domain).empty());
+  domain.native_max_prefill_chunk = domain.chunk_size;
+  TORCH_CHECK(flashinfer_gdn_prefill_default(options, domain) == "flashinfer");
   options.prefill = "triton";
   TORCH_CHECK(flashinfer_gdn_prefill_default(options, domain).empty());
 }
@@ -300,7 +304,7 @@ int main(int argc, char** argv) try {
     pool_extend(tk, ts, k, s, req, lengths, at::tensor({2, 5}, i64), at::tensor({0, 4}, i32), ape, buf, dest,
                 true);
     auto keys = at::empty({2, 128}, buf.options()), scales = at::empty({2}, f);
-    pool_gather(buf, at::ones({1}, i32), keys, scales);
+    pool_gather(buf, at::ones({1}, i32), keys, scales, 4);
     auto vals = (at::softmax(s.view({2, 4, 128}).to(at::kFloat) + ape, 1) * k.view({2, 4, 128})).sum(1);
     auto rot = vals.to(at::kBFloat16).to(at::kFloat);
     for (int d = 1; d < 128; d *= 2) {
@@ -561,7 +565,7 @@ int main(int argc, char** argv) try {
     auto page = at::zeros({1, 2 * 584}, u), deq = at::empty({1, 512}, b);
     page.narrow(1, 576, 448).fill_(56);
     page.narrow(1, 1160, 8).fill_(128);
-    dequant_page(page, at::ones({1}, i32), deq, 2);
+    dequant_page(page, at::ones({1}, i32), deq, 2, 64, 64);
     compare("page_dequant", deq.narrow(1, 0, 448), at::full({1, 448}, 2, b));
     auto cache = at::arange(264, i32).to(at::kByte).view({1, 264});
     auto keys = at::empty({2, 128}, u), scales = at::empty({2, 4}, u);
@@ -809,8 +813,9 @@ int main(int argc, char** argv) try {
                     at::equal(state.view(at::kInt), repeat_state.view(at::kInt)),
                 "KDA chunk output or FP32 state changed on replay");
     for (int i = 0; i < 5; ++i) {
-      for (int j = edges[i]; j < edges[i + 1]; j += 31) {
-        const int len = std::min(edges[i + 1] - j, 31);
+      const int step = std::min(31, qvac_grid::native_shapes::kda(d, h)->chunk_tokens - 1);
+      for (int j = edges[i]; j < edges[i + 1]; j += step) {
+        const int len = std::min(edges[i + 1] - j, step);
         auto starts = at::tensor({0, len}, f.dtype(at::kInt));
         kda(q.narrow(1, j, len), k.narrow(1, j, len), v.narrow(1, j, len),
             a.narrow(0, j, len), beta.narrow(0, j, len), al, dt, ref, ids.narrow(0, i, 1),

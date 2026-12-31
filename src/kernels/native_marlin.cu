@@ -1,5 +1,6 @@
 // NVFP4 shared projections using the pinned Marlin device kernel. See NOTICE.
 #include "qvac_grid/kernels/native_moe.h"
+#include "native_shapes.h"
 #include <c10/cuda/CUDAGuard.h>
 #include <c10/cuda/CUDAStream.h>
 #include <c10/cuda/CUDAException.h>
@@ -63,7 +64,7 @@ bool narrow_nvfp4(const Tensor& x, const Tensor& weight, const Tensor& scales,
                   const Tensor& scratch) {
   const auto m = x.size(0), k = x.size(1), n = out.size(1);
   if (x.scalar_type() != at::kBFloat16 || !x.is_contiguous() ||
-      k < 2048 || n >= 2048 || (m > 64 && m % 64)) return false;
+      k < native_shapes::marlin_min_k || n >= native_shapes::marlin_max_n_exclusive || (m > 64 && m % 64)) return false;
   const int tm = std::min<int64_t>(64, (m + 15) / 16 * 16);
   const int tn = tm == 16 ? 128 : 256, tk = tm == 16 ? 128 : 64;
   if (n % tn || k % tk) return false;
@@ -73,7 +74,7 @@ bool narrow_nvfp4(const Tensor& x, const Tensor& weight, const Tensor& scales,
   const int stripe = (tiles * kt + sms - 1) / sms;
   // Irregular stripes can straddle two columns. Leave those, and short
   // reductions that cannot amortize another launch, to regular Marlin.
-  if (kt % stripe || kt / stripe < 8) return false;
+  if (kt % stripe || kt / stripe < native_shapes::marlin_min_slices) return false;
   const int slices = kt / stripe;
   const c10::cuda::CUDAGuard guard(x.device());
   int smem;

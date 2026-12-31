@@ -167,7 +167,7 @@ std::int64_t next_power_of_2(std::int64_t value) {
 at::Tensor DeepseekV41Indexer::scores(const at::Tensor& q,const at::Tensor& k,const at::Tensor& weights,
     bool retain_bf16) const {
 #ifdef QVAC_GRID_NATIVE_MOE_CUDA
-  if (q.size(1)==native_shapes::indexer_heads && q.size(2)==native_shapes::indexer_head_dim && k.size(0)>1) {
+  if (native_shapes::indexer(q.size(1), q.size(2)) && k.size(0)>1) {
     auto result=at::empty({q.size(0),k.size(0)},q.options().dtype(retain_bf16?at::kBFloat16:at::kFloat));
     native_moe::index_scores(q.contiguous(),k.contiguous(),weights.contiguous(),{},{},result,0);
     return result;

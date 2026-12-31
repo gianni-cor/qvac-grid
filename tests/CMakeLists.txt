@@ -48,6 +48,7 @@ if(QVAC_GRID_NATIVE_MOE_CUDA)
     target_include_directories(qvac_grid_native_humming_test PRIVATE ${QVAC_GRID_CUDA_INCLUDE_DIR})
   endif()
   qvac_grid_test(qvac_grid_native_moe_test kernels/native_moe_test.cpp LINK qvac_grid_libtorch_runtime)
+  target_include_directories(qvac_grid_native_moe_test PRIVATE "${native_generated}")
 endif()
 
 set(R qvac_grid_libtorch_runtime)

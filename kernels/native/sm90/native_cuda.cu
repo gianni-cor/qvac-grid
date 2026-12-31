@@ -8,8 +8,6 @@
 #include <stdexcept>
 
 namespace qvac_grid::native_cuda {
-static_assert(native_shapes::gdn_head_dim == 128, "GDN requires a 16-lane BF16 vector tile");
-static_assert(native_shapes::shifted_rms_max_width <= 64 * 8 * 12);
 
 namespace {
 using BF = __nv_bfloat16;
@@ -586,8 +584,7 @@ void recurrent(const Tensor& mixed, const Tensor& a, const Tensor& b, const Tens
 void shifted_rms_norm(const Tensor& x, const Tensor& weight, const Tensor& out, float eps,
            const Tensor* residual) {
   if (!x.numel()) return;
-  TORCH_CHECK(x.size(1) > native_shapes::shifted_rms_min_exclusive &&
-              x.size(1) <= native_shapes::shifted_rms_max_width && x.size(1) % 8 == 0 &&
+  TORCH_CHECK(native_shapes::shifted_rms(x.size(1)) &&
               x.size(1) == weight.numel() && x.is_contiguous() && weight.is_contiguous() &&
               (reinterpret_cast<std::uintptr_t>(x.data_ptr()) |
                reinterpret_cast<std::uintptr_t>(weight.data_ptr()) |

@@ -1,4 +1,8 @@
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+#include "native_shapes.h"
+#endif
 #include "qvac_grid/speculative/spec_info.h"
+#include "qvac_grid/layers/attention/kda_prefill_graph.h"
 #include "qvac_grid/entrypoints/server_args.h"
 // Compiled only when the DSA attention backend and GLM decoder layer headers
 // exist (CMakeLists.txt).
@@ -36,6 +40,12 @@
 #include <cuda_runtime_api.h>
 
 namespace qvac_grid {
+std::int64_t Glm5NextPools::prefill_graph_limit() const {
+  if (prefill_graph_max_seqs)
+    return std::min<std::int64_t>(requests->size(), prefill_graph_max_seqs);
+  return kda_prefill_graph_request_limit(requests->size());
+}
+
 Glm5NextPools make_glm5_next_pools(const Glm5NextConfig& config,
     const Glm5NextRuntimeConfig& resolved, const at::Device& device,
     std::int64_t tokens, std::int64_t requests, std::int64_t recurrent,
@@ -60,8 +70,14 @@ Glm5NextPools make_glm5_next_pools(const Glm5NextConfig& config,
     build.layout.speculative_verify_rows = requests + 1;
     build.layout.replayssm_spec_cache_len = resolved.replayssm_spec_cache_len;
   }
+  std::int64_t graph_seqs = kda_prefill_graph_max_seqs;
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  const auto* policy = native_shapes::kda(resolved.linear_head_dim, resolved.local_linear_heads);
+  if (!policy) throw std::invalid_argument("No native KDA profile for GLM rank head layout");
+  graph_seqs = policy->graph_max_seqs;
+#endif
   auto pools = KVCacheConfigurator::configure(build);
-  return {pools.requests, pools.dsa, pools.recurrent, resolved.mamba_extra_buffer};
+  return {pools.requests, pools.dsa, pools.recurrent, resolved.mamba_extra_buffer, graph_seqs};
 }
 std::unique_ptr<AttentionBackend> make_glm5_next_attention_backend(
     const Glm5NextConfig& config, const Glm5NextPools& pools,

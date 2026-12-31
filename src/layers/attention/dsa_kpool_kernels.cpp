@@ -311,7 +311,7 @@ void DSATokenToKVPool::gather_index_prefix(const PackageKernels& kernels, std::i
   if (!key.size(0)) return;
   const c10::cuda::CUDAGuard guard(buf.device());
 #ifdef QVAC_GRID_NATIVE_MOE_CUDA
-  native_moe::pool_gather(buf, pages, key, scale);
+  native_moe::pool_gather(buf, pages, key, scale, d.index_kpool);
 #else
   TritonLaunchArgs args;
   args.pointer(buf).pointer(buf.view(at::kFloat)).pointer(pages).pointer(key).pointer(scale)

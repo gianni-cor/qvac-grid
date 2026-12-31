@@ -1,5 +1,6 @@
 {
   "deep_gemm": "deep_gemm_deepseek.json",
+  "routing": {"top_k": 6, "min_slots": 33, "slots": 4096, "experts": 64, "wide_slots": 2048, "wide_experts": 256},
   "humming": {"plans": "humming_deepseek.json", "input_limit": 10},
   "rms_striped": [
     {"width": 1280, "threads": 32},
@@ -10,6 +11,7 @@
      "combine_small_rows": 96, "combine_prefill_range": [4096, 65536],
      "tf32_switch_rows": 512, "tf32_splits": [16, 8]}
   ],
-  "indexer": {"heads": 32, "head_dim": 128},
+  "mhc": {"width": 5120, "ffn_rows": 32, "fused_rows": 32, "switch_rows": 8, "small_splits": 4, "splits": 4, "post_rows": 256, "vector_min_rows": 128},
+  "indexer": {"heads": 32, "head_dim": 128, "tensor_min_columns": 128},
   "kv_page": {"head_dim": 512, "rotary_dim": 64, "scale_group": 64}
 }

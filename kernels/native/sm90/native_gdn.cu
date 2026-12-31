@@ -1,4 +1,3 @@
-#include "native_shapes.h"
 #include "qvac_grid/kernels/native_gdn.h"
 
 #include <cuda_bf16.h>
@@ -12,7 +11,7 @@ namespace {
 template<bool Checkpoint>
 void launch(cudaStream_t stream, const GdnPrefill& a) {
   using BF = __nv_bfloat16;
-  constexpr int dim = native_shapes::gdn_head_dim;
+  constexpr int dim = gdn_tile_dim;
   // Grouped value heads, both gates present and input state supplied.
   flat::launch_delta_rule_prefill_kernel_gbai<true, true, true, true, Checkpoint,
       cutlass::arch::Sm90, BF, BF, float>(

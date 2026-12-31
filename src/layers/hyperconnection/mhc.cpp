@@ -1,3 +1,6 @@
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+#include "native_shapes.h"
+#endif
 #include "qvac_grid/layers/hyperconnection/mhc.h"
 #include <algorithm>
 #include <map>
@@ -21,7 +24,11 @@ std::int64_t mhc_pre_num_splits(std::int64_t num_tokens,
 }
 
 std::int64_t mhc_post_num_h_blocks(std::int64_t tokens, std::int64_t hidden_size) {
-  return tokens <= 256 ? hidden_size / std::gcd(hidden_size, std::int64_t{1024}) : 1;
+  std::int64_t limit = 256;
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  if (const auto* policy = native_shapes::mhc(hidden_size)) limit = policy->post_rows;
+#endif
+  return tokens <= limit ? hidden_size / std::gcd(hidden_size, std::int64_t{1024}) : 1;
 }
 
 std::vector<std::int64_t> mhc_pre_token_count_representatives(
@@ -47,14 +54,17 @@ std::vector<std::int64_t> mhc_pre_token_count_representatives(
 
 std::vector<std::int64_t> mhc_size_class_boundaries(
     std::int64_t max_tokens, std::int64_t width, std::int64_t multiprocessor_count) {
-  // MHC::fused (mhc_fused_post_pre_fma): two tile rows and eight splits below
-  // eight rows; the boundaries take it through 32 rows, then post + pre.
-  constexpr std::int64_t kFusedSmallRows = 7;
-  constexpr std::int64_t kFusedMaxRows = 32;
+  std::int64_t small_rows = 7, fused_rows = 32;
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  if (const auto* policy = native_shapes::mhc(width / 4)) {
+    small_rows = policy->switch_rows - 1;
+    fused_rows = policy->fused_rows;
+  }
+#endif
   std::vector<std::int64_t> result =
       mhc_pre_token_count_representatives(max_tokens, width, multiprocessor_count);
-  for (const std::int64_t rows : {kFusedSmallRows, kFusedMaxRows})
-    if (rows <= max_tokens) result.push_back(rows);
+  for (const std::int64_t rows : {small_rows, fused_rows})
+    if (rows > 0 && rows <= max_tokens) result.push_back(rows);
   std::sort(result.begin(), result.end());
   result.erase(std::unique(result.begin(), result.end()), result.end());
   return result;
@@ -180,10 +190,11 @@ MhcBoundaryOutput MHC::fused_post_pre(
     const at::Tensor& previous_post,
     const at::Tensor& previous_combine,
     const at::Tensor& norm_weight) const {
-  // The scalar-FMA boundary is used only through 32 tokens. Larger DSpark
-  // batches keep the TileLang post + DeepGEMM prenorm path, which is both
-  // valid for dynamic token counts and faster on tensor cores.
-  if (previous_residual.size(0) > 32) {
+  std::int64_t limit = 32;
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  if (const auto* policy = native_shapes::mhc(hidden_size_)) limit = policy->fused_rows;
+#endif
+  if (previous_residual.size(0) > limit) {
     at::Tensor residual = post(
         branch_output, previous_residual, previous_post, previous_combine);
     MhcPreOutput next = pre(residual, norm_weight);

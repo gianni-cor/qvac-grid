@@ -1,5 +1,6 @@
 #ifdef QVAC_GRID_NATIVE_MOE_CUDA
 #include "qvac_grid/kernels/native_moe.h"
+#include "native_shapes.h"
 #endif
 #include "qvac_grid/layers/hyperconnection/package_mhc_kernels.h"
 #include "qvac_grid/kernels/deep_gemm_aot.h"
@@ -65,11 +66,18 @@ class Kernels final : public MhcKernels {
       const at::Tensor& post, const at::Tensor& combine, const at::Tensor& fn,
       const at::Tensor& scale, const at::Tensor& base, const at::Tensor& norm,
       const MhcParams& p) const override {
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+    const auto* policy = native_shapes::mhc(p.hidden_size);
+    if (!policy || r.size(0) < 1 || r.size(0) > policy->fused_rows)
+      throw std::invalid_argument("Unsupported native mHC FMA width or row count");
+    const int64_t splits = r.size(0) < policy->switch_rows ? policy->small_splits : policy->splits;
+#else
     if (r.size(0) < 1 || r.size(0) > 32)
       throw std::invalid_argument("package mHC FMA boundary requires 1..32 tokens");
     // mhc_fused_post_pre: wider hidden states use four splits even at M<8.
     const int64_t tile = r.size(0) < 8 ? 2 : 3;
     const int64_t splits = r.size(0) < 8 && p.hidden_size <= 4096 ? 8 : 4;
+#endif
     const int64_t width = (2+p.hc_mult)*p.hc_mult;
     auto partial = at::empty({splits,r.size(0),width},scale.options());
     auto square = at::empty({splits,r.size(0)},scale.options());

@@ -1,3 +1,6 @@
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+#include "native_shapes.h"
+#endif
 #include "qvac_grid/models/glm5_next/glm5_next_decoder_layer.h"
 #include "qvac_grid/layers/hyperconnection/package_mhc_kernels.h"
 #include "qvac_grid/layers/norm/rms_norm.h"
@@ -14,6 +17,17 @@
 #include <numeric>
 
 namespace qvac_grid {
+namespace {
+std::int64_t ffn_fusion_limit(std::int64_t width) {
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  const auto* policy = native_shapes::mhc(width);
+  if (!policy) throw std::invalid_argument("Missing native GLM mHC profile");
+  return policy->ffn_rows;
+#else
+  return 16;
+#endif
+}
+}  // namespace
 Glm5NextDecoderLayer::Glm5NextDecoderLayer(ModelWeights& weights,
     const Glm5NextConfig& config, const QuantizationConfig* quant,
     std::int64_t fused_shared_experts, const std::string& prefix, int64_t layer,
@@ -67,8 +81,7 @@ MhcPreOutput Glm5NextDecoderLayer::read_attention(const at::Tensor& streams) con
 MhcBoundaryOutput Glm5NextDecoderLayer::read_ffn(const at::Tensor& output,
     const at::Tensor& residual, const MhcPreOutput& coefficients) const {
   auto r = residual.view({residual.size(0),hc_,hidden_});
-  // The fused FFN post/pre declines above 16 rows (DeepSeek uses 32).
-  if (output.size(0) > 0 && output.size(0) <= 16)
+  if (output.size(0) > 0 && output.size(0) <= ffn_fusion_limit(hidden_))
     return ffn_mhc_->fused_post_pre(output,r,coefficients.post,coefficients.combine,ffn_norm_);
   auto next = attn_mhc_->hc_post(output,r,coefficients.post,coefficients.combine);
   return {next,ffn_mhc_->pre(next,ffn_norm_)};
@@ -98,8 +111,7 @@ void Glm5NextDecoderLayer::bind_stages(layer_boundary::LayerStack& stack,
   };
   const auto fused = [this](at::Tensor h, at::Tensor r, at::Tensor comb,
       at::Tensor scale, const ReadNorm& norm) -> std::optional<MHCState::FusedOutput> {
-    // The fused GLM kernel declines above 16 rows; MHCState owns the chain.
-    if (h.size(0)>16) return {};
+    if (h.size(0) > ffn_fusion_limit(hidden_)) return {};
     auto value=ffn_mhc_->fused_post_pre(h,r.view({r.size(0),hc_,hidden_}),scale,comb,
         norm ? ffn_norm_ : at::Tensor{});
     return MHCState::FusedOutput{{value.pre.layer_input,value.pre.combine,value.pre.post,true},

@@ -44,8 +44,10 @@ std::string flashinfer_gdn_prefill_default(
   if (blackwell && domain.cuda_major < 13) return {};
   const auto expected = blackwell ? GDNPrefillDomain::StateDtype::BFloat16
                                   : GDNPrefillDomain::StateDtype::Float32;
+  const auto max_chunk = domain.native_max_prefill_chunk ? domain.native_max_prefill_chunk
+                                                         : (blackwell ? 8192 : 32768);
   if (domain.dynamic_chunking || domain.chunk_size < 1 ||
-      domain.chunk_size > (blackwell ? 8192 : 32768) || domain.key_dim != 128 ||
+      domain.chunk_size > max_chunk || domain.key_dim != 128 ||
       domain.value_dim != 128 || domain.state_dtype != expected ||
       !domain.flashinfer_available) return {};
   return "flashinfer";

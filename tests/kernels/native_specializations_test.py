@@ -12,6 +12,7 @@ sys.path.insert(0, str(ROOT / "tools/aot"))
 from native_specializations import generate
 
 PROBE = sys.argv.pop(1)
+CXX = sys.argv.pop(1)
 SPECS = ROOT / "kernels/specs/sm90"
 
 
@@ -88,6 +89,64 @@ class NativeSpecializations(unittest.TestCase):
             (out / "extra.json").write_text(json.dumps(extra))
             with self.assertRaisesRegex(ValueError, "incompatible gdn"):
                 generate(out, out)
+
+    def test_multiple_variants(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            shutil.copytree(SPECS, out, dirs_exist_ok=True)
+            spec = json.loads((out / "native.json").read_text())
+            spec["profiles"].append("extra.json")
+            (out / "native.json").write_text(json.dumps(spec))
+            glm = json.loads((out / "glm.json").read_text())
+            extra = dict(
+                kda=[glm["kda"], glm["kda"] | dict(head_dim=64),
+                     glm["kda"] | dict(heads=12, chunk_tokens=32, max_tokens=8192, graph_max_seqs=96)],
+                indexer=dict(heads=16, head_dim=128, tensor_min_columns=256),
+                kv_page=dict(head_dim=256, rotary_dim=32, scale_group=32),
+                gdn=dict(head_dim=128, key_heads=4, min_value_heads=32, max_prefill_chunk=8192),
+                shifted_rms=dict(min_exclusive=1024, max_width=2048),
+                pool=glm["pool"] | dict(pool_size=4, ordered_max_columns=524288),
+                routing=glm["routing"] | dict(local_experts=48, slots=3072),
+            )
+            (out / "extra.json").write_text(json.dumps(extra))
+            generate(out, out)
+            # Compile the actual generated code, including dispatch for a
+            # second layout and exact selectors overriding wildcards.
+            source = out / "probe.cpp"
+            source.write_text("""
+#include "native_shapes.h"
+namespace s = qvac_grid::native_shapes;
+static_assert(s::kda(128, 12)->chunk_tokens == 32 && s::kda(128, 12)->graph_max_seqs == 96);
+static_assert(s::kda(128, 8)->max_tokens == 4096 && s::kda(128, 12)->max_tokens == 8192);
+static_assert(s::kda(64, 12) && !s::kda(96, 12));
+static_assert(s::gdn(128, 4)->min_value_heads == 32 && s::gdn(128, 8)->min_value_heads == 17);
+static_assert(s::pool(4)->ordered_max_columns == 524288 && s::pool(8)->ordered_max_columns == 1048576);
+static_assert(s::routing(8, 48)->slots == 3072 && s::routing(8, 36)->slots == 4096);
+static_assert(s::indexer(16, 128)->tensor_min_columns == 256 && !s::indexer(16, 64));
+static_assert(s::shifted_rms(2048) && !s::shifted_rms(2056) && s::shifted_rms(4096));
+int main() {
+  int calls = 0;
+  s::dispatch_kda(64, [&]<int D>() { calls += D == 64; });
+  s::dispatch_kda_chunk(32, [&]<int N>() { calls += N == 32; });
+  s::dispatch_indexer(16, 128, [&]<int H, int D>() { calls += H == 16 && D == 128; });
+  auto kv = [&]<int D, int R, int S>() { calls += D == 256 && R == 32 && S == 32; };
+  s::dispatch_kv_page(256, 32, 32, kv);
+  return calls != 4 || s::dispatch_kv_page(256, 64, 32, kv);
+}
+""")
+            subprocess.run([CXX, "-std=c++20", source, "-o", out / "probe"], check=True)
+            subprocess.run([out / "probe"], check=True)
+            for family, change, reason in (
+                ("kda", dict(max_tokens=8192), "duplicate kda"),
+                ("kda", dict(chunk_tokens=48), "chunk tile"),
+                ("routing", dict(slots=4097), "capacity"),
+                ("pool", dict(ordered_max_columns=1048577), "capacity"),
+                ("mhc", dict(ffn_rows=33), "mHC policy"),
+            ):
+                with self.subTest(family=family, change=change):
+                    (out / "extra.json").write_text(json.dumps({family: glm[family] | change}))
+                    with self.assertRaisesRegex(ValueError, reason):
+                        generate(out, out)
 
     def test_additional_profile_and_duplicate(self):
         with tempfile.TemporaryDirectory() as tmp:

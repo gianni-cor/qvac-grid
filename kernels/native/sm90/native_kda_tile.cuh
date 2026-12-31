@@ -71,21 +71,26 @@ __device__ void save4(float (*x)[Width], float* d, int c, float scale) {
 #pragma unroll
   for (int i = 0; i < 4; i++) x[r + 8 * (i / 2)][c + i % 2] = scale * d[i];
 }
+// Short logical chunks use the same zero padding as the last partial tile.
+// Keep the solve and scratch layout fixed at four 16-row submatrices.
+template<int Tokens>
 __global__ void prepare(StateStep p, Chunk* chunks, int n) {
+  static_assert(Tokens == 16 || Tokens == 32 || Tokens == 64);
   int h = blockIdx.y, t = threadIdx.x, l = t % 32, w = t / 32, r = l / 4, c = 2 * (l % 4);
   // Reserve one extra chunk per sequence boundary for ragged and
   // empty sequences, without copying offsets back to the CPU.
   int lo = 0, hi = n;
   while (lo + 1 < hi) {
     int mid = (lo + hi) / 2;
-    if (p.offsets[mid] / 64 + mid <= int(blockIdx.x))
+    if (p.offsets[mid] / Tokens + mid <= int(blockIdx.x))
       lo = mid;
     else
       hi = mid;
   }
   int first = p.offsets[lo], last = p.offsets[lo + 1];
-  int base = first + 64 * (int(blockIdx.x) - first / 64 - lo);
+  int base = first + Tokens * (int(blockIdx.x) - first / Tokens - lo);
   if (first < 0 || last > p.tokens || base >= last) return;
+  if constexpr (Tokens < 64) last = min(last, base + Tokens);
   auto& dst = chunks[h * gridDim.x + blockIdx.x];
   extern __shared__ __align__(16) unsigned char storage[];
   auto& s = *reinterpret_cast<Scratch*>(storage);
@@ -314,11 +319,12 @@ __global__ void prepare(StateStep p, Chunk* chunks, int n) {
     dst.kt[i][j % 8][l] = make_uint4(tr(y, x), tr(y, x + 8), tr(y + 8, x), tr(y + 8, x + 8));
   }
 }
+template<int Tokens>
 __global__ void run(StateStep p, Indices slots, const Chunk* chunks) {
   int l = threadIdx.x % 32, r = l / 4, c = 2 * (l % 4), h = blockIdx.y, x = blockIdx.x * 8;
   int seq = blockIdx.z, first = p.offsets[seq], last = p.offsets[seq + 1];
   if (first < 0 || first >= last || last > p.tokens) return;
-  int pitch = (p.tokens + 63) / 64 + gridDim.z - 1;
+  int pitch = (p.tokens + (Tokens - 1)) / Tokens + gridDim.z - 1;
   I slot = slots[seq];
   bool live = slot > 0 && slot < p.capacity;
   I base = (slot * p.heads + h) * 16384 + (x + c) * 128 + r;
@@ -329,8 +335,8 @@ __global__ void run(StateStep p, Indices slots, const Chunk* chunks) {
     for (int z = 0; z < 4; z++) H[j][z] = live ? p.state[base + j * 16 + (z / 2) * 8 + (z % 2) * 128] : 0;
   // A warp owns eight value columns. Form D = U - W H, then
   // O = Q H + A D before updating H = decay H + K^T D.
-  for (int t = 0; t < (last - first + 63) / 64; t++) {
-    const auto& a = chunks[h * pitch + first / 64 + seq + t];
+  for (int t = 0; t < (last - first + (Tokens - 1)) / Tokens; t++) {
+    const auto& a = chunks[h * pitch + first / Tokens + seq + t];
     float pred[4][4] = {}, out[4][4] = {};
 #pragma unroll
     for (int j = 0; j < 8; j++) {
@@ -363,8 +369,8 @@ __global__ void run(StateStep p, Indices slots, const Chunk* chunks) {
       }
 #pragma unroll
       for (int j = 0; j < 2; j++) {
-        int token = first + 64 * t + y + 8 * j;
-        if (token < last)
+        int token = first + Tokens * t + y + 8 * j;
+        if (y + 8 * j < Tokens && token < last)
           put2(p.out + (I(token) * p.heads + h) * 128 + x + c, out[i][2 * j], out[i][2 * j + 1]);
       }
     }

@@ -12,5 +12,5 @@ add_executable(qvac_grid_native_plan_probe "${probe_output}/native_shapes.h"
 target_include_directories(qvac_grid_native_plan_probe PRIVATE "${probe_output}" "${PROJECT_SOURCE_DIR}/include")
 add_test(NAME qvac_grid_native_specializations
   COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tests/kernels/native_specializations_test.py"
-          $<TARGET_FILE:qvac_grid_native_plan_probe>)
+          $<TARGET_FILE:qvac_grid_native_plan_probe> "${CMAKE_CXX_COMPILER}")
 set_tests_properties(qvac_grid_native_specializations PROPERTIES LABELS "cpu;kernels;ci_cpu" TIMEOUT 60)

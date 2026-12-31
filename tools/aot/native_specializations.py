@@ -12,8 +12,8 @@ def write(path, content):
 
 
 def positive(value):
-    if type(value) is not int or value <= 0:
-        raise ValueError(f"expected a positive integer, got {value!r}")
+    if type(value) is not int or not 0 < value <= 2147483647:
+        raise ValueError(f"expected a positive signed 32-bit integer, got {value!r}")
     return value
 
 
@@ -23,9 +23,17 @@ def generate(root, output):
     profiles = [json.loads((root / path).read_text()) for path in spec["profiles"]]
 
     def rows(key):
-        return [row for profile in profiles for row in profile.get(key, [])]
+        result = []
+        for profile in profiles:
+            entries = profile.get(key, [])
+            for row in entries if isinstance(entries, list) else [entries]:
+                if not isinstance(row, dict):
+                    raise ValueError(f"{key} must contain objects")
+                if row not in result:
+                    result.append(row)
+        return result
 
-    generate_shapes(profiles, rows("hc_tensor"), rows("hc_columns"), output)
+    generate_shapes(spec, rows, output)
     generate_rms(rows("rms_striped"), output)
     generate_mix(rows("mix4_striped"), output)
     generate_humming(spec["humming"], profiles, root, output)
@@ -42,29 +50,111 @@ def generate(root, output):
     write(output / "deep_gemm.json", json.dumps(families) + "\n")
 
 
-def generate_shapes(profiles, tensor, columns, output):
-    # These layouts have one implementation each. Refuse incompatible requests
-    # until a kernel implementing that layout is registered.
-    def layout(key):
-        variants = [profile[key] for profile in profiles if key in profile]
-        if not variants or any(v != variants[0] for v in variants):
-            raise ValueError(f"missing or incompatible {key} layouts")
-        return variants[0]
-
+def generate_shapes(spec, rows, output):
     lines = ["#pragma once", "namespace qvac_grid::native_shapes {"]
-    for family, keys in (("gdn", ["head_dim"]), ("indexer", ["heads", "head_dim"]),
-                         ("kda", ["head_dim", "chunk_tokens", "min_packed_tokens", "max_tokens"]),
-                         ("pool", ["head_dim", "page_tokens"]),
-                         ("kv_page", ["head_dim", "rotary_dim", "scale_group"]),
-                         ("shifted_rms", ["min_exclusive", "max_width"])):
-        settings = layout(family)
-        for key in keys:
-            lines.append(f"inline constexpr int {family}_{key} = {positive(settings[key])};")
 
-    if layout("shifted_rms")["min_exclusive"] >= layout("shifted_rms")["max_width"]:
-        raise ValueError("empty shifted RMS interval")
-    if layout("kda")["min_packed_tokens"] > layout("kda")["max_tokens"]:
-        raise ValueError("empty KDA interval")
+    # Emit exact matches before a shape's optional wildcard. Equal entries
+    # shared by profiles were coalesced by rows(). Never use profile order
+    # to resolve conflicting policies.
+    def selector(family, keys, fields, optional=None):
+        name = "".join(word.title() for word in family.split("_"))
+        args = ", ".join("long long " + k for k in keys)
+        lines.append(f"struct {name} {{ int {', '.join(fields)}; }};")
+        cases = {}
+        for row in rows(family):
+            key = tuple(positive(row[k]) if k != optional or k in row else None for k in keys)
+            if key in cases:
+                raise ValueError(f"duplicate {family} selector {key}")
+            cases[key] = ", ".join(str(positive(row[k])) for k in fields)
+        body = []
+        fallback = "nullptr"
+        for i, (key, values) in enumerate(sorted(cases.items(), key=lambda item: None in item[0])):
+            test = " && ".join(f"{k} == {v}" for k, v in zip(keys, key) if v is not None)
+            lines.append(f"inline constexpr {name} {family}_{i}{{{values}}};")
+            if test:
+                body.append(f"  if ({test}) return &{family}_{i};")
+            else:
+                fallback = f"&{family}_{i}"
+        body.append(f"  return {fallback};")
+        lines.extend([f"inline constexpr const {name}* {family}({args}) {{", *body, "}"])
+
+    def dispatch(family, keys, source=None):
+        args = ", ".join("long long " + k for k in keys)
+        lines.append(f"template<class F> inline bool dispatch_{family}({args}, F launch) {{")
+        variants = dict.fromkeys(tuple(positive(row[k]) for k in keys) for row in rows(source or family))
+        for key in variants:
+            test = " && ".join(f"{k} == {v}" for k, v in zip(keys, key))
+            params = ", ".join(map(str, key))
+            lines.append(f"  if ({test}) {{ launch.template operator()<{params}>(); return true; }}")
+        lines.extend(["  return false;", "}"])
+
+    for r in rows("gdn"):
+        if r["head_dim"] != 128 or r["min_value_heads"] < 17:
+            raise ValueError("incompatible gdn SM90 prefill tile")
+    selector("gdn", ["head_dim", "key_heads"], ["min_value_heads", "max_prefill_chunk"], "key_heads")
+    for r in rows("kda"):
+        if r["head_dim"] not in (64, 128, 256) or r["chunk_tokens"] not in (16, 32, 64):
+            raise ValueError("unsupported KDA head or chunk tile")
+        if r["min_packed_tokens"] > r["max_tokens"]:
+            raise ValueError("empty KDA interval")
+    selector("kda", ["head_dim", "heads"], ["chunk_tokens", "min_packed_tokens", "max_tokens",
+             "graph_max_seqs"], "heads")
+    dispatch("kda", ["head_dim"])
+    dispatch("kda_chunk", ["chunk_tokens"], "kda")
+    for r in rows("indexer"):
+        if r["head_dim"] != 128 or r["heads"] % 16 or r["heads"] > 128:
+            raise ValueError("unsupported index score tile")
+    selector("indexer", ["heads", "head_dim"], ["tensor_min_columns"])
+    dispatch("indexer", ["heads", "head_dim"])
+    dims = sorted({row["head_dim"] for row in rows("indexer")})
+    supported = " || ".join(f"dim == {dim}" for dim in dims) or "false"
+    lines.append(f"inline constexpr bool index_dim(long long dim) {{ return {supported}; }}")
+    for r in rows("kv_page"):
+        cols = positive(r["head_dim"]) - positive(r["rotary_dim"])
+        if cols <= 0 or cols % positive(r["scale_group"]) or cols % 2:
+            raise ValueError("invalid KV page layout")
+        if r["head_dim"] + r["rotary_dim"] + cols // r["scale_group"] + 7 > 2147483647:
+            raise ValueError("KV row byte count exceeds signed 32-bit indexing")
+    dispatch("kv_page", ["head_dim", "rotary_dim", "scale_group"])
+    for r in rows("pool"):
+        if (r["head_dim"], r["page_tokens"]) != (128, 64) or (
+                "pool_size" in r and 64 % positive(r["pool_size"])):
+            raise ValueError("unsupported pooled attention tile")
+        if r["ordered_pools"] != 512 or r["ordered_max_columns"] > 1 << 20:
+            raise ValueError("unsupported ordered top-k capacity")
+    selector("pool", ["pool_size"], ["head_dim", "page_tokens", "ordered_pools",
+             "ordered_max_columns"], "pool_size")
+    intervals = []
+    for r in rows("shifted_rms"):
+        lo, hi = positive(r["min_exclusive"]), positive(r["max_width"])
+        if lo >= hi or hi > 64 * 8 * 12:
+            raise ValueError("unsupported shifted RMS interval")
+        intervals.append(f"(width > {lo} && width <= {hi})")
+    lines.append("inline constexpr bool shifted_rms(long long width) { return width % 8 == 0 && (" +
+                 (" || ".join(intervals) or "false") + "); }")
+
+    for r in rows("routing"):
+        if (r["min_slots"] < 33 or not r["min_slots"] <= r["wide_slots"] <= r["slots"] <= 4096
+                or r["wide_slots"] > 2048 or r["experts"] > 64
+                or not r["experts"] <= r["wide_experts"] <= 256):
+            raise ValueError("invalid route permutation capacity")
+    selector("routing", ["top_k", "local_experts"],
+             ["min_slots", "slots", "experts", "wide_slots", "wide_experts"], "local_experts")
+    for r in rows("mhc"):
+        if (not r["ffn_rows"] <= r["fused_rows"] <= 32 or r["switch_rows"] > r["fused_rows"] + 1
+                or any(r[k] not in (4, 8) for k in ("small_splits", "splits"))):
+            raise ValueError("unsupported fused mHC policy")
+    selector("mhc", ["width"], ["ffn_rows", "fused_rows", "switch_rows", "small_splits", "splits",
+                                 "post_rows", "vector_min_rows"])
+    for key in ("mhc_vector_min_rows", "marlin_min_k", "marlin_max_n_exclusive", "marlin_min_slices"):
+        lines.append(f"inline constexpr int {key} = {positive(spec[key])};")
+    widths = list(map(positive, spec["norm_thread_boundaries"]))
+    if len(widths) != 3 or widths != sorted(set(widths)):
+        raise ValueError("invalid normalization thread boundaries")
+    lines.append("inline constexpr int norm_threads(int width) { return " +
+                 "".join(f"width <= {w} ? {t} : " for w, t in zip(widths, (32, 64, 128))) + "256; }")
+
+    tensor, columns = rows("hc_tensor"), rows("hc_columns")
     seen = set()
     for row in tensor + columns:
         width = positive(row["width"])

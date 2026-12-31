@@ -165,6 +165,8 @@ void Qwen3_5ExecutableModel::load_weights() {
   // The linked SM90 prefill kernel is available even without a runtime compiler.
   if (!domain.flashinfer_available && domain.device_major == 9) {
     const auto local = text_config.rank_config(context_.parallel.tp_size);
+    if (const auto* policy = native_shapes::gdn(domain.key_dim, local.linear_num_key_heads))
+      domain.native_max_prefill_chunk = policy->max_prefill_chunk;
     domain.flashinfer_available = native_cuda::supports_gdn_prefill(
         local.linear_num_key_heads, local.linear_num_value_heads);
   }

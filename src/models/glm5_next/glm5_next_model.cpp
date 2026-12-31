@@ -246,7 +246,7 @@ class Glm5NextModel {
       auto& graph=prefill_metadata_by_bucket_[b.prefill_cuda_graph_num_tokens];
       if (!graph) {
         graph = std::make_unique<KDAPrefillGraphMetadata>(b.prefill_cuda_graph_num_tokens, pools_.mamba_extra_buffer,
-            b.device, kda_prefill_graph_request_limit(pools_.requests->size()), flashinfer_prefill_);
+            b.device, pools_.prefill_graph_limit(), flashinfer_prefill_);
         // One buffer for every layer and bucket: the graphs replay one at a time.
         const auto state = pools_.kda->kda_temporal_state(0);
         const auto planes = 3 * b.prefill_cuda_graph_num_tokens * state.size(1) * state.size(3);

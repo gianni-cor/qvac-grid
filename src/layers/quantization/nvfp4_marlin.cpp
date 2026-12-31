@@ -3,6 +3,7 @@
 #include "qvac_grid/kernels/tvm_ffi_call.h"
 #ifdef QVAC_GRID_NATIVE_MOE_CUDA
 #include "qvac_grid/kernels/native_moe.h"
+#include "native_shapes.h"
 #endif
 #include <cuda_runtime_api.h>
 #include <cmath>
@@ -108,7 +109,8 @@ at::Tensor apply_nvfp4_marlin(const at::Tensor& input, const Nvfp4MarlinWeights&
     // CTAs. Native BF16 inference uses Marlin's ordered FP32 reduction
     // through the existing scratch buffer, rounding only the final sum.
 #ifdef QVAC_GRID_NATIVE_MOE_CUDA
-    const bool atomic = pn < 2048 && pk >= 2048 && input.scalar_type() == at::kHalf;
+    const bool atomic = pn < native_shapes::marlin_max_n_exclusive && pk >= native_shapes::marlin_min_k &&
+                        input.scalar_type() == at::kHalf;
 #else
     const bool atomic = pn < 2048 && pk >= 2048 && (major >= 9 || input.scalar_type() == at::kHalf);
 #endif

@@ -1565,9 +1565,9 @@ at::Tensor DeepseekAotOps::dequantize_k_cache_paged(
   const auto& layout = DeepseekV4CacheLayout::packaged_defaults();
   const auto head_dim = layout.qk_nope_head_dim + layout.qk_rope_head_dim;
 #ifdef QVAC_GRID_NATIVE_MOE_CUDA
-  if (head_dim != native_shapes::kv_page_head_dim ||
-      layout.qk_rope_head_dim != native_shapes::kv_page_rotary_dim ||
-      native_shapes::kv_page_scale_group != 64)
+  constexpr int scale_group = 64;  // packaged UE8M0 cache format
+  if (!native_shapes::dispatch_kv_page(head_dim, layout.qk_rope_head_dim, scale_group,
+                                       []<int, int, int>() {}))
     throw std::invalid_argument("Native KV specialization does not match the packaged cache layout");
 #endif
   const auto expected_page_bytes = layout.kv_page_bytes_padded(page_size);
@@ -1585,7 +1585,7 @@ at::Tensor DeepseekAotOps::dequantize_k_cache_paged(
   if (token_locations.numel() == 0) return output;
   const std::int64_t num_tokens = token_locations.numel();
 #ifdef QVAC_GRID_NATIVE_MOE_CUDA
-  native_moe::dequant_page(cache, token_locations, output, page_size);
+  native_moe::dequant_page(cache, token_locations, output, page_size, layout.qk_rope_head_dim, scale_group);
   return output;
 #endif
   TritonLaunchArgs args = dequantize_k_cache_paged_args(

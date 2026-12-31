@@ -45,7 +45,7 @@ GDNPreparedQKV prepare_flashinfer_gdn_qkv(const PackageKernels& kernels,
     throw std::invalid_argument("GDN FlashInfer prepare requires equal CUDA Q/K [T,H,D], V [T,HV,D], D<=512");
   const auto T = q.size(0), H = q.size(1), HV = v.size(1), D = q.size(2);
 #ifdef QVAC_GRID_NATIVE_CUDA
-  if (D == native_shapes::gdn_head_dim && q.scalar_type() == at::kBFloat16 && q.stride(1) == D &&
+  if (native_shapes::gdn(D, H) && q.scalar_type() == at::kBFloat16 && q.stride(1) == D &&
       k.stride(1) == D && v.stride(1) == D && q.stride(2) == 1 &&
       k.stride(2) == 1 && v.stride(2) == 1 && v.stride(0) % 8 == 0 &&
       q.stride(0) % 8 == 0 && k.stride(0) % 8 == 0 &&
@@ -305,7 +305,7 @@ at::Tensor GDNKernelDispatcher::packed_decode(
   const auto batch_size = mixed_qkv.size(0), HV = a_log.numel();
   at::Tensor out = at::empty({batch_size, 1, HV, V}, bf16);
 #ifdef QVAC_GRID_NATIVE_CUDA
-  if (K == native_shapes::gdn_head_dim && V == K && mixed_qkv.scalar_type() == at::kBFloat16 &&
+  if (native_shapes::gdn(K, H) && V == K && mixed_qkv.scalar_type() == at::kBFloat16 &&
       ssm_states.scalar_type() == at::kFloat && dt_bias.scalar_type() == at::kBFloat16 &&
       cache_indices.scalar_type() == at::kInt && ssm_states.is_contiguous() &&
       reinterpret_cast<std::uintptr_t>(ssm_states.data_ptr()) % 16 == 0) {

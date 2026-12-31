@@ -1,5 +1,6 @@
 #ifdef QVAC_GRID_NATIVE_MOE_CUDA
 #include "qvac_grid/kernels/native_moe.h"
+#include "native_shapes.h"
 #endif
 #include "qvac_grid/layers/quantization/fp8.h"
 #include "qvac_grid/model_executor/breakable_cuda_graph.h"
@@ -288,6 +289,12 @@ void Mxfp4HummingMoEMethod::process_weights_after_loading(FusedMoE& layer) {
     throw std::invalid_argument("Humming MoE: invalid logical expert weight shapes");
   c10::cuda::CUDAGuard guard(device_);
   if (c.num_local_experts != c.num_experts) {
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+    const auto* policy = native_shapes::routing(c.top_k, experts);
+    if (!policy) throw std::invalid_argument("No native grouped Humming routing profile for top-k " +
+                                             std::to_string(c.top_k));
+    routing_ = {policy->min_slots, policy->slots, policy->experts, policy->wide_slots, policy->wide_experts};
+#endif
     (void)kernels_->tvm_function("moe_permute_prepare", "moe_permute_prepare");
     if (kernels_->has_module("route_permute_prepare")) {
       route_permute_prepare_ = reinterpret_cast<void*>(
@@ -556,7 +563,7 @@ bool Mxfp4HummingMoEMethod::maps_local_experts(std::int64_t slots) const {
   use_map = use_map || global2_.defined();
 #endif
   return route_permute_mapped_ && use_map && config_.num_local_experts < config_.num_experts &&
-         slots > 32 && slots <= 4096 && config_.num_local_experts <= 64;
+         routing_.select(slots, config_.num_local_experts) == HummingRouting::Kernel::mapped;
 }
 
 StandardCombineInput Mxfp4HummingMoEMethod::run_experts(const at::Tensor& hidden_states, const at::Tensor& topk_weights,
@@ -599,9 +606,8 @@ StandardCombineInput Mxfp4HummingMoEMethod::grouped_experts(const at::Tensor& hi
   // The grouped dispatch sorts local IDs once, then builds the expert
   // offsets and the inverse permutation from the same sorted rows. For a
   // decode-sized batch the package's route permutation kernel writes the
-  // same offsets and permutation in one launch (up to 4096 slots and 64
-  // local experts, or 2048 slots and 256); 32 slots or fewer keep the sort,
-  // which is not a stable one at that size.
+  // same offsets and permutation in one launch.
+  const auto route = routing_.select(slots, experts);
   auto offsets = at::empty({experts + 1}, int_options);
   auto output_map = at::empty({slots}, int_options);
   const auto scale = config_.routed_scaling_factor.value_or(1.0);
@@ -623,10 +629,8 @@ StandardCombineInput Mxfp4HummingMoEMethod::grouped_experts(const at::Tensor& hi
         nullptr, reinterpret_cast<TVMFFISafeCallType>(route_permute_mapped_),
         ids_view.view(), table_view.view(), weights_view.view(), scaled_view.view(),
         offsets_view.view(), map_view.view(), experts, scale);
-  } else if (void* fused = slots <= 32 ? nullptr
-                         : slots <= 4096 && experts <= 64 ? route_permute_prepare_
-                         : slots <= 2048 && experts <= 256 ? route_permute_wide_
-                                                           : nullptr) {
+  } else if (void* fused = route == HummingRouting::Kernel::mapped ? route_permute_prepare_
+                         : route == HummingRouting::Kernel::wide ? route_permute_wide_ : nullptr) {
     const auto flat = topk_ids.contiguous().flatten();
     tvm_bridge::DlView ids_view(flat), offsets_view(offsets), map_view(output_map);
     tvm_bridge::StreamScope scope(hidden.device());

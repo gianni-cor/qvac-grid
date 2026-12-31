@@ -21,7 +21,7 @@ TVMFFISafeCallType norm_function(const PackageKernels& kernels, const std::strin
                                  std::int64_t hidden, const at::Device& device) {
 #ifdef QVAC_GRID_NATIVE_CUDA
   // This BF16 width range uses a 64-thread reduction in FlashInfer.
-  if (hidden > native_shapes::shifted_rms_min_exclusive && hidden <= native_shapes::shifted_rms_max_width && hidden % 8 == 0) return nullptr;
+  if (native_shapes::shifted_rms(hidden)) return nullptr;
 #endif
   // The driver attributes, not LibTorch's cudaDeviceProp (whose layout
   // follows LibTorch's CUDA build, not the headers this file is compiled with).

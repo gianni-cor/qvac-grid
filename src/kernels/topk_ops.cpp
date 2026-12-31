@@ -6,6 +6,7 @@
 #include <tuple>
 
 #ifdef QVAC_GRID_NATIVE_MOE_CUDA
+#include "native_shapes.h"
 extern "C" {
 std::remove_pointer_t<TVMFFISafeCallType> __tvm_ffi_grid_ordered_kpool;
 std::remove_pointer_t<TVMFFISafeCallType> __tvm_ffi_grid_ordered_kpool_ragged;
@@ -151,7 +152,9 @@ void TopkV2Ops::transform_kpool(const at::Tensor& scores,
   const auto fn = [&](const char* symbol) -> TVMFFISafeCallType {
 #ifdef QVAC_GRID_NATIVE_MOE_CUDA
     // The ordered selector uses a 20-bit logical pool index.
-    if (pool_size > 0 && out.size(1) / pool_size == 512 && scores.size(1) <= (1 << 20))
+    const auto* policy = native_shapes::pool(pool_size);
+    if (policy && pool_size > 0 && out.size(1) / pool_size == policy->ordered_pools &&
+        scores.size(1) <= policy->ordered_max_columns)
       return plan.defined() ? __tvm_ffi_grid_ordered_kpool : __tvm_ffi_grid_ordered_kpool_ragged;
 #endif
     return reinterpret_cast<TVMFFISafeCallType>(library_->symbol(symbol));

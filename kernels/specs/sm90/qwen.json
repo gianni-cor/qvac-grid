@@ -1,4 +1,4 @@
 {
-  "gdn": {"head_dim": 128},
+  "gdn": {"head_dim": 128, "min_value_heads": 17, "max_prefill_chunk": 32768},
   "shifted_rms": {"min_exclusive": 3072, "max_width": 6144}
 }

@@ -156,9 +156,12 @@ compile time. At runtime the launchers match actual dimensions, row counts,
 splits and alignment. The general implementations in the same operators
 continue to handle the rest of their supported domain.
 
-The build validates the layout requirements of fixed CUDA tiles, including
-the GDN and KDA state dimensions. The native KV unpacker also checks the
-cache layout against the package before use.
+The registry supports multiple [variants per operator](../kernels/specs/README.md#selecting-variants).
+Generation checks tile constraints and rejects conflicting selectors. KDA
+graph capacity and grouped Humming routing bounds are selected from the
+rank layout during setup. The CUDA launchers dispatch on the actual state
+width, logical chunk size, index head count or KV layout. The native KV
+unpacker also checks the cache layout against the package before use.
 
 ### Native Humming on H100
 

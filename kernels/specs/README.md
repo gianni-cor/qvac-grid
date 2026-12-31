@@ -283,18 +283,63 @@ files are configure inputs and contain no binaries. The regular package
 templates and runtime recipes still serve the default build.
 
 The target's `native.json` lists the model profiles to compile and the
-eligible Humming devices. The SM90 implementation reads the following files.
+eligible Humming devices. It also sets the target's normalization thread
+boundaries, default vectorized mHC post threshold and narrow Marlin limits.
+The SM90 implementation reads the following files.
 
 | Profile | Native operators and tuning |
 |---|---|
-| [DeepSeek](sm90/deepseek.json) | Striped RMSNorm, tensor-core hyperconnection projections and splits, Engram gate, indexer and paged KV layout |
-| [GLM](sm90/glm.json) | Column projections, four-way residual mixing, pooled attention and KDA |
-| [Qwen](sm90/qwen.json) | GDN head dimension and shifted RMSNorm width range |
+| [DeepSeek](sm90/deepseek.json) | Striped RMSNorm, tensor-core projections, mHC, Engram gate, indexer, paged KV and Humming routing |
+| [GLM](sm90/glm.json) | Column projections, four-way residual mixing, mHC, pooled attention, KDA and Humming routing |
+| [Qwen](sm90/qwen.json) | GDN prefill and shifted RMSNorm width ranges |
 
 To add a model using existing operators, add a JSON profile to the target
 directory and list its filename in `profiles`. Specify only the operators it
 needs. Selection uses operand shapes and layout. The profile filename is
 never sent to the serving process.
+
+### Selecting variants
+
+The following families accept an object or an array of objects. Entries
+can also live in separate profiles. Exact matches take precedence over an
+entry that omits an optional key. Identical entries are shared. Conflicting
+entries with the same selector fail configuration.
+
+| Family | Required selector | Optional selector | SM90 implementation |
+|---|---|---|---|
+| `kda` | `head_dim` | `heads` per rank | Recurrence and replay for widths 64, 128 and 256. Packed and chunked paths require both key and value width 128. |
+| `gdn` | `head_dim` | `key_heads` per rank | Width 128, grouped value heads, with `min_value_heads` and `max_prefill_chunk` for prefill. |
+| `indexer` | `heads`, `head_dim` | | Width 128 and 16 to 128 heads in steps of 16. The 32-head wide score kernels start at `tensor_min_columns`. |
+| `kv_page` | `head_dim`, `rotary_dim`, `scale_group` | | The FP8 prefix must contain whole scale groups and end on a BF16 boundary. |
+| `pool` | | `pool_size` | Width 128, 64 tokens per page. The ordered selector supports 512 pools and at most 2²⁰ score columns. |
+| `routing` | `top_k` | `local_experts` | Bounds count route slots, equal to token rows times top-k. Narrow and wide permutation kernels have separate capacities. |
+| `mhc` | `width` | | `ffn_rows` limits GLM FFN fusion. `fused_rows` limits shared fusion. `switch_rows` selects the split count. |
+
+For instance, a profile can override just one rank layout while retaining
+the default tuning for other head counts. Both entries specify a complete
+policy.
+
+```json
+{
+  "kda": [
+    {"head_dim": 128, "chunk_tokens": 64, "min_packed_tokens": 8, "max_tokens": 4096, "graph_max_seqs": 128},
+    {"head_dim": 128, "heads": 12, "chunk_tokens": 32, "min_packed_tokens": 8, "max_tokens": 4096, "graph_max_seqs": 96}
+  ]
+}
+```
+
+KDA counts tokens across the current invocation. Above `max_tokens` it
+uses the ordinary recurrence. `graph_max_seqs` controls the static prefill
+sequence tables. The solver handles logical chunks of 16, 32 or 64 tokens
+by padding the same 64-row tile. Checkpoint indices retain their 64-token
+units. The shipped profile uses 64-token chunks. Changing the update
+interval can affect rounding and requires numerical validation.
+
+`shifted_rms` accepts a union of width intervals, each open at
+`min_exclusive` and closed at `max_width`. Widths must be divisible by
+eight and fit the 6144-element tile.
+
+### Other operators and build checks
 
 - `hc_tensor` and `hc_columns` use the hidden width before concatenating four
   residual streams. The tensor path uses 1024-element stripes and the column
@@ -304,10 +349,6 @@ never sent to the serving process.
   families and removes identical argument tuples. The optional `humming`
   object specifies a plan file and a positive integer SiLU input limit.
   A device can restrict its plan files with `plans`.
-- GDN, KDA, pooled attention, index scores and KV packing have one layout
-  each in the linked implementation. Incompatible profiles fail generation.
-  CUDA tile requirements are checked at compile time. New layouts require
-  corresponding kernel support.
 - A Humming plan describes one projection. Set `sublayer`, `indexed`, `bits`,
   `quant_method`, `top_k`, `experts`, and the compiled `n` and `k`. Optional
   `pad_n` and `pad_k` are subtracted for matching. `ordered_stream_k` selects

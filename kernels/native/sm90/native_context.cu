@@ -1,7 +1,7 @@
-#include "native_shapes.h"
 // CUDA C++ implementation of the FlashInfer SM90 context-parallel GDN
 // recurrences. See third_party/flashinfer-gdn/README.md for provenance.
 #include "qvac_grid/kernels/native_context.h"
+#include "qvac_grid/kernels/native_gdn.h"
 
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
@@ -16,7 +16,7 @@ namespace qvac_grid::native_cuda {
 namespace {
 using BF = __nv_bfloat16;
 using Half = cutlass::half_t;
-constexpr int D = native_shapes::gdn_head_dim;
+constexpr int D = gdn_tile_dim;
 constexpr int Tile = 64;
 constexpr int State = D * D;
 

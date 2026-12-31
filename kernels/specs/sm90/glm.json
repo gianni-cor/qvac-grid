@@ -1,5 +1,6 @@
 {
   "deep_gemm": "deep_gemm_glm.json",
+  "routing": {"top_k": 8, "min_slots": 33, "slots": 4096, "experts": 64, "wide_slots": 2048, "wide_experts": 256},
   "humming": {"plans": "humming_glm.json", "input_limit": 10},
   "mix4_striped": [
     {"width": 4096, "splits": [64], "prefetch_splits": [4, 8, 64], "prefetch_rows": 128, "steps": 20}
@@ -7,6 +8,7 @@
   "hc_columns": [
     {"width": 4096, "splits": [4, 8], "column_blocks": 128, "separate_blocks": 64}
   ],
-  "pool": {"head_dim": 128, "page_tokens": 64},
-  "kda": {"head_dim": 128, "chunk_tokens": 64, "min_packed_tokens": 8, "max_tokens": 4096}
+  "mhc": {"width": 4096, "ffn_rows": 16, "fused_rows": 32, "switch_rows": 8, "small_splits": 8, "splits": 4, "post_rows": 256, "vector_min_rows": 128},
+  "pool": {"head_dim": 128, "page_tokens": 64, "ordered_pools": 512, "ordered_max_columns": 1048576},
+  "kda": {"head_dim": 128, "chunk_tokens": 64, "min_packed_tokens": 8, "max_tokens": 4096, "graph_max_seqs": 128}
 }

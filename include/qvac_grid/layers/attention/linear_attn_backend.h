@@ -55,6 +55,7 @@ struct GDNPrefillDomain {
   std::int64_t value_dim = 0;
   enum class StateDtype { Float32, BFloat16, Other } state_dtype = StateDtype::Other;
   bool flashinfer_available = false;
+  std::int64_t native_max_prefill_chunk = 0;
 };
 
 [[nodiscard]] std::string flashinfer_gdn_prefill_default(

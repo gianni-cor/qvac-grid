@@ -12,11 +12,6 @@
 #include <algorithm>
 
 namespace qvac_grid::native_moe {
-// The warp mappings in the recurrent and index-score kernels fix these layouts.
-static_assert(native_shapes::kda_head_dim == 128 && native_shapes::kda_chunk_tokens == 64);
-static_assert(native_shapes::pool_head_dim == 128 && native_shapes::pool_page_tokens == 64);
-static_assert(native_shapes::indexer_head_dim == 128 && native_shapes::indexer_heads == 32);
-
 namespace {
 using BF = __nv_bfloat16;
 using I = int64_t;
@@ -217,7 +212,7 @@ void norm(const Tensor& x, const Tensor& w, const Tensor& out, double eps, const
               out.device() == x.device());
   const int width = x.size(1);
   if (!x.numel()) return;
-  const int threads = width <= 1024 ? 32 : width <= 3072 ? 64 : width <= 6144 ? 128 : 256;
+  const int threads = native_shapes::norm_threads(width);
   if (bias.defined()) {
     TORCH_CHECK(!residual.defined() && bias.numel() == width && bias.is_contiguous() &&
                 bias.device() == x.device());
@@ -799,7 +794,9 @@ void mhc_post(const Tensor& x, const Tensor& r, const Tensor& post, const Tensor
   TORCH_CHECK(r.numel() == n * 4 * h && x.numel() == n * h && post.numel() == n * 4 &&
               combine.numel() == n * 16 && out.sizes() == r.sizes());
   if (!n) return;
-  if (n >= 128 && h % 8 == 0 && aligned8(x) && aligned8(r) && aligned8(out)) {
+  const auto* policy = native_shapes::mhc(h);
+  const int vector_rows = policy ? policy->vector_min_rows : native_shapes::mhc_vector_min_rows;
+  if (n >= vector_rows && h % 8 == 0 && aligned8(x) && aligned8(r) && aligned8(out)) {
     post_vectors<<<n * ((h + 1023) / 1024), 128, 0, stream(r)>>>(
         reinterpret_cast<const Values8*>(bf(x)), reinterpret_cast<const Values8*>(bf(r)),
         post.data_ptr<float>(), combine.data_ptr<float>(), reinterpret_cast<Values8*>(bf(out)), h / 8);
@@ -814,10 +811,11 @@ void mhc_post(const Tensor& x, const Tensor& r, const Tensor& post, const Tensor
 void mhc_post_project(const Tensor& x, const Tensor& r, const Tensor& post, const Tensor& combine,
                       const Tensor& fn, const Tensor& out, const Tensor& partial, const Tensor& square) {
   const auto n = r.size(0), h = r.size(-1), splits = square.size(0);
+  const auto* policy = native_shapes::mhc(h);
   if (!native_shapes::columns(h, splits, [&]<int H, int Parts, int>() {
       const c10::cuda::CUDAGuard guard(r.device());
       same_device(r, {&x, &r, &post, &combine, &fn, &out, &partial, &square});
-      TORCH_CHECK(n > 0 && n <= 32 && r.numel() == n * 4 * h && x.numel() == n * h &&
+      TORCH_CHECK(n > 0 && policy && n <= policy->fused_rows && r.numel() == n * 4 * h && x.numel() == n * h &&
                   post.numel() == n * 4 && combine.numel() == n * 16 && out.sizes() == r.sizes() &&
                   fn.numel() == 24 * 4 * h && partial.numel() == splits * n * 24 && square.numel() == splits * n);
       constexpr int columns = 3;
@@ -1541,14 +1539,21 @@ __global__ void commit_pool(Pool a, const I* req, const int* start, const int* b
       compress(a, r, base[b] + j * pool, pool, 0, ape, pool, buf + dest / 64 * pitch, dest % 64, round);
   }
 }
-Pool pool_data(const Tensor& tk, const Tensor& ts, const Tensor& k, const Tensor& s) {
+const native_shapes::Pool& pool_policy(int size) {
+  const auto* policy = native_shapes::pool(size);
+  TORCH_CHECK(policy && size > 0 && policy->page_tokens % size == 0, "Unsupported pooling factor ", size);
+  return *policy;
+}
+Pool pool_data(const Tensor& tk, const Tensor& ts, const Tensor& k, const Tensor& s, int size) {
+  const auto& policy = pool_policy(size);
   same_device(k, {&tk, &ts, &k, &s});
-  TORCH_CHECK(tk.dim() == 3 && tk.size(2) == native_shapes::pool_head_dim && tk.sizes() == ts.sizes() && tk.size(1) > 0 &&
-              k.size(1) == native_shapes::pool_head_dim && k.sizes() == s.sizes());
+  TORCH_CHECK(tk.dim() == 3 && tk.size(2) == policy.head_dim && tk.sizes() == ts.sizes() && tk.size(1) > 0 &&
+              k.size(1) == policy.head_dim && k.sizes() == s.sizes());
   return {bf(tk), bf(ts), bf(k), bf(s), tk.size(1), tk.size(0)};
 }
-unsigned char* pool_buffer(const Tensor& buf) {
-  TORCH_CHECK(buf.dim() == 2 && buf.is_contiguous() && buf.size(1) >= native_shapes::pool_page_tokens * (native_shapes::pool_head_dim + 4) && buf.size(1) % 4 == 0);
+unsigned char* pool_buffer(const Tensor& buf, int size) {
+  const auto& policy = pool_policy(size);
+  TORCH_CHECK(buf.dim() == 2 && buf.is_contiguous() && buf.size(1) >= policy.page_tokens * (policy.head_dim + 4) && buf.size(1) % 4 == 0);
   return buf.data_ptr<unsigned char>();
 }
 }  // namespace
@@ -1556,6 +1561,7 @@ unsigned char* pool_buffer(const Tensor& buf) {
 void pool_layout(const Tensor& pages, const Tensor& offsets, const Tensor& sizes, const Tensor& starts,
                  const Tensor& lengths, const Tensor& pooled, const Tensor& concat, const Tensor& ks,
                  const Tensor& ke, int pool) {
+  (void)pool_policy(pool);
   layout<<<sizes.numel(), 128, 0, stream(pages)>>>(
       pages.data_ptr<int>(), offsets.data_ptr<int>(), sizes.data_ptr<int>(), starts.data_ptr<int>(),
       lengths.data_ptr<int>(), pooled.data_ptr<int>(), concat.data_ptr<int>(), ks.data_ptr<int>(),
@@ -1566,6 +1572,7 @@ void pool_layout(const Tensor& pages, const Tensor& offsets, const Tensor& sizes
 void pool_plan(const Tensor& start, const Tensor& req, const Tensor& pages, const Tensor& requests,
                const Tensor& ws, const Tensor& first, const Tensor& loc, const Tensor& lengths,
                const Tensor& pooled, int width, int pool) {
+  (void)pool_policy(pool);
   plan<<<requests.numel(), 32, 0, stream(start)>>>(
       start.data_ptr<int>(), req.data_ptr<I>(), pages.data_ptr<int>(), requests.data_ptr<I>(),
       ws.data_ptr<int>(), first.data_ptr<int>(), loc.data_ptr<I>(), lengths.data_ptr<int>(),
@@ -1573,9 +1580,9 @@ void pool_plan(const Tensor& start, const Tensor& req, const Tensor& pages, cons
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
-void pool_gather(const Tensor& buf, const Tensor& pages, const Tensor& key, const Tensor& scale) {
-  TORCH_CHECK(key.size(1) == native_shapes::pool_head_dim);
-  gather_pool<<<key.size(0), 128, 0, stream(buf)>>>(pool_buffer(buf), pages.data_ptr<int>(),
+void pool_gather(const Tensor& buf, const Tensor& pages, const Tensor& key, const Tensor& scale, int pool) {
+  TORCH_CHECK(key.size(1) == pool_policy(pool).head_dim);
+  gather_pool<<<key.size(0), 128, 0, stream(buf)>>>(pool_buffer(buf, pool), pages.data_ptr<int>(),
                                                     key.data_ptr<unsigned char>(), scale.data_ptr<float>(),
                                                     buf.size(1), buf.size(0));
   C10_CUDA_KERNEL_LAUNCH_CHECK();
@@ -1583,7 +1590,7 @@ void pool_gather(const Tensor& buf, const Tensor& pages, const Tensor& key, cons
 
 void pool_scatter(const Tensor& tk, const Tensor& ts, const Tensor& k, const Tensor& s, const Tensor& req,
                   const Tensor& dst, const Tensor& src, const Tensor& lengths, int pool) {
-  scatter_pool<<<dim3(req.numel(), pool), 128, 0, stream(k)>>>(pool_data(tk, ts, k, s), req.data_ptr<I>(),
+  scatter_pool<<<dim3(req.numel(), pool), 128, 0, stream(k)>>>(pool_data(tk, ts, k, s, pool), req.data_ptr<I>(),
                                                                dst.data_ptr<int>(), src.data_ptr<I>(),
                                                                lengths.data_ptr<int>());
   C10_CUDA_KERNEL_LAUNCH_CHECK();
@@ -1592,9 +1599,9 @@ void pool_scatter(const Tensor& tk, const Tensor& ts, const Tensor& k, const Ten
 void pool_extend(const Tensor& tk, const Tensor& ts, const Tensor& k, const Tensor& s, const Tensor& req,
                  const Tensor& old, const Tensor& src, const Tensor& base, const Tensor& ape,
                  const Tensor& buf, const Tensor& loc, bool round) {
-  assemble<<<req.numel(), 128, 0, stream(k)>>>(pool_data(tk, ts, k, s), req.data_ptr<I>(),
+  assemble<<<req.numel(), 128, 0, stream(k)>>>(pool_data(tk, ts, k, s, ape.size(0)), req.data_ptr<I>(),
                                                old.data_ptr<int>(), src.data_ptr<I>(), base.data_ptr<int>(),
-                                               ape.data_ptr<float>(), ape.size(0), pool_buffer(buf),
+                                               ape.data_ptr<float>(), ape.size(0), pool_buffer(buf, ape.size(0)),
                                                buf.size(1), buf.size(0), loc.data_ptr<I>(), round);
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
@@ -1603,9 +1610,9 @@ void pool_commit(const Tensor& tk, const Tensor& ts, const Tensor& k, const Tens
                  const Tensor& start, const Tensor& base, const Tensor& loc, const Tensor& cache,
                  const Tensor& effective, const Tensor& ape, const Tensor& buf, int width, bool round) {
   commit_pool<<<req.numel(), 128, 0, stream(k)>>>(
-      pool_data(tk, ts, k, s), req.data_ptr<I>(), start.data_ptr<int>(), base.data_ptr<int>(),
+      pool_data(tk, ts, k, s, ape.size(0)), req.data_ptr<I>(), start.data_ptr<int>(), base.data_ptr<int>(),
       loc.data_ptr<I>(), cache.data_ptr<I>(), effective.defined() ? effective.data_ptr<int>() : nullptr,
-      ape.data_ptr<float>(), ape.size(0), pool_buffer(buf), buf.size(1), buf.size(0), width, loc.size(1),
+      ape.data_ptr<float>(), ape.size(0), pool_buffer(buf, ape.size(0)), buf.size(1), buf.size(0), width, loc.size(1),
       round);
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
@@ -1624,8 +1631,17 @@ __device__ __forceinline__ float kda_dot4(const float* a, const float* b) {
   return fmaf(a[0], b[0], __fmul_rn(a[1], b[1])) + fmaf(a[2], b[2], __fmul_rn(a[3], b[3]));
 }
 
-__device__ __forceinline__ float kda_inv_norm(const float* x) {
-  return __fdividef(1.f, approx_sqrt(kda_sum(kda_dot4(x, x)) + 1.e-6f));
+template<int N>
+__device__ __forceinline__ float kda_dot(const float (&a)[N], const float (&b)[N]) {
+  static_assert(N == 2 || N == 4 || N == 8);
+  if constexpr (N == 2) return fmaf(a[0], b[0], __fmul_rn(a[1], b[1]));
+  else if constexpr (N == 4) return kda_dot4(a, b);
+  else return kda_dot4(a, b) + kda_dot4(a + 4, b + 4);
+}
+
+template<int N>
+__device__ __forceinline__ float kda_inv_norm(const float (&x)[N]) {
+  return __fdividef(1.f, approx_sqrt(kda_sum(kda_dot(x, x)) + 1.e-6f));
 }
 
 __device__ __forceinline__ float kda_gate(bool bounded, float lower, float scale, float a) {
@@ -1635,9 +1651,11 @@ __device__ __forceinline__ float kda_gate(bool bounded, float lower, float scale
 
 // Each warp updates a single value row of the [V,K] state. Store a
 // checkpoint immediately after its selected step, before applying the rest.
+template<int D>
 __global__ void replay_state(float* state, const BF* v, const BF* k, const float* g, const float* beta,
                              const int* slots, const int* lengths, const I* tracks, const I* steps,
                              I capacity, I requests, int heads, int groups, int window, int values) {
+  constexpr int N = D / 32;
   const int lane = threadIdx.x % 32, j = blockIdx.x * 8 + threadIdx.x / 32;
   const I b = blockIdx.y, layer = blockIdx.z / heads, h = blockIdx.z % heads, slot = slots[b];
   const int n = lengths[b];
@@ -1645,30 +1663,30 @@ __global__ void replay_state(float* state, const BF* v, const BF* k, const float
   const I base = ((layer * capacity + slot) * heads + h) * values + j;
   const I vi = ((layer * requests + b) * heads + h) * window;
   const I ki = ((layer * requests + b) * groups + h * groups / heads) * window;
-  float s[4];
+  float s[N];
 #pragma unroll
-  for (int i = 0; i < 4; ++i) s[i] = state[base * 128 + lane * 4 + i];
+  for (int i = 0; i < N; ++i) s[i] = state[base * D + lane * N + i];
   for (int t = 0; t < min(n, window); ++t) {
-    float x[4];
+    float x[N];
 #pragma unroll
-    for (int i = 0; i < 4; ++i) {
-      x[i] = float(k[(ki + t) * 128 + lane * 4 + i]);
-      s[i] *= __expf(g[(vi + t) * 128 + lane * 4 + i]);
+    for (int i = 0; i < N; ++i) {
+      x[i] = float(k[(ki + t) * D + lane * N + i]);
+      s[i] *= __expf(g[(vi + t) * D + lane * N + i]);
     }
     const float inv = kda_inv_norm(x);
 #pragma unroll
-    for (int i = 0; i < 4; ++i) x[i] *= inv;
-    float d = (float(v[(vi + t) * values + j]) - kda_sum(kda_dot4(x, s))) * beta[vi + t];
+    for (int i = 0; i < N; ++i) x[i] *= inv;
+    float d = (float(v[(vi + t) * values + j]) - kda_sum(kda_dot(x, s))) * beta[vi + t];
 #pragma unroll
-    for (int i = 0; i < 4; ++i) s[i] = fmaf(x[i], d, s[i]);
+    for (int i = 0; i < N; ++i) s[i] = fmaf(x[i], d, s[i]);
     if (tracks && steps[b] == t && tracks[b] > 0 && tracks[b] < capacity) {
       I track = base + (tracks[b] - slot) * heads * values;
 #pragma unroll
-      for (int i = 0; i < 4; ++i) state[track * 128 + lane * 4 + i] = s[i];
+      for (int i = 0; i < N; ++i) state[track * D + lane * N + i] = s[i];
     }
   }
 #pragma unroll
-  for (int i = 0; i < 4; ++i) state[base * 128 + lane * 4 + i] = s[i];
+  for (int i = 0; i < N; ++i) state[base * D + lane * N + i] = s[i];
 }
 struct Windows {
   const BF* src;
@@ -1695,16 +1713,19 @@ void kda_fold(const Tensor& state, const Tensor& v, const Tensor& k, const Tenso
   if (tracks.defined()) same_device(state, {&tracks, &steps});
   const auto n = slots.numel(), l = state.size(0), h = state.size(2), values = state.size(3);
   const auto requests = v.size(1), groups = k.size(2), window = v.size(-2);
-  TORCH_CHECK(state.size(4) == native_shapes::kda_head_dim && h % groups == 0 && n <= requests && lengths.numel() >= n &&
+  TORCH_CHECK(native_shapes::kda(state.size(4), h), "Unsupported native KDA replay layout");
+  TORCH_CHECK(groups > 0 && h % groups == 0 && n <= requests && lengths.numel() >= n &&
               v.numel() == l * requests * h * window * values &&
-              k.numel() == l * requests * groups * window * native_shapes::kda_head_dim &&
-              gate.numel() == l * requests * h * window * native_shapes::kda_head_dim && beta.numel() == l * requests * h * window &&
+              k.numel() == l * requests * groups * window * state.size(4) &&
+              gate.numel() == l * requests * h * window * state.size(4) && beta.numel() == l * requests * h * window &&
               (!tracks.defined() || (tracks.numel() >= n && steps.numel() >= n)));
   if (!n) return;
-  replay_state<<<dim3((values + 7) / 8, n, h * l), 256, 0, stream(state)>>>(
-      state.data_ptr<float>(), bf(v), bf(k), gate.data_ptr<float>(), beta.data_ptr<float>(),
-      slots.data_ptr<int>(), lengths.data_ptr<int>(), tracks.defined() ? tracks.data_ptr<I>() : nullptr,
-      steps.defined() ? steps.data_ptr<I>() : nullptr, state.size(1), requests, h, groups, window, values);
+  native_shapes::dispatch_kda(state.size(4), [&]<int D>() {
+    replay_state<D><<<dim3((values + 7) / 8, n, h * l), 256, 0, stream(state)>>>(
+        state.data_ptr<float>(), bf(v), bf(k), gate.data_ptr<float>(), beta.data_ptr<float>(),
+        slots.data_ptr<int>(), lengths.data_ptr<int>(), tracks.defined() ? tracks.data_ptr<I>() : nullptr,
+        steps.defined() ? steps.data_ptr<I>() : nullptr, state.size(1), requests, h, groups, window, values);
+  });
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
@@ -2011,7 +2032,9 @@ __global__ void prompt_recurrence(StateStep p, Indices slots, const float* __res
   }
 }
 
+template<int D>
 __global__ void recurrence(StateStep p, Indices slots, Indices rings) {
+  constexpr int N = D / 32;
   const int lane = threadIdx.x % 32, j = blockIdx.x * 4 + threadIdx.x / 32, b = blockIdx.y, h = blockIdx.z;
   if (j >= p.values) return;
   const I slot = slots[b], ring = p.verify ? rings[b] : 0;
@@ -2019,11 +2042,11 @@ __global__ void recurrence(StateStep p, Indices slots, Indices rings) {
   if (first < 0 || first >= end || end > p.tokens) return;
   const bool live = slot > 0 && slot < p.capacity;
   const bool save = p.verify && ring >= 0 && ring < p.scratch;
-  const I state_offset = ((slot * p.heads + h) * p.values + j) * 128;
+  const I state_offset = ((slot * p.heads + h) * p.values + j) * D;
   const float scale = __expf(p.al[h]);
-  float s[4];
+  float s[N];
 #pragma unroll
-  for (int i = 0; i < 4; ++i) s[i] = live ? p.state[state_offset + lane * 4 + i] : 0;
+  for (int i = 0; i < N; ++i) s[i] = live ? p.state[state_offset + lane * N + i] : 0;
   for (int t = first; t < end; ++t) {
     const int step = t - first;
     const bool record = save && step < p.steps;
@@ -2034,42 +2057,42 @@ __global__ void recurrence(StateStep p, Indices slots, Indices rings) {
       p.raw_v[dest * p.values + j] = val;
       if (!j) p.betas[dest] = beta;
     }
-    float q[4], k[4];
+    float q[N], k[N];
 #pragma unroll
-    for (int i = 0; i < 4; ++i) {
-      const int col = lane * 4 + i, c = h * 128 + col;
+    for (int i = 0; i < N; ++i) {
+      const int col = lane * N + i, c = h * D + col;
       float a = float(p.a[t * p.sa + c]) + p.dt[c];
       float g = kda_gate(p.bounded, p.lower, scale, a);
       BF key = p.key[t * p.sk + c];
       q[i] = float(p.q[t * p.sq + c]);
       k[i] = float(key);
       if (record && p.raw_k && !j) {
-        p.raw_k[dest * 128 + col] = key;
-        p.gates[dest * 128 + col] = g;
+        p.raw_k[dest * D + col] = key;
+        p.gates[dest * D + col] = g;
       }
       if (p.checkpoint && step == p.checkpoint[b] * 64)
-        p.track[((I(b) * p.heads + h) * p.values + j) * 128 + col] = s[i];
+        p.track[((I(b) * p.heads + h) * p.values + j) * D + col] = s[i];
       s[i] *= __expf(g);
     }
     const float qi = kda_inv_norm(q), ki = kda_inv_norm(k);
 #pragma unroll
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < N; ++i) {
       k[i] *= ki;
-      q[i] = q[i] * qi * 0.08838834764831845f;
+      q[i] = q[i] * qi * (D == 128 ? 0.08838834764831845f : D == 64 ? 0.125f : 0.0625f);
     }
-    const float update = (float(val) - kda_sum(kda_dot4(k, s))) * beta;
+    const float update = (float(val) - kda_sum(kda_dot(k, s))) * beta;
 #pragma unroll
-    for (int i = 0; i < 4; ++i) {
+    for (int i = 0; i < N; ++i) {
       s[i] = fmaf(k[i], update, s[i]);
       if (record && p.snapshots)
-        p.snapshots[(((ring * p.steps + step) * p.heads + h) * p.values + j) * 128 + lane * 4 + i] = s[i];
+        p.snapshots[(((ring * p.steps + step) * p.heads + h) * p.values + j) * D + lane * N + i] = s[i];
     }
-    const float o = kda_sum(kda_dot4(q, s));
+    const float o = kda_sum(kda_dot(q, s));
     if (!lane) p.out[(I(t) * p.heads + h) * p.values + j] = BF(o);
   }
   if (!p.verify && live) {
 #pragma unroll
-    for (int i = 0; i < 4; ++i) p.state[state_offset + lane * 4 + i] = s[i];
+    for (int i = 0; i < N; ++i) p.state[state_offset + lane * N + i] = s[i];
   }
 }
 
@@ -2191,19 +2214,21 @@ void kda(const Tensor& q, const Tensor& k, const Tensor& v, const Tensor& a, con
          const Tensor& checkpoint) {
   const c10::cuda::CUDAGuard guard(q.device());
   int heads = q.size(2), values = v.size(3), n = slots.numel();
-  TORCH_CHECK(q.size(3) == native_shapes::kda_head_dim && q.stride(2) == q.size(3) && k.stride(2) == q.size(3) && v.stride(2) == values &&
+  const auto* policy = native_shapes::kda(q.size(3), heads);
+  TORCH_CHECK(policy, "No native KDA specialization for ", heads, " heads of width ", q.size(3));
+  TORCH_CHECK(q.stride(2) == q.size(3) && k.stride(2) == q.size(3) && v.stride(2) == values &&
               a.stride(1) == 1 && b.stride(1) == 1 && slots.is_contiguous() && out.is_contiguous() &&
               out.numel() == v.numel() && al.is_contiguous() && dt.is_contiguous() &&
               (offsets.defined() ? offsets.numel() >= n + 1 && offsets.is_contiguous() : q.size(1) == n));
   if (scratch.defined()) TORCH_CHECK(scratch.numel() >= n && scratch.is_contiguous());
   if (track.defined())
     TORCH_CHECK(checkpoint.defined() && checkpoint.numel() >= n &&
-                track.numel() == I(n) * heads * values * 128 && track.is_contiguous());
+                track.numel() == I(n) * heads * values * q.size(3) && track.is_contiguous());
   if (rv.defined()) {
     same_device(q, {&rv, &rk, &gate, &beta});
-    TORCH_CHECK(rv.size(1) == heads && rv.size(-1) == values && rk.size(1) == heads && rk.size(-1) == native_shapes::kda_head_dim &&
+    TORCH_CHECK(rv.size(1) == heads && rv.size(-1) == values && rk.size(1) == heads && rk.size(-1) == q.size(3) &&
                 rk.numel() == gate.numel() && rv.numel() == beta.numel() * values &&
-                rk.numel() == beta.numel() * 128);
+                rk.numel() == beta.numel() * q.size(3));
   }
   const int steps = rv.defined() ? rv.size(-2) : snapshots.defined() ? snapshots.size(1) : 0;
   const I rows = rv.defined() ? rv.size(0) : snapshots.defined() ? snapshots.size(0) : 0;
@@ -2239,24 +2264,27 @@ void kda(const Tensor& q, const Tensor& k, const Tensor& v, const Tensor& a, con
               bounded,
               scratch.defined()};
   if (!n) return;
-  // Chunked KDA uses the bounded gate and 64-token state updates. Keep the scalar
+  // Chunked KDA uses the bounded gate. Keep the scalar
   // recurrence for checkpoints, small batches, and other gate types.
-  if (!p.verify && !p.checkpoint && p.offsets && bounded && lower >= -5.f && lower <= 0.f &&
-      values == native_shapes::kda_head_dim && p.tokens >= native_shapes::kda_chunk_tokens * n && p.tokens <= native_shapes::kda_max_tokens && aligned8(out)) {
-    const auto pitch = (p.tokens + 63) / 64 + n - 1;
-    auto buffer = at::empty({I(heads) * pitch * I(sizeof(kda_chunk::Chunk))}, q.options().dtype(at::kByte));
-    auto* chunks = reinterpret_cast<kda_chunk::Chunk*>(buffer.data_ptr<uint8_t>());
-    constexpr auto bytes = sizeof(kda_chunk::Scratch);
-    C10_CUDA_CHECK(cudaFuncSetAttribute(kda_chunk::prepare, cudaFuncAttributeMaxDynamicSharedMemorySize, bytes));
-    kda_chunk::prepare<<<dim3(pitch, heads), 512, bytes, stream(q)>>>(p, chunks, n);
-    C10_CUDA_KERNEL_LAUNCH_CHECK();
-    kda_chunk::run<<<dim3(16, heads, n), 32, 0, stream(q)>>>(p, Indices(slots), chunks);
-    C10_CUDA_KERNEL_LAUNCH_CHECK();
+  const bool tile = q.size(3) == 128 && values == 128;
+  if (tile && !p.verify && !p.checkpoint && p.offsets && bounded && lower >= -5.f && lower <= 0.f &&
+      p.tokens >= I(policy->chunk_tokens) * n && p.tokens <= policy->max_tokens && aligned8(out)) {
+    native_shapes::dispatch_kda_chunk(policy->chunk_tokens, [&]<int Tokens>() {
+      const auto pitch = (p.tokens + (Tokens - 1)) / Tokens + n - 1;
+      auto buffer = at::empty({I(heads) * pitch * I(sizeof(kda_chunk::Chunk))}, q.options().dtype(at::kByte));
+      auto* chunks = reinterpret_cast<kda_chunk::Chunk*>(buffer.data_ptr<uint8_t>());
+      constexpr auto bytes = sizeof(kda_chunk::Scratch);
+      C10_CUDA_CHECK(cudaFuncSetAttribute(kda_chunk::prepare<Tokens>, cudaFuncAttributeMaxDynamicSharedMemorySize, bytes));
+      kda_chunk::prepare<Tokens><<<dim3(pitch, heads), 512, bytes, stream(q)>>>(p, chunks, n);
+      C10_CUDA_KERNEL_LAUNCH_CHECK();
+      kda_chunk::run<Tokens><<<dim3(16, heads, n), 32, 0, stream(q)>>>(p, Indices(slots), chunks);
+      C10_CUDA_KERNEL_LAUNCH_CHECK();
+    });
     return;
   }
   const bool replay = p.verify && p.raw_v && !p.snapshots;
-  if ((!p.verify || replay) && !p.checkpoint && p.offsets && p.tokens >= native_shapes::kda_min_packed_tokens && p.tokens <= native_shapes::kda_max_tokens &&
-      values == native_shapes::kda_head_dim && aligned8(v) && p.sv % 8 == 0) {
+  if (tile && (!p.verify || replay) && !p.checkpoint && p.offsets &&
+      p.tokens >= policy->min_packed_tokens && p.tokens <= policy->max_tokens && aligned8(v) && p.sv % 8 == 0) {
     auto workspace = at::empty({heads, p.tokens, 384}, q.options().dtype(at::kFloat));
     auto* packed = workspace.data_ptr<float>();
     const dim3 grid((p.tokens + 3) / 4, heads);
@@ -2277,8 +2305,10 @@ void kda(const Tensor& q, const Tensor& k, const Tensor& v, const Tensor& a, con
     C10_CUDA_KERNEL_LAUNCH_CHECK();
     return;
   }
-  recurrence<<<dim3((values + 3) / 4, n, heads), 128, 0, stream(q)>>>(
-      p, Indices(slots), Indices(scratch.defined() ? scratch : slots));
+  native_shapes::dispatch_kda(q.size(3), [&]<int D>() {
+    recurrence<D><<<dim3((values + 3) / 4, n, heads), 128, 0, stream(q)>>>(
+        p, Indices(slots), Indices(scratch.defined() ? scratch : slots));
+  });
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
@@ -2950,14 +2980,17 @@ void engram_gate(const Tensor& x, const Tensor& kv, const Tensor& q, const Tenso
 
 namespace {
 // A page stores packed keys followed by one padded scale row per key.
-constexpr int key_dim = native_shapes::kv_page_head_dim;
-constexpr int fp8_cols = key_dim - native_shapes::kv_page_rotary_dim;
-constexpr int key_bytes = fp8_cols + 2 * native_shapes::kv_page_rotary_dim;
-constexpr int scale_group = native_shapes::kv_page_scale_group;
-constexpr int scale_bytes = ((fp8_cols / scale_group + 7) / 8) * 8;
-static_assert(fp8_cols > 0 && fp8_cols % scale_group == 0 && fp8_cols % 2 == 0);
+template<int D, int Rotary, int Group>
+struct KeyLayout {
+  static constexpr int key_bytes = D + Rotary;
+  static constexpr int scale_bytes = ((D - Rotary) / Group + 7) / 8 * 8;
+};
+template<int key_dim, int Rotary, int scale_group>
 __global__ void unpack_dsv4(const unsigned char* cache, const int* loc, BF* out, int page, I stride,
                             I pages) {
+  using Layout = KeyLayout<key_dim, Rotary, scale_group>;
+  constexpr int fp8_cols = key_dim - Rotary;
+  constexpr int key_bytes = Layout::key_bytes, scale_bytes = Layout::scale_bytes;
   I t = blockIdx.x, id = loc[t];
   bool valid = id >= 0 && id / page < pages;
   const auto* p = cache + (valid ? id / page * stride : 0);
@@ -3024,11 +3057,19 @@ __global__ void merge_window(const int* top, const int* start, const int* pos, c
 }
 }  // namespace
 
-void dequant_page(const Tensor& cache, const Tensor& loc, const Tensor& out, int page) {
-  TORCH_CHECK(page > 0 && out.numel() == loc.numel() * key_dim &&
-              cache.size(1) >= page * (key_bytes + scale_bytes), "unsupported native KV page layout");
-  unpack_dsv4<<<loc.numel(), 256, 0, stream(cache)>>>(cache.data_ptr<uint8_t>(), loc.data_ptr<int>(), bf(out),
-                                                      page, cache.size(1), cache.size(0));
+void dequant_page(const Tensor& cache, const Tensor& loc, const Tensor& out, int page,
+                  int rotary_dim, int scale_group) {
+  const auto dim = out.size(-1);
+  const bool matched = native_shapes::dispatch_kv_page(dim, rotary_dim, scale_group,
+      [&]<int D, int Rotary, int Group>() {
+        using Layout = KeyLayout<D, Rotary, Group>;
+        TORCH_CHECK(page > 0 && out.numel() == loc.numel() * D &&
+                    cache.size(1) >= I(page) * (Layout::key_bytes + Layout::scale_bytes),
+                    "unsupported native KV page layout");
+        unpack_dsv4<D, Rotary, Group><<<loc.numel(), 256, 0, stream(cache)>>>(
+            cache.data_ptr<uint8_t>(), loc.data_ptr<int>(), bf(out), page, cache.size(1), cache.size(0));
+      });
+  TORCH_CHECK(matched, "No native KV layout for width ", dim, ", rotary ", rotary_dim, ", group ", scale_group);
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
@@ -3220,8 +3261,8 @@ void index_fake(const Tensor& x, const Tensor& f, const Tensor& out, bool compre
 
 void index_q(const Tensor& x, const Tensor& f, const Tensor& pos, const Tensor& w, const Tensor& q,
              const Tensor& weights) {
-  TORCH_CHECK(x.size(-1) == native_shapes::indexer_head_dim && x.size(0) == pos.numel() &&
-              w.numel() == x.numel() / native_shapes::indexer_head_dim &&
+  TORCH_CHECK(native_shapes::index_dim(x.size(-1)) && x.size(0) == pos.numel() &&
+              w.numel() == x.numel() / x.size(-1) &&
               f.is_contiguous());
   index_rope<1><<<w.numel(), 128, 0, stream(x)>>>(bf(x), f.data_ptr<float>(), Indices(pos), Indices(),
                                                   nullptr, bf(w), nullptr, fp8(q), weights.data_ptr<float>(),
@@ -3232,9 +3273,9 @@ void index_q(const Tensor& x, const Tensor& f, const Tensor& pos, const Tensor& 
 
 void index_k(const Tensor& x, const Tensor& f, const Tensor& pos, const Tensor& loc, const Tensor& gain,
              const Tensor& cache, int page, int ratio, float eps) {
-  TORCH_CHECK(x.size(-1) == native_shapes::indexer_head_dim && x.numel() == pos.numel() * x.size(-1) &&
+  TORCH_CHECK(native_shapes::index_dim(x.size(-1)) && x.numel() == pos.numel() * x.size(-1) &&
               loc.numel() >= pos.numel() && gain.numel() == x.size(-1) && f.is_contiguous() &&
-              page > 0 && cache.stride(0) >= page * (native_shapes::indexer_head_dim + 4));
+              page > 0 && cache.stride(0) >= page * (x.size(-1) + 4));
   index_rope<2><<<pos.numel(), 128, 0, stream(x)>>>(bf(x), f.data_ptr<float>(), Indices(pos), Indices(loc),
                                                     bf(gain), nullptr, nullptr, nullptr, nullptr,
                                                     cache.data_ptr<uint8_t>(), cache.size(0), cache.stride(0),
@@ -3440,13 +3481,14 @@ __global__ void score_candidates(const BF* q, const BF* k, const BF* w, Indices 
   }
 }
 
-// One warp computes 32 query heads against 16 selected keys. Keep the two
+// One warp computes the query heads against 16 selected keys. Keep the two
 // BF16 rounding points and the four interleaved accumulation chains.
+template<int Heads, int D>
 __global__ void score_keys(const BF* q, const BF* k, const BF* w, Indices blocks, Indices lens, BF* dst,
                            float* fp, int width, int keys, I bs, I cs, int size) {
   using namespace nvcuda;
-  __shared__ __align__(32) BF tile[4][16][128];
-  __shared__ __align__(32) float dots[4][32][16];
+  __shared__ __align__(32) BF tile[4][16][D];
+  __shared__ __align__(32) float dots[4][Heads][16];
   int warp = threadIdx.x / 32, lane = threadIdx.x % 32;
   I r = blockIdx.y;
   int start = blockIdx.x * 64 + warp * 16;
@@ -3456,21 +3498,21 @@ __global__ void score_keys(const BF* q, const BF* k, const BF* w, Indices blocks
   if (size && j < width) id = blocks[r * bs + (j / size) * cs] * size + j % size;
   bool valid = j < width && id >= 0 && id < keys && (!size || id < lens[r]);
   // Two lanes per key load alternate halves of each 16-element segment.
-  for (int i = 0; i < 128; i += 16) {
+  for (int i = 0; i < D; i += 16) {
     int col = i + (lane / 16) * 8;
     *reinterpret_cast<int4*>(&tile[warp][lane % 16][col]) =
-        valid ? *reinterpret_cast<const int4*>(k + id * 128 + col) : make_int4(0, 0, 0, 0);
+        valid ? *reinterpret_cast<const int4*>(k + id * D + col) : make_int4(0, 0, 0, 0);
   }
   __syncwarp();
-  for (int h = 0; h < 32; h += 16) {
+  for (int h = 0; h < Heads; h += 16) {
     wmma::fragment<wmma::accumulator, 16, 16, 16, float> acc;
     wmma::fill_fragment(acc, 0.f);
 #pragma unroll
-    for (int i = 0; i < 128; i += 16) {
+    for (int i = 0; i < D; i += 16) {
       wmma::fragment<wmma::matrix_a, 16, 16, 16, BF, wmma::row_major> a;
       wmma::fragment<wmma::matrix_b, 16, 16, 16, BF, wmma::col_major> b;
-      wmma::load_matrix_sync(a, q + (r * 32 + h) * 128 + i, 128);
-      wmma::load_matrix_sync(b, &tile[warp][0][i], 128);
+      wmma::load_matrix_sync(a, q + (r * Heads + h) * D + i, D);
+      wmma::load_matrix_sync(b, &tile[warp][0][i], D);
       wmma::mma_sync(acc, a, b, acc);
     }
     wmma::store_matrix_sync(&dots[warp][h][0], acc, 16, wmma::mem_row_major);
@@ -3479,8 +3521,8 @@ __global__ void score_keys(const BF* q, const BF* k, const BF* w, Indices blocks
   if (lane >= 16 || j >= width) return;
   float sums[4] = {};
 #pragma unroll
-  for (int h = 0; h < 32; ++h)
-    sums[h % 4] += float(BF(fmaxf(float(BF(dots[warp][h][lane])), 0.f) * float(w[r * 32 + h])));
+  for (int h = 0; h < Heads; ++h)
+    sums[h % 4] += float(BF(fmaxf(float(BF(dots[warp][h][lane])), 0.f) * float(w[r * Heads + h])));
   BF v = BF(valid ? sums[0] + sums[1] + sums[2] + sums[3] : -CUDART_INF_F);
   if (dst)
     dst[r * width + j] = v;
@@ -3493,13 +3535,14 @@ void index_scores(const Tensor& q, const Tensor& k, const Tensor& w, const Tenso
                   const Tensor& out, int size) {
   const c10::cuda::CUDAGuard guard(q.device());
   same_device(q, {&q, &k, &w, &out});
-  TORCH_CHECK(q.size(1) == native_shapes::indexer_heads && q.size(2) == native_shapes::indexer_head_dim &&
-              k.size(1) == q.size(2) && w.numel() == q.size(0) * q.size(1) &&
+  const auto* policy = native_shapes::indexer(q.size(1), q.size(2));
+  TORCH_CHECK(policy, "No native index scores for ", q.size(1), " heads of width ", q.size(2));
+  TORCH_CHECK(k.size(1) == q.size(2) && w.numel() == q.size(0) * q.size(1) &&
               q.size(0) <= 65535 &&
               (!size || (blocks.size(1) * size == out.size(1) && lens.is_contiguous())));
   if (!out.numel()) return;
   bool wide = out.scalar_type() == at::kFloat;
-  if (out.size(1) >= 128 && aligned8(q) && aligned8(k) && aligned8(w)) {
+  if (q.size(1) == 32 && out.size(1) >= policy->tensor_min_columns && aligned8(q) && aligned8(k) && aligned8(w)) {
     if (!size) {
       TORCH_CHECK(out.size(1) == k.size(0));
       score_dense<<<dim3((out.size(1) + 63) / 64, (q.size(0) + 3) / 4), 128, 0, stream(q)>>>(
@@ -3514,10 +3557,12 @@ void index_scores(const Tensor& q, const Tensor& k, const Tensor& w, const Tenso
     C10_CUDA_KERNEL_LAUNCH_CHECK();
     return;
   }
-  score_keys<<<dim3((out.size(1) + 63) / 64, q.size(0)), 128, 0, stream(q)>>>(
-      bf(q), bf(k), bf(w), size ? Indices(blocks) : Indices(), size ? Indices(lens) : Indices(),
-      wide ? nullptr : bf(out), wide ? out.data_ptr<float>() : nullptr, out.size(1), k.size(0),
-      size ? blocks.stride(0) : 0, size ? blocks.stride(1) : 0, size);
+  native_shapes::dispatch_indexer(q.size(1), q.size(2), [&]<int Heads, int D>() {
+    score_keys<Heads, D><<<dim3((out.size(1) + 63) / 64, q.size(0)), 128, 0, stream(q)>>>(
+        bf(q), bf(k), bf(w), size ? Indices(blocks) : Indices(), size ? Indices(lens) : Indices(),
+        wide ? nullptr : bf(out), wide ? out.data_ptr<float>() : nullptr, out.size(1), k.size(0),
+        size ? blocks.stride(0) : 0, size ? blocks.stride(1) : 0, size);
+  });
   C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 }  // namespace qvac_grid::native_moe

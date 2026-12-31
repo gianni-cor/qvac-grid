@@ -33,7 +33,7 @@ CudaGraphInit::Prefill Glm5NextExecutableModel::prefill_graph_init(ModelRunner& 
   init.max_capture_tokens=live;
   init.supports_input_embeds=true;
   // Captured KDA tables bound the replay vote.
-  init.max_batch_size = kda_prefill_graph_request_limit(pools_.requests->size());
+  init.max_batch_size = pools_.prefill_graph_limit();
   init.model=this;
   return init;
 }
@@ -61,7 +61,7 @@ void Glm5NextExecutableModel::finish_prefill_capture() {
 at::Tensor Glm5NextExecutableModel::forward_prefill_graph(ForwardBatch& live,bool scratch,
     AuxHiddenStateList* aux) {
   if(!prefill_graph_ || !prefill_batch_ || live.forward_mode!=ForwardMode::EXTEND ||
-     live.batch_size > kda_prefill_graph_request_limit(pools_.requests->size()))
+     live.batch_size > pools_.prefill_graph_limit())
     throw std::invalid_argument("GLM prefill graph requires an initialized ordinary extend bucket within KDA table capacity");
   auto& batch=*prefill_batch_; batch=live;
   prefill_capture_scratch_=scratch;

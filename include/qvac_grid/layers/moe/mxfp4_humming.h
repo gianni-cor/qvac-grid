@@ -1,6 +1,7 @@
 #pragma once
 #include "qvac_grid/layers/moe/fused_moe.h"
 #include "qvac_grid/layers/moe/humming_launcher.h"
+#include "qvac_grid/layers/moe/humming_grouped_rows.h"
 #include "qvac_grid/layers/moe/method_config.h"
 
 #include <ATen/core/dispatch/Dispatcher.h>
@@ -74,6 +75,7 @@ class Mxfp4HummingMoEMethod final : public FusedMoEMethodBase {
   const PackageKernels* kernels_ = nullptr;
   // The package's one-launch route permutation, when it has the module:
   // up to 64 local experts, mapped, and up to 256 local experts.
+  HummingRouting routing_;
   void* route_permute_prepare_ = nullptr;
   void* route_permute_mapped_ = nullptr;
   void* route_permute_wide_ = nullptr;
