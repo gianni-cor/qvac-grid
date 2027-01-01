@@ -43,8 +43,7 @@ QVAC Grid serves LLMs on NVIDIA GPUs.
   decoding (MTP, NEXTN, EAGLE trees, DSpark, DFLASH, NGRAM).
 - **Multi-GPU:** tensor, expert and attention data parallelism, from one
   GPU to a full 8-GPU node.
-- **Models:** DeepSeek V4.1 Flash, GLM-5.3-Flash,
-  Qwen3.8-Flash-Next and Qwen3.8-27B, several with image input.
+- **Models:** DeepSeek V4.1 Flash and GLM-5.3-Flash, including image input.
 - **Hardware:** H100 (SM90a).
 - **OpenAI-compatible HTTP API**, plus native endpoints such as `/generate`
   and `/server_info`.
@@ -55,8 +54,9 @@ QVAC Grid serves LLMs on NVIDIA GPUs.
 |---|---|---|---|
 | DeepSeek V4.1 Flash | Text, images | H100 | 8 |
 | GLM-5.3-Flash | Text, images | H100 | 4 or 8 |
-| Qwen3.8-Flash-Next | Text, images | H100 | 2 |
-| Qwen3.8-27B | Text, images | H100 | 1 |
+
+The [Qwen3.8-Flash-Next adapter](docs/RUNNING.md#qwen4exp-qwen38-flash-next)
+still requires native sparse-attention kernels for FP8 startup.
 
 The [running guide](docs/RUNNING.md) gives each model's launch command,
 defaults and limits.

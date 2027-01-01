@@ -906,7 +906,8 @@ def test_watchdog(args):
 
 def test_hicache_prewarm(args):
     goldens = Path(__file__).resolve().parents[1] / "runtime/server-warmup-goldens.json"
-    fixture = json.loads(goldens.read_text())["cases"]["Qwen3_5ForConditionalGeneration"]
+    # Both Qwen tokenizers begin chat prompts with the same control token.
+    fixture = json.loads(goldens.read_text())["cases"]["Qwen4ExpForConditionalGeneration"]
     first_token = fixture["prompt_token_ids"][0]
     # The real image warmup uses a media namespace. The synthetic text
     # waves must leave the unnamespaced key for the first real text request.

@@ -181,7 +181,10 @@ def main():
     supported={}
     assignment=next(n for n in ast.parse(text('kernels/kda_kernels/qwen3x_nvfp4_gemm.py')).body if isinstance(n,ast.Assign))
     exec(compile(ast.Module(body=[assignment],type_ignores=[]),'pinned shapes','exec'),supported)
-    assert {(r['m'],r['k'],r['n']) for r in policy['entries']}==supported['_SUPPORTED_SHAPES']
+    excluded=json.loads((root/'registry/qwen3_5_exclusions.json').read_text())
+    removed={(item['text_config']['intermediate_size'],item['text_config']['hidden_size']) for item in excluded}
+    expected={(m,k,n) for m,k,n in supported['_SUPPORTED_SHAPES'] if (k,n) not in removed}
+    assert {(r['m'],r['k'],r['n']) for r in policy['entries']}==expected
     print(f'{len(rows)} pinned quantization selections ({checkpoint_rows} checkpoint rows); {len(policy["entries"])} package GEMM specializations pass')
 
 if __name__ == '__main__':

@@ -482,8 +482,8 @@ recurrent tracking and graph metadata.
 
 Sampling runs outside graphs through the runner's shared `Sampler`: device
 penalties, grammar masks and logit bias feed FlashInfer or PyTorch selection
-(`--sampling-backend`). Native CUDA builds use PyTorch and reject explicit
-FlashInfer sampling when the module is unavailable. Deterministic inference
+(`--sampling-backend`). The default is PyTorch. The SM90a build links FlashInfer
+sampling directly for explicit `--sampling-backend flashinfer`. Deterministic inference
 always selects PyTorch. Native DSpark uses FP32 ATen temperature scaling and
 softmax, accepts the uninterrupted prefix of the proposed chain and samples
 from the positive target-minus-draft residual at the first rejection. When
@@ -789,7 +789,7 @@ checks each layer's readiness before reading it.
 
 | Model | Device pools | Stack strategy | Speculative drafts |
 |---|---|---|---|
-| Qwen3.5 (Qwen3.8-27B) | MHA FULL KV; GDN recurrent state | `build_hybrid_mamba_stack` | NEXTN draft KV packed into the target stack; DFlash draft KV as a sidecar |
+| Qwen3.5 layers | MHA FULL KV; GDN recurrent state | `build_hybrid_mamba_stack` | NEXTN draft KV packed into the target stack; DFlash draft KV as a sidecar |
 | Qwen4Exp (Qwen3.8-Flash-Next) | MHA FULL KV with QSA indexer key rows; GDN state with PLE short-convolution and n-gram context siblings | `build_hybrid_mamba_stack` with a QSA indexer sidecar | NEXTN draft KV packed |
 | GLM5Next (GLM-5.3-Flash) | MLA FULL KV with DSA index pages; KDA recurrent state | `build_hybrid_mamba_stack` with an MLA root | NEXTN draft MLA and index pages packed |
 | DeepSeek V4 and V4.1 | Compressed FULL+SWA pool (`DeepseekV4KvPool`, `DeepseekV41KvPool`) | `build_compressed_swa_stack` | DSpark draft SWA pages packed into the target SWA host pool |

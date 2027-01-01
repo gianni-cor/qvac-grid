@@ -1237,14 +1237,14 @@
     {
       "name": "fp4_gemm_policy",
       "file": "fp4_gemm_policy.json",
-      "sha256": "8b9b0fe01be9eaf5c845ad217548f1430c9c794d3af2a4c6a42feb595f2e308b",
-      "bytes": 8513
+      "sha256": "917079a26ea8cab0fed8b3bcfecb340d2c674d4f281b6407b3edd1747ec39850",
+      "bytes": 8019
     },
     {
       "name": "serving",
       "file": "serving.json",
-      "sha256": "85b8267b9a8bd5c36dd8d23c2c81fb52fd3936dfd6254aaf64e40ac9770aeac1",
-      "bytes": 1241
+      "sha256": "667939e017fb487949b9ce75b5ab5ac6b9f658f89fbcb0a934ac8e15daf23598",
+      "bytes": 269
     },
     {
       "name": "tuning",

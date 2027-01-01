@@ -7,6 +7,16 @@ SGLang, and serving tests against a live server. A test that needs an input
 running server) reads it from the environment and reports itself skipped
 when the input is missing.
 
+## Native CUDA coverage
+
+`qvac_grid_flashinfer_runtime_smoke` exercises FA2 paged and FA3 ragged
+BF16 prefill, sampling and CUDA graph replay. The
+`qvac_grid_flashinfer_sampler_differential` test uses the upstream test
+environment to compare repeated draws and renormalization. See the
+[kernel audit](../kernels/BUILD.md#audit-native-kernel-coverage) for
+coverage outside those paths. `qvac_grid_native_matrix` checks the HTTP
+benchmark client on CPU with simulated responses.
+
 ## Layout
 
 | Path | Contents |
@@ -48,7 +58,7 @@ Model suites also use the shared inputs (`QVAC_GRID_TEST_ARTIFACTS`,
 | Directory | Model | Model labels | Main inputs |
 |---|---|---|---|
 | `qwen4_exp/` | Qwen3.8-Flash-Next (Qwen4Exp), package `sm90/qwen4_exp` | `qwen` | `QVAC_GRID_TEST_QWEN_MODEL`, `QVAC_GRID_TEST_COMMON_OPS` |
-| `qwen3_5/` | Qwen3.5 architecture (Qwen3.8-27B), package `<target>/qwen3_5` | `qwen3_5` | `QVAC_GRID_TEST_QWEN3_5_MODEL`, `QVAC_GRID_TEST_QWEN3_5_FIXTURES`, `QVAC_GRID_TEST_QWEN3_5_TP{1,2}_PROBE`, server URLs |
+| `qwen3_5/` | Qwen3.5 architecture and checkpoint exclusions, package `<target>/qwen3_5` | `qwen3_5` | `QVAC_GRID_TEST_QWEN3_5_MODEL`, `QVAC_GRID_TEST_QWEN3_5_FIXTURES`, `QVAC_GRID_TEST_QWEN3_5_TP{1,2}_PROBE`, server URLs |
 | `deepseek/` | DeepSeek V4 Flash (package `sm90/deepseek_v4_tp4`) and V4.1 Flash | `deepseek`, `deepseek_v41` | `QVAC_GRID_TEST_DEEPSEEK_MODEL`, `QVAC_GRID_TEST_DEEPSEEK_V41_MODEL`, `QVAC_GRID_TEST_DEEPSEEK_PACKAGE`, `QVAC_GRID_TEST_DEEPSEEK_V41_PACKAGE` |
 | `glm5_next/` | GLM-5.3-Flash | `glm5_next` | `QVAC_GRID_TEST_GLM5_NEXT_MODEL`, `QVAC_GRID_TEST_MARLIN_MANIFEST`, `QVAC_GRID_TEST_DSA_MANIFEST`, DSA/KDA/NEXTN fixtures, matching DFlash2 checkpoint in `QVAC_GRID_TEST_DFLASH_MODEL` for speculative DP/EP serving tests |
 

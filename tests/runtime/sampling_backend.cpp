@@ -9,17 +9,12 @@ int main() {
   if (resolve_sampling_backend("pytorch", false) != kPyTorch ||
       resolve_sampling_backend("flashinfer", true) != kPyTorch)
     return 1;
-#ifdef QVAC_GRID_TEST_NATIVE_SAMPLER
+  if (resolve_sampling_backend("flashinfer", false) != kFlashInfer) return 1;
   if (resolve_sampling_backend("", false) != kPyTorch) return 1;
   try {
-    (void)resolve_sampling_backend("flashinfer", false);
+    (void)resolve_sampling_backend("unknown", false);
     return 1;
   } catch (const std::invalid_argument& error) {
     if (std::string_view(error.what()).find("flashinfer") == std::string_view::npos) return 1;
   }
-#else
-  if (resolve_sampling_backend("", false) != kFlashInfer ||
-      resolve_sampling_backend("flashinfer", false) != kFlashInfer)
-    return 1;
-#endif
 }

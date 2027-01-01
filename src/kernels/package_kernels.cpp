@@ -23,13 +23,21 @@ namespace native_cuda {
 const void* deep_gemm_symbol(std::string_view key);
 }
 extern "C" {
-std::remove_pointer_t<grid_kernel::Entry> QVAC_GRID_ENTRY(radix_topk);
-std::remove_pointer_t<grid_kernel::Entry> QVAC_GRID_ENTRY(radix_topk_page_table_transform);
-std::remove_pointer_t<grid_kernel::Entry> QVAC_GRID_ENTRY(radix_topk_ragged_transform);
-std::remove_pointer_t<grid_kernel::Entry> QVAC_GRID_ENTRY(can_implement_filtered_topk);
-std::remove_pointer_t<grid_kernel::Entry> QVAC_GRID_ENTRY(plan);
-std::remove_pointer_t<grid_kernel::Entry> QVAC_GRID_ENTRY(run);
+#define GRID_FLASHINFER_BINDING(operation, entry, symbol) \
+  std::remove_pointer_t<grid_kernel::Entry> QVAC_GRID_ENTRY(symbol);
+#include "flashinfer/native_entries.inc"
+#undef GRID_FLASHINFER_BINDING
 }
+
+namespace {
+grid_kernel::Entry linked_flashinfer(std::string_view operation, std::string_view entry) {
+#define GRID_FLASHINFER_BINDING(op, name, symbol) \
+  if (operation == #op && entry == #name) return &QVAC_GRID_ENTRY(symbol);
+#include "flashinfer/native_entries.inc"
+#undef GRID_FLASHINFER_BINDING
+  return nullptr;
+}
+}  // namespace
 
 PackageKernels::PackageKernels(std::shared_ptr<const AotKernelPackage> package,
                                int device_index)
@@ -63,6 +71,16 @@ PackageKernels::PackageKernels(std::shared_ptr<const AotKernelPackage> package,
 PackageKernels::~PackageKernels() = default;
 
 CompiledFlashinferModule PackageKernels::flashinfer_module(std::string_view operation) const {
+  if (operation == "trtllm_comm") {
+    const auto& recipe = manifest().flashinfer_module(operation);
+    const std::vector<std::string> symbols{QVAC_GRID_SYMBOL "trtllm_lamport_initialize",
+                                           QVAC_GRID_SYMBOL "trtllm_allreduce_fusion"};
+    for (const auto& symbol : symbols)
+      if (recipe.abi_kind != QVAC_GRID_CALL_ABI ||
+          std::find(recipe.entrypoints.begin(), recipe.entrypoints.end(), symbol) == recipe.entrypoints.end())
+        throw std::runtime_error("FlashInfer communication recipe lacks native " + symbol);
+    return {"builtin:trtllm_comm", {}, recipe.abi_kind, symbols};
+  }
   throw std::runtime_error("Native CUDA implementation missing for FlashInfer " + std::string(operation));
 }
 
@@ -155,17 +173,7 @@ grid_kernel::Entry PackageKernels::kernel_function(std::string_view operation,
     if (recipe->abi_kind != QVAC_GRID_CALL_ABI ||
         std::find(recipe->entrypoints.begin(), recipe->entrypoints.end(), symbol) == recipe->entrypoints.end())
       throw std::runtime_error("FlashInfer recipe does not export " + symbol);
-    if (operation == "topk") {
-      if (entrypoint == "radix_topk") return &QVAC_GRID_ENTRY(radix_topk);
-      if (entrypoint == "radix_topk_page_table_transform")
-        return &QVAC_GRID_ENTRY(radix_topk_page_table_transform);
-      if (entrypoint == "radix_topk_ragged_transform") return &QVAC_GRID_ENTRY(radix_topk_ragged_transform);
-      if (entrypoint == "can_implement_filtered_topk") return &QVAC_GRID_ENTRY(can_implement_filtered_topk);
-    }
-    if (operation == "batch_mla_bf16_e4m3_nope_hd512") {
-      if (entrypoint == "plan") return &QVAC_GRID_ENTRY(plan);
-      if (entrypoint == "run") return &QVAC_GRID_ENTRY(run);
-    }
+    if (auto function = linked_flashinfer(operation, entrypoint)) return function;
     throw std::runtime_error("Native CUDA implementation missing for FlashInfer " + std::string(operation));
   }
   const KernelArtifactRecord& record = module_record(operation);

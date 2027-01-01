@@ -632,6 +632,9 @@ if(Python3_FOUND)
   add_test(NAME qvac_grid_benchmark_gate_http_tool
     COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/runtime/benchmark_gate_http_test.py")
   set_tests_properties(qvac_grid_benchmark_gate_http_tool PROPERTIES LABELS cpu TIMEOUT 60)
+  add_test(NAME qvac_grid_native_matrix
+    COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/runtime/native_matrix_test.py")
+  set_tests_properties(qvac_grid_native_matrix PROPERTIES LABELS cpu TIMEOUT 60)
   add_test(NAME qvac_grid_qualification_campaign_tool
     COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/runtime/qualification_campaign_test.py")
   set_tests_properties(qvac_grid_qualification_campaign_tool PROPERTIES LABELS cpu TIMEOUT 60)
@@ -1240,9 +1243,6 @@ qvac_grid_ctest(qvac_grid_server_warmup_smoke
 qvac_grid_ctest(qvac_grid_server_warmup_smoke
   NAME qvac_grid_server_warmup_qwen LABELS cpu model qwen reference
   ARGS Qwen4ExpForConditionalGeneration @QWEN_MODEL@ ${CMAKE_CURRENT_SOURCE_DIR}/runtime/server-warmup-goldens.json)
-qvac_grid_ctest(qvac_grid_server_warmup_smoke
-  NAME qvac_grid_server_warmup_qwen3_5 LABELS cpu model qwen3_5 reference
-  ARGS Qwen3_5ForConditionalGeneration @QWEN3_5_MODEL@ ${CMAKE_CURRENT_SOURCE_DIR}/runtime/server-warmup-goldens.json)
 foreach(target
     qvac_grid_deepseek_v4_model_config_smoke qvac_grid_deepseek_v4_weight_schema_smoke
     qvac_grid_deepseek_v4_cache_layout_smoke
@@ -1401,7 +1401,7 @@ foreach(mode plain mtp)
       --server-arg=--prefill-decode-interval --server-arg=0)
 endforeach()
 
-# --- Qwen3.5 (Qwen3.8-27B-NVFP4, the build target's package) -----------------
+# --- Qwen3.5 architecture layers -----------------
 # Layer fixtures compare against the recorded module outputs for
 # tools/upstream_reference/qwen3_5/tensor-dump/fixture-request.json, dumped on
 # the same GPU architecture: request prefill and first decode are selected by row count,
@@ -1413,7 +1413,10 @@ set(Q35 @QWEN3_5_MODEL@ @QWEN3_5_PKG@/manifest.json)
 qvac_grid_ctest(qvac_grid_activation_math_smoke GPUS 1 LABELS gpu kernels reference
   ARGS @QWEN3_5_PKG@/manifest.json)
 set(Q35_REF "${PROJECT_SOURCE_DIR}/tools/upstream_reference/qwen3_5")
-set(Q35_TARGET_REF "${Q35_REF}/${QVAC_GRID_ARTIFACT_TARGET}")
+qvac_grid_ctest(qvac_grid_qwen3_5_config_smoke NAME qvac_grid_qwen_excluded_layout
+  LABELS cpu unit qwen3_5 EXE "${QVAC_GRID_TEST_PYTHON}"
+  ARGS ${CMAKE_CURRENT_SOURCE_DIR}/qwen3_5/excluded_checkpoint.py
+    $<TARGET_FILE:qvac_grid_qwen3_5_config_smoke>)
 qvac_grid_ctest(qvac_grid_qwen3_5_config_smoke LABELS model qwen3_5 ARGS @QWEN3_5_MODEL@)
 qvac_grid_ctest(qvac_grid_qwen3_5_config_smoke NAME qvac_grid_qwen3_5_language_model_only
   LABELS cpu unit qwen3_5
@@ -1586,14 +1589,14 @@ qvac_grid_ctest(qvac_grid_server NAME qvac_grid_deepseek_swa_admission_http
   ARGS ${CMAKE_CURRENT_SOURCE_DIR}/deepseek/deepseek_swa_admission_http_test.py)
 # Whole-model greedy decoding against the recorded tokens and logprobs.
 qvac_grid_ctest(qvac_grid_qwen3_5_greedy_smoke GPUS 1 LABELS model gpu qwen3_5 slow
-  TIMEOUT 1800 ARGS ${Q35} ${Q35_TARGET_REF} chat0)
+  TIMEOUT 1800 ARGS ${Q35} @QWEN3_5_TP1_PROBE@ chat0)
 qvac_grid_ctest(qvac_grid_qwen3_5_greedy_smoke NAME qvac_grid_qwen3_5_greedy_tp2_smoke GPUS 2
   LABELS model gpu qwen3_5 tensor_parallel slow
   TIMEOUT 1800 ARGS ${Q35} @QWEN3_5_TP2_PROBE@ chat0 0 0 0 2 triton)
 # The same decode replayed from one captured CUDA graph (decode_cuda_graph_runner).
 qvac_grid_ctest(qvac_grid_qwen3_5_greedy_smoke NAME qvac_grid_qwen3_5_greedy_graph_smoke GPUS 1
   LABELS model gpu qwen3_5 slow
-  TIMEOUT 1800 ARGS ${Q35} ${Q35_TARGET_REF} chat0 0 1 1)
+  TIMEOUT 1800 ARGS ${Q35} @QWEN3_5_TP1_PROBE@ chat0 0 1 1)
 foreach(tp RANGE 1 2)
   qvac_grid_ctest(qvac_grid_qwen3_5_greedy_smoke
     NAME qvac_grid_qwen3_5_batched_prefix_serving_tp${tp} GPUS ${tp}
@@ -1789,6 +1792,14 @@ qvac_grid_ctest(qvac_grid_sampler_replay
     ${PROJECT_SOURCE_DIR}/tools/upstream_reference/sampler_differential.py
     @QWEN3_5_PKG@/manifest.json)
 qvac_grid_ctest(qvac_grid_sampler_replay
+  NAME qvac_grid_flashinfer_sampler_differential GPUS 1
+  LABELS gpu native upstream sampling TIMEOUT 1800
+  EXE "${QVAC_GRID_TEST_PYTHON}"
+  ARGS ${CMAKE_CURRENT_SOURCE_DIR}/runtime/sampler_differential.py
+    @UPSTREAM_VENV@ $<TARGET_FILE:qvac_grid_sampler_replay>
+    ${PROJECT_SOURCE_DIR}/tools/upstream_reference/sampler_differential.py
+    ${QWEN_MANIFEST} --only-flashinfer)
+qvac_grid_ctest(qvac_grid_sampler_replay
   NAME qvac_grid_qwen_sampler_differential GPUS 1
   LABELS gpu qwen upstream sampling TIMEOUT 1800
   EXE "${QVAC_GRID_TEST_PYTHON}"
@@ -1803,7 +1814,7 @@ qvac_grid_ctest(qvac_grid_gpu_timer_span_smoke GPUS 1
   ARGS @GLOBALTIMER_MANIFEST@)
 
 qvac_grid_ctest(qvac_grid_flashinfer_runtime_smoke GPUS 1 TIMEOUT 1800
-  LABELS gpu runtime_compile cuda_graph ARGS @QWEN3_5_PKG@/manifest.json)
+  LABELS gpu native sampling attention cuda_graph ARGS @QWEN3_5_PKG@/manifest.json)
 
 # The DSpark Markov draft block (MarkovSampleStep, DraftNoise) bit-identical to
 # SGLang's: tokens, step logits, noise offset.
@@ -2874,3 +2885,9 @@ qvac_grid_ctest(qvac_grid_glm5_next_marlin_replay
     QVAC_GRID_TEST_GLM5_NEXT_MODEL QVAC_GRID_TEST_ARTIFACTS TMPDIR
   ARGS ${CMAKE_CURRENT_SOURCE_DIR}/glm5_next/marlin_differential.py
     $<TARGET_FILE:qvac_grid_glm5_next_marlin_replay>)
+
+qvac_grid_ctest(qvac_grid_server NAME qvac_grid_native_coverage
+  LABELS build native kernels TIMEOUT 120 EXE "${QVAC_GRID_TEST_PYTHON}"
+  ARGS ${PROJECT_SOURCE_DIR}/tools/aot/native_coverage.py
+    $<TARGET_FILE:qvac_grid_libtorch_runtime> @ARTIFACTS@/${QVAC_GRID_ARTIFACT_TARGET}
+    --output ${CMAKE_BINARY_DIR}/native-coverage.json)

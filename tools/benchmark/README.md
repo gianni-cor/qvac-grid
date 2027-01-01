@@ -15,6 +15,33 @@ are two levels:
   separate, as are production-default and matched-configuration settings
   and verdicts.
 
+## Native HTTP smoke matrix
+
+Run the following client once for each server on the same host with the
+same checkpoint, parallel layout, seed and cache settings. Use fresh output
+directories. Restart the server between runs if reusing the port.
+
+```bash
+python3 tools/benchmark/native_matrix.py /tmp/grid-reference --url http://127.0.0.1:30000
+python3 tools/benchmark/native_matrix.py /tmp/grid-candidate --url http://127.0.0.1:30001 \
+  --reference /tmp/grid-reference
+```
+
+The client sends fixed token IDs, generates 32 tokens, and measures one
+warmup and three timed waves per cell. Serial prompts contain 64, 1024 or
+4096 tokens. Four concurrent requests use 64 or 1024 tokens each.
+Each JSON records request parameters, token IDs, request latencies and
+wave duration. Throughput excludes warmup. Greedy comparisons include all
+44 responses and fail on incomplete cells, changed inputs or different IDs.
+The client reports the first differing token and identifies rows that
+varied across repeats within either run.
+To compare saved runs, omit `--url` and use the same `--repeats` value.
+
+The two additional requests exercise joint top-k/top-p and min-p sampling.
+Use `--skip-min-p` with DSpark. The probes check response shape only.
+Use the sampler differential for numerical parity and the full qualification
+campaign for performance acceptance.
+
 ## `benchmark_gate.py`
 
 ```bash

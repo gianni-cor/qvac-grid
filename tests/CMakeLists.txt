@@ -2335,7 +2335,6 @@ qvac_grid_ctest(qvac_grid_dflash_launch_args_smoke LABELS cpu runtime speculativ
 qvac_grid_test(qvac_grid_adaptive_spec_args_smoke runtime/adaptive_spec_args_smoke.cpp LINK ${R})
 qvac_grid_ctest(qvac_grid_adaptive_spec_args_smoke LABELS cpu runtime speculative)
 qvac_grid_test(qvac_grid_sampling_backend runtime/sampling_backend.cpp LINK ${R})
-target_compile_definitions(qvac_grid_sampling_backend PRIVATE QVAC_GRID_TEST_NATIVE_SAMPLER)
 qvac_grid_ctest(qvac_grid_sampling_backend LABELS cpu runtime sampling)
 qvac_grid_test(qvac_grid_contiguous_chain_sampling kernels/contiguous_chain_sampling.cpp LINK ${R})
 qvac_grid_ctest(qvac_grid_contiguous_chain_sampling LABELS cpu kernels speculative)

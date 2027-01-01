@@ -3715,8 +3715,8 @@
     {
       "name": "serving",
       "file": "serving.json",
-      "sha256": "1b58a8d096c7e4669c7f7f88dcfdc97c0c207479f48beb7495b5c5e1eb22b119",
-      "bytes": 1489
+      "sha256": "106ff7a25eb056d6aa9da86650056d9c9c82fa13116ea902e4bf256a6a4e04c3",
+      "bytes": 269
     },
     {
       "name": "triton_call_abis",

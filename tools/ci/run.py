@@ -17,7 +17,7 @@ STAGES = {
     'fast': ('ci-cpu', 'ci_fast', [
         'environment_policy', 'shared_code_policy', 'qualification_campaign_tool',
         'correctness_matrix', 'serving_evidence_tool', 'campaign_adapter',
-        'tilelang_compile_server', 'sidecar_cache_lock', 'benchmark_gate_http_tool',
+        'tilelang_compile_server', 'sidecar_cache_lock', 'benchmark_gate_http_tool', 'native_matrix',
         'build_package_tool', 'package_templates', 'autotune_package', 'target_kernel_profile',
         'ci_runner', 'stage_reference_data', 'kernel_bundle', 'native_build_contract',
         'test_input_skip']),

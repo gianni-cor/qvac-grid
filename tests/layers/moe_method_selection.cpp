@@ -1,6 +1,7 @@
 #include "qvac_grid/layers/quantization/fp8.h"
 #include "qvac_grid/layers/quantization/modelopt_quant.h"
 #include "qvac_grid/layers/moe/quant_methods.h"
+#include "qvac_grid/layers/moe/fp8_flashinfer_trtllm.h"
 #include "qvac_grid/layers/moe/mxfp4_flashinfer.h"
 #include "qvac_grid/layers/moe/mxfp4_humming.h"
 #include "qvac_grid/layers/moe/mxfp4_flashinfer_trtllm.h"
@@ -46,6 +47,8 @@ class Probe final : public QuantizationConfig {
     auto method = config_.get_quant_method(layer, prefix);
     std::string name = "UnquantizedFusedMoEMethod";
     if (dynamic_cast<Fp8MoEMethod*>(method.get())) name = "Fp8MoEMethod";
+    // Upstream selects the block FP8 TRT-LLM runner inside Fp8MoEMethod.
+    else if (dynamic_cast<Fp8BlockFlashinferTrtllmMoEMethod*>(method.get())) name = "Fp8MoEMethod";
     else if (dynamic_cast<Mxfp4MarlinMoEMethod*>(method.get())) name = "Mxfp4MarlinMoEMethod";
     else if (dynamic_cast<Mxfp4FlashinferCutlassMoEMethod*>(method.get())) name = "Mxfp4FlashinferCutlassMoEMethod";
     else if (dynamic_cast<Mxfp4HummingMoEMethod*>(method.get())) name = "Mxfp4HummingMoEMethod";

@@ -7,7 +7,6 @@
     ],
     "build_cpus": "0-63",
     "models": {
-      "qwen3_5": "~/models/Qwen/Qwen3.8-27B",
       "qwen4_exp": "~/models/Qwen/Qwen3.8-Flash-Next-FP8",
       "deepseek_v4": "~/models/deepseek-ai/DeepSeek-V4-Flash-0731",
       "deepseek_v41": "~/models/deepseek-ai/DeepSeek-V4.1-Flash-1017",
@@ -119,7 +118,6 @@
     ],
     "build_cpus": "64-127",
     "models": {
-      "qwen3_5": "~/models/Qwen/Qwen3.8-27B",
       "qwen4_exp": "~/models/Qwen/Qwen3.8-Flash-Next-FP8",
       "deepseek_v4": "~/models/deepseek-ai/DeepSeek-V4-Flash-0731",
       "deepseek_v41": "~/models/deepseek-ai/DeepSeek-V4.1-Flash-1017",

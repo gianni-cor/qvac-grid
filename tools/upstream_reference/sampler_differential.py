@@ -249,7 +249,10 @@ def main() -> int:
     parser.add_argument("--manifest", required=True, type=Path)
     parser.add_argument("--vocab", type=int, default=151936)
     parser.add_argument("--seed", type=int, default=20261013)
-    parser.add_argument("--skip-flashinfer", action="store_true",
+    selection = parser.add_mutually_exclusive_group()
+    selection.add_argument("--only-flashinfer", action="store_true",
+                           help="compare filtered FlashInfer draws and TP renormalization")
+    selection.add_argument("--skip-flashinfer", action="store_true",
                         help="leave out cases needing the package's FlashInfer sampling module")
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()
@@ -271,6 +274,10 @@ def main() -> int:
             extra["name"] += "_tp2"
             extra["tp_size"] = 2
             cases.append(extra)
+    if args.only_flashinfer:
+        cases = [case for case in cases if case["name"].startswith("flashinfer_")]
+        if not cases:
+            raise RuntimeError("no FlashInfer cases selected")
     expected = {}
     for case in cases:
         generator = torch.Generator().manual_seed(rng.randrange(2**31))

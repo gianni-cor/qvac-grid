@@ -53,10 +53,11 @@
   "sm120-greedy": {
     "cuda_arch": "120a",
     "serial": true,
-    "description": "TP1 eager/graph greedy replay against the recorded SM120 GPU-specific reference; qualification pending",
+    "description": "TP1 eager/graph greedy replay against a supplied SM120 GPU-specific reference; qualification pending",
     "required_environment": [
       "QVAC_GRID_TEST_ARTIFACTS",
-      "QVAC_GRID_TEST_QWEN3_5_MODEL"
+      "QVAC_GRID_TEST_QWEN3_5_MODEL",
+      "QVAC_GRID_TEST_QWEN3_5_TP1_PROBE"
     ],
     "tests": [
       "qvac_grid_qwen3_5_greedy_smoke",

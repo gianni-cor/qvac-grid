@@ -4,7 +4,7 @@ For a first launch, check [supported models and GPUs](../README.md#supported-mod
 and choose a Docker example for your hardware.
 
 - [Serve DeepSeek V4.1 Flash on eight H100s](../README.md#quick-start)
-- [Serve Qwen3.8-27B on two H100s](BUILD.md#quick-start-h100-with-docker)
+- [Serve GLM-5.3-Flash on four H100s](BUILD.md#quick-start-h100-with-docker)
 
 | Task | Guide |
 |---|---|

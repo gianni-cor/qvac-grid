@@ -10,9 +10,20 @@ def adapt(text, name):
     text = re.sub(r'(?:tvm::)?ffi::Tensor::FromEnvAlloc\((?:::)?TVMFFIEnvTensorAlloc, ', 'grid_kernel::allocate_tensor(', text)
     text = text.replace('Tensor::FromEnvAlloc(::TVMFFIEnvTensorAlloc, ', 'grid_kernel::allocate_tensor(')
     text = re.sub(r'(?:::)?TVMFFIEnvGetStream\([^()]*\)', 'grid_kernel::current.stream', text)
+    text = text.replace('TVM_FFI_THROW(', 'GRID_THROW(')
     text = text.replace('tvm::ffi', 'grid_kernel').replace('TVM_FFI_DLL_EXPORT_TYPED_FUNC', 'QVAC_GRID_EXPORT')
     text = text.replace('TVM_FFI_ICHECK', 'GRID_CHECK').replace('TVM_FFI_LOG_AND_THROW', 'GRID_THROW')
     text = text.replace("TVM_FFI_CHECK(", "GRID_TYPED_CHECK(").replace("Array(plan_info.ToVector())", "Array<int64_t>(plan_info.ToVector())")
+    if name == 'batch_prefill_sm90_jit_binding.cu':
+        text = text.replace('QVAC_GRID_EXPORT(', 'QVAC_GRID_EXPORT(fa3_')
+    if name == 'flashinfer_quantization_binding.cu':
+        # Only the two packed-mask operations are declared in the manifest.
+        text = text.split('QVAC_GRID_EXPORT(per_token_group_quant_8bit,')[0]
+    if name == 'batch_prefill.cu':
+        text = text.replace('Array(workspace_sizes)', 'Array<int64_t>(workspace_sizes)')
+    if name == 'batch_prefill_jit_binding.cu':
+        # The MLA module also exports a plan entry point.
+        text = text.replace('QVAC_GRID_EXPORT(plan,', 'QVAC_GRID_EXPORT(prefill_plan,')
     if name == 'ffi.h':
         # The upstream from_blob helper hands a stack descriptor to TVM.
         # Native owning tensors require a descriptor that outlives the call.
@@ -77,10 +88,30 @@ def main():
     emit(args.flashinfer / 'data/csrc/topk_transform_checks.h', 'flashinfer/topk_transform_checks.h')
     fast = 'flashinfer/fast_topk_clusters_exact.cuh'
     emit(args.flashinfer / 'data/include' / fast, 'flashinfer/' + fast)
-    for unit in ('topk', 'cub_topk', 'flashinfer_topk_binding', 'flashinfer_fast_topk_clusters_binding',
+    from native_prefill import render_prefill
+    from native_codegen import read_spec, positive
+    spec = read_spec(root / 'kernels/specs' / args.target.name, 'flashinfer.json')
+    bindings = []
+    for operation, entries in spec.items():
+        for entry, symbol in entries.items():
+            if not all(re.fullmatch(r'[A-Za-z_]\w*', key) for key in (operation, entry, symbol)):
+                raise ValueError(f"invalid native FlashInfer binding: {operation}/{entry}")
+            bindings.append(f"GRID_FLASHINFER_BINDING({operation}, {entry}, {symbol})\n")
+    write(args.out / 'flashinfer/native_entries.inc', ''.join(bindings))
+    # FA2 and FA3 use different parameter layouts for the same head size.
+    primary, = [name for name in spec if re.fullmatch(r'batch_prefill_bf16_bf16_hd[0-9]+', name)]
+    if primary + '_fa3' not in spec:
+        raise ValueError(f'missing FA3 counterpart for {primary}')
+    render_prefill(args.flashinfer / 'data/csrc', args.out / 'flashinfer',
+                   positive(int(primary.rsplit('hd', 1)[1])))
+    emit(args.flashinfer / 'data/csrc/batch_prefill_paged.cuh', 'flashinfer/batch_prefill_paged.cuh')
+    for unit in ('batch_prefill_sm90', 'batch_prefill_sm90_jit_binding',
+                 'cascade', 'flashinfer_cascade_binding', 'quantization', 'flashinfer_quantization_binding',
+                 'batch_prefill', 'batch_prefill_jit_binding', 'topk', 'cub_topk', 'flashinfer_topk_binding', 'flashinfer_fast_topk_clusters_binding',
                  'batch_mla_sm90_binding', 'batch_mla_sm90_plan', 'batch_mla_sm90_run',
+                 'sampling', 'renorm', 'flashinfer_sampling_binding', 'sampling_utils',
                  'trtllm_allreduce', 'trtllm_allreduce_fusion', 'tvm_ffi_utils'):
-        name = unit + ('.h' if unit == 'tvm_ffi_utils' else '.cu')
+        name = unit + ('.h' if unit.endswith('_utils') else '.cu')
         emit(args.flashinfer / 'data/csrc' / name, 'flashinfer/' + name)
 
 

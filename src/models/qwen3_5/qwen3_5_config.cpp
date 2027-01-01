@@ -2,6 +2,7 @@
 
 #include "qvac_grid/utils/json.h"
 
+#include <algorithm>
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
@@ -89,6 +90,20 @@ Qwen3_5TextConfig Qwen3_5TextConfig::from_model_directory(
   // flat.
   const json::Value* nested = find(root, "text_config");
   const auto& text = nested ? nested->object() : root;
+
+  // BF16 and quantized exports have the same topology. Match the config,
+  // independent of directory name, quantization and serving flags.
+  static const auto exclusions = json::parse(
+#include "qwen3_5_exclusions.inc"
+  );
+  for (const auto& layout : exclusions.array()) {
+    const auto& dimensions = layout.at("text_config").object();
+    if (!dimensions.empty() && std::all_of(dimensions.begin(), dimensions.end(), [&](const auto& field) {
+          const auto* actual = find(text, field.first);
+          return actual && actual->integer() == field.second.integer();
+        }))
+      throw std::invalid_argument("Unsupported checkpoint layout: " + layout.at("checkpoint").string());
+  }
 
   read(text, "vocab_size", config.vocab_size);
   read(text, "hidden_size", config.hidden_size);

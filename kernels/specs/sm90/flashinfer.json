@@ -1,0 +1,49 @@
+{
+  "sampling": {
+    "chain_speculative_sampling": "chain_speculative_sampling",
+    "min_p_sampling_from_probs": "min_p_sampling_from_probs",
+    "sampling_from_logits": "sampling_from_logits",
+    "sampling_from_probs": "sampling_from_probs",
+    "softmax": "softmax",
+    "top_k_mask_logits": "top_k_mask_logits",
+    "top_k_renorm_probs": "top_k_renorm_probs",
+    "top_k_sampling_from_probs": "top_k_sampling_from_probs",
+    "top_k_top_p_sampling_from_probs": "top_k_top_p_sampling_from_probs",
+    "top_p_renorm_probs": "top_p_renorm_probs",
+    "top_p_sampling_from_probs": "top_p_sampling_from_probs"
+  },
+  "batch_prefill_bf16_bf16_hd256": {
+    "workspace_size": "workspace_size",
+    "plan": "prefill_plan",
+    "paged_run": "paged_run",
+    "ragged_run": "ragged_run"
+  },
+  "batch_prefill_bf16_bf16_hd256_fa3": {
+    "plan": "fa3_plan",
+    "paged_run": "fa3_paged_run",
+    "ragged_run": "fa3_ragged_run"
+  },
+  "quantization": {
+    "packbits": "packbits",
+    "segment_packbits": "segment_packbits"
+  },
+  "cascade": {
+    "merge_state": "merge_state"
+  },
+  "topk": {
+    "radix_topk": "radix_topk",
+    "radix_topk_page_table_transform": "radix_topk_page_table_transform",
+    "radix_topk_ragged_transform": "radix_topk_ragged_transform",
+    "can_implement_filtered_topk": "can_implement_filtered_topk"
+  },
+  "batch_mla_bf16_e4m3_nope_hd512": {
+    "plan": "plan",
+    "run": "run"
+  },
+  "trtllm_comm": {
+    "trtllm_allreduce_fusion": "trtllm_allreduce_fusion",
+    "trtllm_lamport_initialize": "trtllm_lamport_initialize",
+    "trtllm_lamport_initialize_all": "trtllm_lamport_initialize_all",
+    "trtllm_custom_all_reduce": "trtllm_custom_all_reduce"
+  }
+}

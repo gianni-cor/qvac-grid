@@ -642,9 +642,10 @@ with open(os.environ['QVAC_TEST_BUILD_LOG'], 'a') as f:
         self.assertEqual(profile['glm5_next']['upstream_launches'], 10)
         self.assertEqual(profile['glm5_next']['candidate_repeats'], 3)
         self.assertTrue(profile['glm5_next']['parity_pass_rate'])
-        for name in ('qwen3_5', 'qwen4_exp'):
-            self.assertEqual(gate.candidate_launches(SimpleNamespace(), profile[name]), 1)
-            self.assertFalse(profile[name].get('parity_pass_rate',False))
+        self.assertNotIn('qwen3_5', profile)
+        self.assertNotIn('qwen3_5_nextn', profile)
+        self.assertEqual(gate.candidate_launches(SimpleNamespace(), profile['qwen4_exp']), 1)
+        self.assertFalse(profile['qwen4_exp'].get('parity_pass_rate',False))
 
     def test_logprob_json_number_encoding(self):
         from gate import parity_distance, parity_references
@@ -1244,7 +1245,7 @@ with open(os.environ['QVAC_TEST_BUILD_LOG'], 'a') as f:
                 qwen=g.environment(Path(directory),[0,1],profiles['qwen4_exp'])
                 self.assertEqual(qwen['QVAC_GRID_STARTUP_TIMEOUT_MS'],'3600000')
                 self.assertEqual(qwen['CUDA_VISIBLE_DEVICES'],'0,1')
-                self.assertNotIn('QVAC_GRID_STARTUP_TIMEOUT_MS',g.environment(Path(directory),[2],profiles['qwen3_5']))
+                self.assertNotIn('QVAC_GRID_STARTUP_TIMEOUT_MS',g.environment(Path(directory),[2],profiles['deepseek_v4']))
         finally: scratch.rmdir()
 
     def test_performance_noise_and_regression(self):

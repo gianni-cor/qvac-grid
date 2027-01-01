@@ -9,6 +9,25 @@ cmake --build --preset release-sm90 --target qvac_grid_server
 ctest --test-dir build-release-sm90 -R '^qvac_grid_native_linkage$' -V
 ```
 
+## Audit native kernel coverage
+
+After building the server, run the following check on the build host.
+It needs `nm` and Python and runs without a GPU.
+
+```bash
+ctest --test-dir build-release-sm90 -R '^qvac_grid_native_coverage$' -V
+```
+
+The check compares each package's FlashInfer entries with
+[the SM90 dispatch table](specs/sm90/flashinfer.json) and symbols in the
+runtime archive. It fails on unresolved linked symbols or missing required
+bindings. Read `build-release-sm90/native-coverage.json` for the other
+missing bindings by package, explicit errors and potential callers of
+unsupported dispatchers. A call site may require a particular flag, dtype
+or shape. Static searches can miss indirect calls and cannot establish
+whether a particular model runs. Use [the HTTP smoke matrix](../tools/benchmark/README.md#native-http-smoke-matrix)
+to exercise a deployed configuration.
+
 ## Pinned inputs
 
 [Source pins](../cmake/QvacGridDependencies.cmake) and the

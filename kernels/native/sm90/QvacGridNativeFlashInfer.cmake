@@ -1,6 +1,14 @@
 # Native FlashInfer 0.7.4. Use the installed CUDA source tree only.
 set(fi_data "${QVAC_GRID_FLASHINFER_ROOT}/data")
-foreach(unit IN ITEMS topk cub_topk flashinfer_topk_binding
+foreach(unit IN ITEMS sampling renorm flashinfer_sampling_binding
+    cascade flashinfer_cascade_binding quantization flashinfer_quantization_binding
+    batch_prefill_sm90 batch_prefill_sm90_jit_binding
+    batch_prefill_paged_sm90_0 batch_prefill_paged_sm90_1 batch_prefill_paged_sm90_2 batch_prefill_paged_sm90_3
+    batch_prefill_ragged_sm90_0 batch_prefill_ragged_sm90_1 batch_prefill_ragged_sm90_2 batch_prefill_ragged_sm90_3
+    batch_prefill batch_prefill_jit_binding
+    batch_prefill_paged_0 batch_prefill_paged_1 batch_prefill_paged_2 batch_prefill_paged_3
+    batch_prefill_ragged_0 batch_prefill_ragged_1 batch_prefill_ragged_2 batch_prefill_ragged_3
+    topk cub_topk flashinfer_topk_binding
     flashinfer_fast_topk_clusters_binding batch_mla_sm90_binding
     batch_mla_sm90_plan batch_mla_sm90_run)
   set(obj "${CMAKE_CURRENT_BINARY_DIR}/native_${unit}.o")

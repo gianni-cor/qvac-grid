@@ -23,13 +23,13 @@ cmake --install build-release-sm90 --prefix "$PWD/install"
 | `share/qvac-grid/` | License and notices, including kernel attribution |
 
 Keep the directory layout, including `_shared/`. Use a clean prefix to
-avoid retaining binaries from another build. Example for two H100s
+avoid retaining binaries from another build. Example for four H100s
 
 ```bash
 PREFIX="$PWD/install"
 CUDA_DISABLE_PTX_JIT=1 "$PREFIX/bin/qvac_grid_server" \
   --artifacts "$PREFIX/lib/qvac-grid/sm90" \
-  --model /path/to/Qwen3.8-27B --tp-size 2 --port 30000
+  --model /path/to/GLM-5.3-Flash-NVFP4 --tp-size 4 --disable-radix-cache --speculative-algorithm none --port 30000
 ```
 
 ### Linked and loaded libraries

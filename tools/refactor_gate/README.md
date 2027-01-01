@@ -116,17 +116,13 @@ The model profile file (`--profiles`) defines each comparable launch.
 
 | File | Contents |
 |---|---|
-| `profiles.json` | Default profiles `qwen3_5` (TP1, TP2), `qwen4_exp` (TP2), `deepseek_v4` (TP4), `glm5_next` (TP4) and `deepseek_v41` (TP8), the NEXTN variants `qwen3_5_nextn`, `qwen4_exp_nextn` and `glm5_next_nextn`, and the DSpark variant `deepseek_v41_dspark` |
+| `profiles.json` | Default profiles `qwen4_exp` (TP2), `deepseek_v4` (TP4), `glm5_next` (TP4) and `deepseek_v41` (TP8), the NEXTN variants `qwen4_exp_nextn` and `glm5_next_nextn`, and the DSpark variant `deepseek_v41_dspark` |
 | `profiles-b300-nextn.json` | GLM-5.3-Flash TP2 NEXTN for an SM10x host, with no backend, cache or graph flags, so each server selects its own |
 | `profiles-b300-v41.json` | DeepSeek V4.1 Flash TP4 on B300 (`--models deepseek_v41` or `deepseek_v41_dspark`) with the `deepseek_v4` gate flags; the host profile needs a `deepseek_v41` checkpoint and four GPUs |
 
 The QVAC Grid launches of `profiles.json` pass `--disable-model-defaults`, so
-both sides use only the profile's flags. The Qwen3.5 NEXTN profile sets
-`--mem-fraction-static 0.90` on both sides: the reference server counts the
-draft weights before sizing the KV cache, and its automatic fraction leaves
-no usable TP1 cache for this checkpoint on H100. The Qwen4Exp profiles set
-`QVAC_GRID_STARTUP_TIMEOUT_MS=3600000` for cold compile-sidecar
-compilation; it changes no results or timed requests. A custom DeepSeek V4
+both sides use only the profile's flags. The Qwen4Exp profiles set
+`QVAC_GRID_STARTUP_TIMEOUT_MS=3600000` for cold startup. A custom DeepSeek V4
 DSpark profile keeps the `parity_pass_rate`, `upstream_launches` and
 `candidate_repeats` entries of `deepseek_v4` and adds matched speculative
 flags on both sides.
@@ -167,7 +163,7 @@ range of cache indexes without changing the key, so disjoint ranges on
 separate GPU groups and ports can be collected concurrently:
 
 ```sh
-python3 tools/refactor_gate/gate.py --upstream-only --models qwen3_5 --tp 1 \
+python3 tools/refactor_gate/gate.py --upstream-only --models qwen4_exp --tp 2 \
   --gpus "$CLAIMED_GPUS" --host-profile <profile> \
   --exact-profiles \
   --upstream-revision "$UPSTREAM_REVISION" \
@@ -390,7 +386,6 @@ port):
 
 ```json
 [
-  {"host": "<profile-1>", "model": "qwen3_5", "tp": 1, "gpus": [0], "cpus": "64-79", "port": 31940},
   {"host": "<profile-1>", "model": "qwen4_exp", "tp": 2, "gpus": [1, 2], "cpus": "80-95", "port": 31950},
   {"host": "<profile-2>", "model": "deepseek_v4", "tp": 4, "gpus": [0, 1, 2, 3], "cpus": "64-127", "port": 31940}
 ]

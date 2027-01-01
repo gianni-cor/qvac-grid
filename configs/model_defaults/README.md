@@ -167,7 +167,6 @@ The server logs each applied value as `model defaults <file>:<id>
 
 | File | Entries |
 |---|---|
-| `qwen3_5.json` | Qwen3.8-27B ModelOpt mixed NVFP4 on DGX Spark (GB10) TP1 and H100 80GB TP1 (NEXTN, FP8 KV, four requests) and RTX 5090 TP1/TP2 (NEXTN, FP8 KV, eager prefill). BF16 on H100 80GB TP1/TP2 uses NEXTN with [ReplaySSM](../../docs/ARCHITECTURE.md#replayssm-verify) spec-verify. |
 | `qwen4_exp.json` | Qwen3.8-Flash-Next (Qwen4Exp) FP8 and ModelOpt mixed NVFP4 on H100 80GB, TP2 (context 131072, memory fraction and Mamba/KV ratio, fused hyperconnection up projection and gate mix, and fused combine, norm and next gate; `--disable-fused-hc-up-mix` selects the GEMM and mean kernel, `--disable-fused-hc-combine-gate` the combine and norm kernels). NVFP4 also runs Humming routed experts, the Triton MoE for the block-FP8 MTP draft experts and split-K QSA decode; `--moe-runner-backend marlin` selects Marlin, `--speculative-moe-runner-backend` overrides the draft runner and `--disable-split-k-qsa-decode` selects the compacting FlashAttention-4 decode |
 | `glm5_next.json` | GLM-5.3-Flash NVFP4 on H100 80GB, DP4/EP4 and DP8/EP8 (Humming routed experts, Marlin dense FP4 linears, DFlash2 width eight, FP8 target and draft KV); GLM-5.3-Flash NVFP4 and block FP8 on B300, DP4/EP4 and DP8/EP8 (DFLASH, ReplaySSM KDA verify, prefill delayer) |
 | `deepseek_v4.json` | DeepSeek V4 FP8 on H100 80GB, TP4 (DSpark, Marlin MoE, breakable prefill graphs) |

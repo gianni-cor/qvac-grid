@@ -49,87 +49,12 @@ int main() {
   struct Cleanup { std::filesystem::path p; ~Cleanup() { std::filesystem::remove_all(p); } } cleanup{root};
   try {
     const auto shipped = load_model_defaults(QVAC_GRID_MODEL_DEFAULTS_DIR);
-    // Shipped Qwen3.5 BF16 H100 TP1/TP2 entries default the ReplaySSM spec ring
-    // on (resolution withdraws it without a linear-chain NEXTN/DFLASH verify).
     for (std::size_t tp : {1, 2}) {
-      for (const std::string method : {"", "fp8"}) {
+      for (const std::string method : {"", "modelopt", "fp8"}) {
         auto s = parse(); s.tp_size = tp;
         apply_model_defaults(s, model("Qwen3_5ForConditionalGeneration", "qwen3_5", method),
             std::vector<ModelDefaultsGpu>(tp, {9, 0, "NVIDIA H100 80GB HBM3", 85000000000}), shipped);
-        require(s.enable_linear_replayssm_spec == method.empty() &&
-                s.applied_model_defaults.object().contains("--enable-linear-replayssm-spec") == method.empty(),
-                "shipped Qwen3.5 H100 ReplaySSM default");
-        // BF16 TP1/TP2 select static NEXTN 3/1/4 and Mamba/KV ratio 2.5; TP1
-        // also uses fraction .90.
-        if (method.empty())
-          require(s.speculative_algorithm == "NEXTN" && s.speculative_num_steps == 3 &&
-                      s.speculative_eagle_topk == 1 && s.speculative_num_draft_tokens == 4 &&
-                      !s.speculative_adaptive &&
-                      !s.applied_model_defaults.object().contains("--speculative-adaptive") &&
-                      s.mamba_full_memory_ratio == 2.5 &&
-                      (tp == 1 ? s.mem_fraction_static == 0.9 : s.max_total_tokens == 262144),
-                  "shipped Qwen3.5 H100 NEXTN steps policy");
-        else
-          require(s.speculative_algorithm.empty(), "shipped Qwen3.5 H100 entries matched FP8");
-      }
-    }
-    {
-      auto s = parse({"--disable-model-defaults"});
-      apply_model_defaults(s, model("Qwen3_5ForConditionalGeneration", "qwen3_5"),
-          std::vector<ModelDefaultsGpu>(2, {9, 0, "NVIDIA H100 80GB HBM3", 85000000000}), shipped);
-      require(s.speculative_algorithm.empty() && !s.enable_linear_replayssm_spec &&
-              s.applied_model_defaults.object().empty(), "--disable-model-defaults kept the Qwen3.5 TP2 entry");
-      s = parse({"--speculative-adaptive"});
-      apply_model_defaults(s, model("Qwen3_5ForConditionalGeneration", "qwen3_5"),
-          std::vector<ModelDefaultsGpu>(2, {9, 0, "NVIDIA H100 80GB HBM3", 85000000000}), shipped);
-      require(s.speculative_adaptive && s.speculative_algorithm == "NEXTN", "explicit --speculative-adaptive lost precedence");
-    }
-    // Shipped RTX 5090 mixed NVFP4 entries: NEXTN 3/1/4, FP8 KV and eager
-    // prefill; one request with a 180224-token context at TP1, four at TP2.
-    for (std::size_t tp : {1, 2}) {
-      auto m = model("Qwen3_5ForConditionalGeneration", "qwen3_5", "modelopt");
-      m.quantization_config = json::parse("{\"quant_method\":\"modelopt\",\"quant_algo\":\"MIXED_PRECISION\","
-          "\"config_groups\":{\"group_1\":{\"weights\":{\"num_bits\":4,\"type\":\"float\",\"group_size\":16}}}}");
-      auto s = parse(); s.tp_size = tp;
-      apply_model_defaults(s, m, std::vector<ModelDefaultsGpu>(tp, {12, 0, "NVIDIA GeForce RTX 5090", 34190917632}), shipped);
-      require(s.kv_cache_dtype == "fp8_e4m3" && s.speculative_algorithm == "NEXTN" &&
-                  s.speculative_num_steps == 3 && s.speculative_eagle_topk == 1 &&
-                  s.speculative_num_draft_tokens == 4 && s.cuda_graph_backend_prefill == "disabled" &&
-                  s.disable_prefill_cuda_graph &&
-                  (tp == 1 ? s.mem_fraction_static == 0.915 && s.context_length == 180224 &&
-                                 s.max_running_requests == 1 && s.max_mamba_cache_size == 5
-                           : s.mem_fraction_static == 0.92 && s.context_length == 0 &&
-                                 s.max_running_requests == 4 && s.max_mamba_cache_size == 20),
-              "shipped RTX 5090 TP1/TP2 values");
-
-      s = parse(); s.tp_size = tp;
-      apply_model_defaults(s, m, std::vector<ModelDefaultsGpu>(tp, {12, 1, "NVIDIA GB10", 128000000000}), shipped);
-      if (tp == 1) {
-        require(s.kv_cache_dtype == "fp8_e4m3" && s.speculative_algorithm == "NEXTN" &&
-                    s.speculative_num_steps == 3 && s.speculative_eagle_topk == 1 &&
-                    s.speculative_num_draft_tokens == 4 && s.mem_fraction_static == 0.799 &&
-                    s.max_running_requests == 4 && s.max_mamba_cache_size == 20 &&
-                    s.context_length == 0 && !s.disable_prefill_cuda_graph,
-                "shipped DGX Spark (GB10) TP1 values");
-      } else {
-        require(s.applied_model_defaults.object().empty(), "DGX Spark (GB10) TP1 entry matched TP2");
-      }
-
-      // H100 80GB TP1: four full contexts with NEXTN, FP8 KV and 20 recurrent
-      // slots; the BF16 H100 entries (ReplaySSM) must not match the NVFP4 model.
-      s = parse(); s.tp_size = tp;
-      apply_model_defaults(s, m, std::vector<ModelDefaultsGpu>(tp, {9, 0, "NVIDIA H100 80GB HBM3", 85000000000}), shipped);
-      if (tp == 1) {
-        require(s.kv_cache_dtype == "fp8_e4m3" && s.speculative_algorithm == "NEXTN" &&
-                    s.speculative_num_steps == 3 && s.speculative_eagle_topk == 1 &&
-                    s.speculative_num_draft_tokens == 4 && s.mem_fraction_static == 0.94 &&
-                    s.max_running_requests == 4 && s.max_mamba_cache_size == 20 &&
-                    s.context_length == 0 && !s.enable_linear_replayssm_spec &&
-                    s.mamba_full_memory_ratio != 2.5 &&
-                    s.applied_model_defaults.object().size() == 8,
-                "shipped H100 NVFP4 TP1 values");
-      } else {
-        require(s.applied_model_defaults.object().empty(), "H100 NVFP4 TP1 entry matched TP2");
+        require(s.applied_model_defaults.object().empty(), "unexpected dense Qwen defaults");
       }
     }
     for (std::size_t n : {4, 8}) {

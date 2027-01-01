@@ -199,6 +199,14 @@ foreach(dir IN LISTS TORCH_INCLUDE_DIRS)
   list(APPEND kernel_includes "-I${dir}")
 endforeach()
 file(GLOB_RECURSE binding_sources CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/kernels/csrc/qvac_grid/*.cuh"
+  "${PROJECT_SOURCE_DIR}/tools/aot/native_prefill.py"
+  "${PROJECT_SOURCE_DIR}/kernels/specs/${QVAC_GRID_ARTIFACT_TARGET}/flashinfer.json"
+  "${QVAC_GRID_FLASHINFER_ROOT}/data/csrc/batch_prefill*"
+  "${QVAC_GRID_FLASHINFER_ROOT}/data/csrc/*cascade*.cu"
+  "${QVAC_GRID_FLASHINFER_ROOT}/data/csrc/*quantization*.cu"
+  "${QVAC_GRID_FLASHINFER_ROOT}/data/csrc/*sampling*.cu"
+  "${QVAC_GRID_FLASHINFER_ROOT}/data/csrc/sampling_utils.h"
+  "${QVAC_GRID_FLASHINFER_ROOT}/data/csrc/renorm.cu"
   "${QVAC_GRID_FLASHINFER_ROOT}/data/csrc/*topk*.cu"
   "${QVAC_GRID_FLASHINFER_ROOT}/data/csrc/batch_mla_sm90*.cu"
   "${QVAC_GRID_FLASHINFER_ROOT}/data/csrc/trtllm_allreduce*.cu")
@@ -260,6 +268,14 @@ target_include_directories(qvac_grid_stop_regex PUBLIC include PRIVATE
   "${QVAC_GRID_PCRE2_INCLUDE_DIR}" "${QVAC_GRID_UNISTRING_INCLUDE_DIR}")
 target_link_libraries(qvac_grid_stop_regex PUBLIC "${QVAC_GRID_PCRE2_LIBRARY}" "${QVAC_GRID_UNISTRING_LIBRARY}")
 
+# Checkpoint variants can share an architecture and lack a stable name in config.json.
+set(qwen_layouts "${PROJECT_SOURCE_DIR}/registry/qwen3_5_exclusions.json")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${qwen_layouts}")
+file(READ "${qwen_layouts}" exclusions)
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/qwen3_5_exclusions.inc"
+  CONTENT [=[R"json(@exclusions@)json"]=] @ONLY)
+set_source_files_properties(src/models/qwen3_5/qwen3_5_config.cpp PROPERTIES
+  INCLUDE_DIRECTORIES "${CMAKE_CURRENT_BINARY_DIR}")
 add_library(qvac_grid_checkpoint STATIC
   src/model_loader/checkpoint.cpp
   src/model_loader/generation_config.cpp

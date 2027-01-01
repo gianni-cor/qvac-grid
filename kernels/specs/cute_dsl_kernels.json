@@ -502,35 +502,6 @@
       "note": "GemmaRMSNorm on RTX 5090: sgl_kernel.gemma_(fused_add_)rmsnorm -> flashinfer.norm CuTe DSL path with weight_bias=1.0, enable_pdl=device_support_pdl()=True, sm_version=120"
     },
     {
-      "id": "kda_qwen3x_nvfp4_gemm_m9_k17408_n5120",
-      "package": "qwen3_5",
-      "targets": [
-        "sm120"
-      ],
-      "recipe": "kda_qwen3x_nvfp4_gemm",
-      "source": "python/sglang/kernels/kda_kernels/qwen3x_nvfp4_gemm_sm120.py",
-      "output": "libqvac_grid_kda_qwen3x_nvfp4_gemm_m9_k17408_n5120_sm120a.so",
-      "dependencies": {
-        "nvidia-cutlass-dsl": "4.8.0",
-        "apache-tvm-ffi": "0.1.11"
-      },
-      "parameters": {
-        "sf_m": 1,
-        "sf_n": 40,
-        "sf_k": 68,
-        "direct_scheduler": true,
-        "m1_epilogue": false,
-        "cache_policy": true,
-        "function_name": "kda_qwen3x_nvfp4_gemm_m9_k17408_n5120"
-      },
-      "symbols": [
-        "__tvm_ffi_kda_qwen3x_nvfp4_gemm_m9_k17408_n5120"
-      ],
-      "legacy_files": [],
-      "requires_gpu": true,
-      "note": "modelopt_quant.fp4_gemm -> try_qwen3x_nvfp4_gemm on compute capability 12.0: of its _SUPPORTED_SHAPES only (M=9, K=17408, N=5120), the dense MLP down_proj, occurs in Qwen3.8-27B (sf_m=ceil(9/128), sf_n=ceil(5120/128), sf_k=ceil(17408/16/4); direct_scheduler: N < K; cache_policy: M in (1, 9))"
-    },
-    {
       "id": "flashinfer_gdn_mtp",
       "package": "qwen4_exp",
       "recipe": "flashinfer_gdn_mtp",

@@ -11,7 +11,7 @@ For tests without CUDA or a checkpoint, skip to [local CI](#local-ci-and-parser-
 
 ## Quick start: H100 with Docker
 
-This example runs BF16 Qwen3.8-27B on two H100s. You need x86_64 Linux,
+This example runs GLM-5.3-Flash NVFP4 on four H100s. You need x86_64 Linux,
 Docker, the NVIDIA Container Toolkit, a CUDA 13.0-compatible driver and
 network access. Replace the checkpoint path with a directory containing
 the config, tokenizer and safetensors.
@@ -23,7 +23,7 @@ git clone https://github.com/tetherto/qvac-grid.git
 cd qvac-grid
 docker build -f docker/build.Dockerfile -t qvac-grid-build .
 docker run --rm -it --gpus all -p 127.0.0.1:30000:30000 \
-  -v "$PWD:/src" -v "/absolute/path/to/Qwen3.8-27B:/model:ro" \
+  -v "$PWD:/src" -v "/absolute/path/to/GLM-5.3-Flash-NVFP4:/model:ro" \
   -v qvac-grid-cache:/root/.cache -w /src qvac-grid-build bash
 ```
 
@@ -32,15 +32,11 @@ In the container, build the packages and server, then launch it.
 ```bash
 cmake --preset release-sm90
 cmake --build --preset release-sm90 --target qvac_grid_server
-CUDA_VISIBLE_DEVICES=0,1 \
+CUDA_VISIBLE_DEVICES=0,1,2,3 CUDA_DISABLE_PTX_JIT=1 \
 ./build-release-sm90/qvac_grid_server \
   --model /model --artifacts ./build-release-sm90/artifacts \
-  --tp-size 2 --disable-model-defaults --disable-radix-cache \
-  --attention-backend fa3 --linear-attn-prefill-backend flashinfer \
-  --cuda-graph-backend-prefill disabled --cuda-graph-bs-decode 1 2 4 8 \
-  --cuda-graph-max-bs-decode 8 --max-running-requests 8 \
-  --mem-fraction-static 0.75 --max-total-tokens 16384 --context-length 8192 \
-  --chunked-prefill-size 4096 --max-mamba-cache-size 48 --host 0.0.0.0 --port 30000
+  --tp-size 4 --disable-radix-cache --speculative-algorithm none \
+  --host 0.0.0.0 --port 30000
 ```
 
 Once you see `QVAC Grid server listening`, send a request
@@ -67,6 +63,7 @@ are pinned in `cmake/QvacGridDependencies.cmake`.
 | PNG and JPEG | System packages `libpng-dev libjpeg-turbo8-dev`; CMake's standard package-root overrides apply |
 | BLAKE3 C library 1.8.2 | Fetched by CMake from the SHA-256-pinned BLAKE3 release archive |
 | CUDA 13.0 toolkit | The image's base, or NVIDIA's installer |
+| Jinja2 and MarkupSafe | Build-only dependencies pinned in [the build lock](../docker/requirements-build.lock). CMake uses them to render FlashInfer prefill templates. |
 | LibTorch, NCCL, XGrammar and native libraries | Python 3.12 distributions in `docker/requirements-build.lock`, installed with dependency resolution disabled |
 | DeepGEMM 0.2.8, Humming 0.1.18, FlashInfer 0.7.4 | [Hash-verified C++ and CUDA inputs](../docker/kernel_sources.py) extracted directly from release archives |
 | XGrammar C++ headers | The xgrammar 0.2.7 source archive (the wheel ships only the library) |

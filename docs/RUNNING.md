@@ -3,13 +3,10 @@
 If you still need a build, start with the [Docker quick start](BUILD.md#quick-start-h100-with-docker).
 Otherwise, check the [host requirements](#runtime-requirements) and choose a launch.
 
-Grid uses the PyTorch sampler. Leave `--sampling-backend` unset or choose
-`pytorch`. Some backend names in the model tables describe reference
-configurations. A requested backend must have a matching native implementation.
-In particular, the SM90a build lacks the FlashInfer sampler and Qwen's
-FlashInfer BF16 batch prefill with head dimension 256. For Qwen3.8-27B BF16,
-use the [plain decoding launch](#qwen35) with FA3 attention and FlashInfer
-linear-attention prefill.
+Grid uses PyTorch sampling by default. On SM90a, select
+`--sampling-backend flashinfer` for native top-k/top-p and min-p draws.
+Deterministic inference always selects PyTorch. Explicit seeds continue
+to use position-based draws. DSpark rejects min-p filtering.
 
 Grid supports regex and JSON Schema constraints. Ordinary
 and DFlash decoding support temperature, top-k, top-p and min-p filtering.
@@ -38,7 +35,6 @@ request order alongside any top-k logprobs.
 |---|---|
 | DeepSeek V4.1 Flash | [Eight H100s](#deepseek-v41-flash) |
 | GLM-5.3-Flash | [Four or eight H100s with a DFlash2 draft](#glm-53-flash) |
-| Qwen3.8-27B | [Qwen3.5 architecture on H100](#qwen35) |
 | Qwen3.8-Flash-Next | [Qwen4Exp on H100](#qwen4exp-qwen38-flash-next) |
 
 After [checking readiness](#launching), send a request through the
@@ -314,103 +310,11 @@ The catalog rejects tied matches, invalid values and unknown or forbidden
 keys. See the [resolution order](ARCHITECTURE.md#model-and-gpu-defaults)
 and the model sections for exact limits.
 
-## Qwen3.5
-
-Qwen3.8-27B uses the Qwen3.5 architecture (`Qwen3_5ForConditionalGeneration`
-or `Qwen3_5ForCausalLM`). Use a checkpoint with a vision tower for
-[images and video](#images-and-video).
-
-BF16 Qwen3.8-27B on two H100s:
-
-```bash
-CUDA_VISIBLE_DEVICES=0,1 CUDA_DISABLE_PTX_JIT=1 \
-./build-release-sm90/qvac_grid_server \
-  --model /path/to/Qwen3.8-27B \
-  --artifacts ./build-release-sm90/artifacts \
-  --tp-size 2 --disable-model-defaults --disable-radix-cache \
-  --attention-backend fa3 --linear-attn-prefill-backend flashinfer \
-  --cuda-graph-backend-prefill disabled --cuda-graph-bs-decode 1 2 4 8 \
-  --cuda-graph-max-bs-decode 8 --max-running-requests 8 \
-  --mem-fraction-static 0.75 --max-total-tokens 16384 --context-length 8192 \
-  --chunked-prefill-size 4096 --max-mamba-cache-size 48 --port 30000
-```
-
-The [BF16 H100 profiles](../configs/model_defaults/qwen3_5.json) enable
-NEXTN with ReplaySSM for TP1 and TP2. They set `--mamba-full-memory-ratio 2.5`.
-TP1 uses a 0.90 memory fraction. TP2 caps KV at 262,144 tokens.
-
-The native SM90a package lacks the fused QKVZBA split kernel requested
-by the TP1 BF16 NEXTN profile at startup. For plain decoding on one H100,
-use `--tp-size 1 --disable-model-defaults --attention-backend fa3`
-and `--linear-attn-prefill-backend flashinfer`. The two-GPU example above
-also disables the NEXTN profile.
-
-For NVFP4 on one H100 80GB HBM3, use `--tp-size 1`. The default
-profile uses FP8 KV, NEXTN, 262,144 tokens of context, four concurrent
-requests and a 0.94 static memory fraction.
-
-On H100, the MLP and LM head use Marlin W4A16 and the FP8 projections use
-FlashInfer. Other SM90 GPUs need their own [autotune tables](../kernels/BUILD.md#per-gpu-autotune-tables).
-
-### Defaults
-
-Unless overridden by a profile, the server uses the checkpoint's context
-and KV dtype, page size 1, `extra_buffer` recurrent caching and a tracking
-interval of 256. It selects FA3 on H100, Triton for linear decode and verify,
-and FlashInfer GDN prefill when supported.
-
-The GPU memory tier sets the prefill chunk (8,192 on GB10 or 4,096 on a
-32 GB GPU). After loading weights, the server sizes KV, recurrent state
-and draft scratch together. The recurrent pool limits the request count
-to `slots // 5`. Decode graph buckets follow that limit.
-
-### Accepted values
-
-| Flag | Accepted |
-|---|---|
-| `--kv-cache-dtype` | `auto`, `fp8_e4m3` |
-| `--page-size` | `1` |
-| `--attention-backend` | `auto`, `flashinfer`, `triton`, `fa3` |
-| `--prefill-attention-backend`, `--decode-attention-backend` | `flashinfer`, `triton`, `fa3` per phase |
-| `--linear-attn-backend`, `--linear-attn-decode-backend`, `--linear-attn-prefill-backend`, `--linear-attn-verify-backend` | `triton`, `flashinfer`; draft trees verify with Triton, and FlashInfer verify needs a FlashInfer decode or prefill kernel |
-| `--mamba-ssm-dtype` | `float32` |
-| `--mamba-radix-cache-strategy` | `auto`, `extra_buffer`, `no_buffer` (page size 1, non-overlap scheduling); `auto` picks `extra_buffer` with overlap scheduling and the Triton linear-attention backend, else `no_buffer`, which turns overlap off; `extra_buffer_lazy` is rejected |
-| `--max-mamba-cache-size` | any size; `--max-running-requests` is then capped to `size // 5` (`size` without the radix cache) |
-| `--enable-linear-replayssm-spec`, `--linear-replayssm-cache-len N` | off / 16; see [ReplaySSM](#replayssm-verify) |
-| `--fp4-gemm-backend` | `auto`, `marlin`, `flashinfer_cutlass`; `auto` selects Marlin W4A16 on H100 |
-| `--quantization` | `modelopt_mixed` |
-| `--sampling-backend` | `flashinfer`, `pytorch` |
-| `--tp-size` | any size that divides the checkpoint's head counts and MLP width |
-| `--enable-deterministic-inference` | yes |
-| `--enable-mixed-chunk` | rejected; with EAGLE or NEXTN speculative decoding it is turned off instead |
-
-Speculative decoding needs `flashinfer` or `fa3` for both attention phases,
-and `fa3` supports only top-k 1.
-
-`--kv-cache-dtype fp8_e4m3` stores the target's KV and the NEXTN draft's KV
-as FP8 E4M3 for any checkpoint. The K/V scales come from a
-checkpoint that quantizes its KV cache, and are 1.0 otherwise (for example
-`nvidia/Qwen3.8-27B-NVFP4`, whose ModelOpt config has no KV quantization).
-Pool sizes follow the FP8 element size for both. With `auto`, the target
-uses the checkpoint's KV quantization (FP8 or BF16), and the unquantized MTP
-layer uses BF16 draft KV.
-
-With NEXTN, the KV token budget left by `--mem-fraction-static` buys target
-KV only when the checkpoint's own MTP head runs without
-`--speculative-draft-model-path` (Qwen3.5 configs have no
-`num_nextn_predict_layers`). The draft pool holds the same number of tokens
-and is allocated on top, from the memory the fraction leaves free. Passing
-the checkpoint as `--speculative-draft-model-path` counts the MTP layer in
-the budget instead, so the pool holds fewer tokens.
-
-`--enable-deterministic-inference` selects batch-invariant mode:
-batch-invariant BF16 GEMMs, seeded PyTorch sampling and seeded MTP verify,
-with optimized all-reduces and FlashInfer prefix caching off. Unset
-attention resolves to `fa3` below SM100 and `flashinfer` from SM100.
-
 ## Qwen4Exp (Qwen3.8-Flash-Next)
 
-Two H100s:
+The native FP8 path currently stops during initialization when QSA
+prefill requests `_tilelang_qsa_mqa_prefill_kernel`. The two-GPU command
+below describes the adapter configuration for development.
 
 ```bash
 CUDA_VISIBLE_DEVICES=0,1 CUDA_DISABLE_PTX_JIT=1 \
@@ -633,18 +537,7 @@ DFLASH runs an external block-diffusion draft. There is no `DFLASH2`
 algorithm value: the draft checkpoint decides between DFlash and DFlash2.
 Components: [ARCHITECTURE](ARCHITECTURE.md#dflash2-target-component-map).
 
-```bash
-CUDA_VISIBLE_DEVICES=0 CUDA_DISABLE_PTX_JIT=1 \
-./build-release-sm90/qvac_grid_server \
-  --model /path/to/Qwen3.8-27B --artifacts ./build-release-sm90/artifacts \
-  --speculative-algorithm DFLASH \
-  --speculative-draft-model-path /path/to/Qwen3.8-27B-DFlash2 \
-  --speculative-num-draft-tokens 8 --speculative-draft-attention-backend fa3 \
-  --mem-fraction-static 0.93 --max-mamba-cache-size 16 --max-running-requests 8
-```
-
-On an 80 GB H100 the BF16 target, the draft and the per-step recurrent
-verify snapshots need memory flags like the ones above.
+See [GLM-5.3-Flash](#glm-53-flash) for a launch with a DFlash2 draft.
 
 - **Block size.** From `--speculative-num-draft-tokens` or
   `--speculative-dflash-block-size` (they must match), else the draft
@@ -728,9 +621,8 @@ EOS and explicit stop-token IDs below the minimum.
 
 ### ReplaySSM verify
 
-The BF16 Qwen3.8-27B profiles on H100 enable
-[ReplaySSM verification](ARCHITECTURE.md#replayssm-verify) automatically.
-Other Qwen profiles leave `--enable-linear-replayssm-spec` off.
+Use `--enable-linear-replayssm-spec` for
+[ReplaySSM verification](ARCHITECTURE.md#replayssm-verify).
 Greedy output can change when token scores are nearly tied.
 
 - Use a linear NEXTN or DFLASH chain, a `triton` or `flashinfer` decode
