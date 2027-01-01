@@ -41,7 +41,7 @@ class TargetProfileTest(unittest.TestCase):
             if isinstance(n, ast.Assign) and any(isinstance(t, ast.Name) and t.id.startswith('TMA_') for t in n.targets):
                 exec(compile(ast.Module(body=[n], type_ignores=[]), str(path), 'exec'), ns)
         exec(compile(ast.fix_missing_locations(ast.Module(body=[ast.ImportFrom(module='__future__', names=[ast.alias(name='annotations')], level=0), *funcs], type_ignores=[])), str(path), 'exec'), ns)
-        modules = json.loads((REPO/'kernels/specs/tvm_ffi_modules.json').read_text())['modules']
+        modules = json.loads((REPO/'kernels/specs/kernel_modules.json').read_text())['modules']
         records = [m for m in modules if 'hicache_transfer' in m.get('selectors', {})]
         self.assertTrue(records)
         for record in records:
@@ -95,7 +95,7 @@ class TargetProfileTest(unittest.TestCase):
     def test_hicache_packages_export_c10_transfers(self):
         # Production templates carry the HiCache C10 dependency; no package
         # relies on another model preloading common_ops.
-        modules = json.loads((REPO/'kernels/specs/tvm_ffi_modules.json').read_text())['modules']
+        modules = json.loads((REPO/'kernels/specs/kernel_modules.json').read_text())['modules']
         packages = {p for m in modules if 'hicache_transfer' in m.get('selectors', {}) for p in m['packages']}
         self.assertIn('qwen3_5', packages)
         libraries = json.loads((REPO/'kernels/specs/c10_libraries.json').read_text())['libraries']
@@ -314,7 +314,7 @@ class TargetProfileTest(unittest.TestCase):
             self.assertEqual({r['selectors']['dtype'] for r in argmax}, {'Float', 'Half', 'BFloat16'})
             self.assertTrue(all(r['selectors']['alignment_bytes'] == '16' for r in argmax))
             self.assertTrue(all(r['selectors']['tp_independent'] == 'true' for r in argmax))
-            generated = json.loads((out/'tvm_ffi_modules.json').read_text())['modules']
+            generated = json.loads((out/'kernel_modules.json').read_text())['modules']
             draft_route = next(m for m in generated if m['id'] == 'route_warp_128_3_sqrtsoftplus')
             self.assertIn('deepseek_v41_tp8', draft_route['packages'])
             self.assertIn('fp32_t_fp32_t_token_bias', [w[0] for w in draft_route['wrappers']])

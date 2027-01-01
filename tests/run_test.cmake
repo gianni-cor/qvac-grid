@@ -20,7 +20,7 @@
 #   @UPSTREAM_VENV@   QVAC_GRID_TEST_UPSTREAM_VENV     virtualenv with SGLang installed
 #                      (server-level parity tests)
 #   @QWEN_PKG@, @DS_PKG@, @DS41_PKG@, @QWEN3_5_PKG@, @TARGET_PKGS@, @REGISTRY@  derived from @ARTIFACTS@
-#   @COMMON_OPS@  QVAC_GRID_TEST_COMMON_OPS      libsgl_kernel_common_ops_sm90a.so; default:
+#   @COMMON_OPS@  QVAC_GRID_TEST_COMMON_OPS      libqvac_grid_common_ops_sm90a.so; default:
 #                                          the file the Qwen package's manifest records
 #                                          (usually in sm90/_shared), then <build>/aot/sm90
 #   @DEVICE@      QVAC_GRID_TEST_DEVICE          CUDA device index, default 0
@@ -73,12 +73,9 @@ endfunction()
 set(common_ops "$ENV{QVAC_GRID_TEST_COMMON_OPS}")
 if(NOT common_ops)
   package_kernel(native_common_ops "${qwen_pkg}" libqvac_grid_common_ops_sm90a.so)
-  package_kernel(packaged_common_ops "${qwen_pkg}" libsgl_kernel_common_ops_sm90a.so)
   foreach(candidate
       "${native_common_ops}"
-      "${packaged_common_ops}"
-      "${QVAC_GRID_TEST_BUILD_DIR}/aot/sm90/libqvac_grid_common_ops_sm90a.so"
-      "${QVAC_GRID_TEST_BUILD_DIR}/aot/sm90/libsgl_kernel_common_ops_sm90a.so")
+      "${QVAC_GRID_TEST_BUILD_DIR}/aot/sm90/libqvac_grid_common_ops_sm90a.so")
     if(EXISTS "${candidate}")
       set(common_ops "${candidate}")
       break()
@@ -171,7 +168,7 @@ set(hint_QWEN3_5_MODEL "set QVAC_GRID_TEST_QWEN3_5_MODEL to the Qwen3_5 checkpoi
 set(hint_QWEN3_5_FIXTURES "set QVAC_GRID_TEST_QWEN3_5_FIXTURES to the upstream tensor-dump fixtures")
 set(hint_QWEN3_5_C8_FIXTURES "set QVAC_GRID_TEST_QWEN3_5_C8_FIXTURES to upstream ordered-C8 512-token prefill fixtures")
 set(hint_UPSTREAM_VENV "set QVAC_GRID_TEST_UPSTREAM_VENV to a virtualenv with the pinned upstream SGLang")
-set(hint_COMMON_OPS "build the kernels (QVAC_GRID_BUILD_AOT_KERNELS) or set QVAC_GRID_TEST_COMMON_OPS")
+set(hint_COMMON_OPS "build qvac_grid_packages or set QVAC_GRID_TEST_COMMON_OPS")
 
 string(REPLACE "|" ";" required "${QVAC_GRID_TEST_REQUIRES}")
 foreach(variable IN LISTS required)

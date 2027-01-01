@@ -6,11 +6,7 @@
 
 // Register only FA3. An operator with the same name in common_ops must
 // never satisfy the FA3 contract.
-#ifdef QVAC_GRID_NATIVE_PACKAGES
 TORCH_LIBRARY(qvac_grid_fa3, m) {
-#else
-TORCH_LIBRARY(sgl_fa3, m) {
-#endif
   m.def("fwd(Tensor q) -> Tensor");
   m.def("get_scheduler_metadata(Tensor q) -> Tensor");
 }
@@ -24,16 +20,10 @@ int main() {
   try {
     qvac_grid::FlashAttentionOps fa3(std::unique_ptr<qvac_grid::AotLibrary>{});
     for (const std::string name : {QVAC_GRID_COMMON_NAMESPACE, QVAC_GRID_FA3_NAMESPACE}) {
-#ifdef QVAC_GRID_NATIVE_PACKAGES
       const std::string record = R"({"format_version":5,"manifest_id":"abi-test","target":"sm90",
         "architectures":["Test"],"kernel_abi":"qvac_grid.cuda.v2","data_revision":"test",
         "triton_runtime_compile":true,"kernels":[{
         "instantiation_arguments":[],"threads_per_block":0,"cluster_size":1,)"
-#else
-      const std::string record = R"({"format_version":3,"manifest_id":"abi-test","target":"sm90",
-        "architectures":["Test"],"upstream_sglang_commit":")" +
-        std::string(qvac_grid::KernelManifest::runtime_sglang_commit()) + R"(","kernels":[{)"
-#endif
         R"("file":"test.so","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "bytes":1,"semantic_operation":")" + name + R"(_fwd","architecture":"Test","sm_target":"sm90",
         "dtype":"any","tensor_parallel_size":1,"forward_mode":"any","abi_kind":"c10_dispatcher",

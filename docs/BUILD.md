@@ -1,9 +1,11 @@
 # Build guide
 
-Use the [Docker quick start](#quick-start-h100-with-docker) to serve a
-model on H100. For another GPU, choose a [build preset](#2-kernels-and-server)
-and check its toolchain requirements first. You can build on a host without
-a GPU or [reuse existing packages](#build-with-packages-from-another-build).
+Grid builds its server, worker and kernel packages together. The supported
+release target is SM90a (H100). Unsupported targets fail during configuration.
+Docker and host provisioning use identical CMake commands and source inputs.
+No GPU is needed to compile. Neither the build nor serving requires an
+SGLang checkout, an SGLang package or TVM-FFI. See the [source inventory](../third_party/README.md)
+for attribution.
 
 For tests without CUDA or a checkpoint, skip to [local CI](#local-ci-and-parser-safety).
 
@@ -33,11 +35,15 @@ cmake --build --preset release-sm90 --target qvac_grid_server
 CUDA_VISIBLE_DEVICES=0,1 \
 ./build-release-sm90/qvac_grid_server \
   --model /model --artifacts ./build-release-sm90/artifacts \
-  --tp-size 2 --host 0.0.0.0 --port 30000
+  --tp-size 2 --disable-model-defaults --disable-radix-cache \
+  --attention-backend fa3 --linear-attn-prefill-backend flashinfer \
+  --cuda-graph-backend-prefill disabled --cuda-graph-bs-decode 1 2 4 8 \
+  --cuda-graph-max-bs-decode 8 --max-running-requests 8 \
+  --mem-fraction-static 0.75 --max-total-tokens 16384 --context-length 8192 \
+  --chunked-prefill-size 4096 --max-mamba-cache-size 48 --host 0.0.0.0 --port 30000
 ```
 
-The first start can take several minutes while the sidecar fills the
-persistent cache. Once you see `QVAC Grid server listening`, send a request
+Once you see `QVAC Grid server listening`, send a request
 from a second terminal on the host.
 
 ```bash
@@ -61,254 +67,64 @@ are pinned in `cmake/QvacGridDependencies.cmake`.
 | PNG and JPEG | System packages `libpng-dev libjpeg-turbo8-dev`; CMake's standard package-root overrides apply |
 | BLAKE3 C library 1.8.2 | Fetched by CMake from the SHA-256-pinned BLAKE3 release archive |
 | CUDA 13.0 toolkit | The image's base, or NVIDIA's installer |
-| LibTorch, NCCL, TVM-FFI, XGrammar, and the kernel compilers the run-time sidecar uses (Triton, TileLang, CuTe DSL, FlashInfer, DeepGEMM) | A Python 3.12 virtual environment installed from `docker/requirements-build.lock` |
+| LibTorch, NCCL, XGrammar and native libraries | Python 3.12 distributions in `docker/requirements-build.lock`, installed with dependency resolution disabled |
+| DeepGEMM 0.2.8, Humming 0.1.18, FlashInfer 0.7.4 | [Hash-verified C++ and CUDA inputs](../docker/kernel_sources.py) extracted directly from release archives |
 | XGrammar C++ headers | The xgrammar 0.2.7 source archive (the wheel ships only the library) |
 
-CMake verifies the [SGLang subset](../third_party/README.md) in the repository
+CMake verifies the [native source inventory](../third_party/README.md) in the repository
 and downloads the other pinned source archives at configure time. For offline
 builds, set `QVAC_GRID_DEP_MIRROR` to a mirror of the release archives, or
 point CMake's `FETCHCONTENT_SOURCE_DIR_<NAME>` (for example
 `FETCHCONTENT_SOURCE_DIR_BLAKE3`) at an extracted copy.
 
-Use a fresh build directory when `QVAC_GRID_DEP_SGLANG_COMMIT` changes.
-The registry, package manifests and kernel sources must match that revision.
-Clear any overrides that still point to older specs, templates or sources.
-
 #### Docker image
 
-For a build without GPU access, omit `--gpus` and run only the build steps.
-
-```bash
-docker build -f docker/build.Dockerfile -t qvac-grid-build .
-docker run --rm -v "$PWD:/src" -w /src qvac-grid-build \
-  sh -c 'cmake --preset release-sm90 && cmake --build --preset release-sm90 --target qvac_grid_server'
-```
-
-The image defaults to H100. Set `--build-arg QVAC_GRID_TORCH_CUDA_ARCH_LIST=12.0a`
-for RTX 5090. For B300, FlashMLA requires nvcc 13.1 or later. Use both
-build arguments below.
-
-```bash
-docker build -f docker/build.Dockerfile -t qvac-grid-build-sm103 \
-  --build-arg QVAC_GRID_TORCH_CUDA_ARCH_LIST=10.3a \
-  --build-arg CUDA_IMAGE=nvidia/cuda:13.2.1-devel-ubuntu24.04@sha256:44a9504c6dfb50b1241464241b02a93871928f373de6f5a644cf5fe9f080aa63 .
-```
-
-The locked wheels target x86_64. DGX Spark needs a native ARM64 toolchain
-and compatible libraries. For serving, keep the checkout at `/src` in the
-image or [override the recorded paths](RUNNING.md#compile-sidecar).
+Use the [quick start](#quick-start-h100-with-docker). Omit `--gpus all`
+when only building. The server requires the native libraries at deployment.
 
 #### Native setup
 
-On x86_64 Linux, install the development packages above. Set `CUDA_RUNFILE`
-to the path of the downloaded CUDA 13.0 toolkit installer. Run the following
-from the repository root in Bash.
+On Ubuntu 22.04 x86_64 with a CUDA 13 toolkit, follow
+[native runner provisioning](#native-runner-provisioning) and source the
+generated `env.sh`. On other Linux hosts, install the system packages
+above and follow [the image recipe](../docker/build.Dockerfile). It
+installs the locked libraries with `--require-hashes --no-deps`, runs
+`python3.12 docker/kernel_sources.py /path/to/sources`, applies the
+FlashInfer patches and stages XGrammar's headers. Point the preset at
+the matching directories.
 
-```bash
-TOOLCHAIN="$HOME/qvac-grid-toolchain"
-mkdir -p "$TOOLCHAIN"
-sh "${CUDA_RUNFILE:?Set CUDA_RUNFILE to the installer path}" --silent --toolkit \
-  --toolkitpath="$TOOLCHAIN/cuda" --no-man-page
+| Variable | Directory |
+|---|---|
+| `QVAC_GRID_CUDA_ROOT` | CUDA toolkit with nvcc and ptxas |
+| `QVAC_GRID_LIBTORCH_ROOT` | LibTorch with `share/cmake` |
+| `QVAC_GRID_NCCL_ROOT` | NCCL headers and libraries |
+| `QVAC_GRID_XGRAMMAR_ROOT` | XGrammar headers and library |
+| `QVAC_GRID_FLASHINFER_ROOT` | `sources/flashinfer` |
+| `QVAC_GRID_DEEP_GEMM_ROOT` | `sources/deep_gemm` |
+| `QVAC_GRID_HUMMING_ROOT` | `sources/humming` for H100 Humming kernels |
 
-python3.12 -m venv "$TOOLCHAIN/venv"
-"$TOOLCHAIN/venv/bin/pip" install --require-hashes --no-deps \
-  --index-url https://download.pytorch.org/whl/cu130 \
-  --extra-index-url https://pypi.org/simple \
-  -r docker/requirements-build.lock
-
-SP=$TOOLCHAIN/venv/lib/python3.12/site-packages
-for patch_file in patches/flashinfer-python/*.patch; do
-  patch -d "$SP/flashinfer" -p1 --forward < "$patch_file"
-done
-```
-
-The wheel omits the XGrammar headers. Read the matching source URL and
-digest from the Dockerfile and extract the headers beside the library.
-
-```bash
-xgrammar_arg() {
-  sed -n "s/^ARG XGRAMMAR_$1=//p" docker/build.Dockerfile
-}
-version=$(xgrammar_arg VERSION)
-archive="$TOOLCHAIN/xgrammar.tar.gz"
-python3.12 -c 'import sys, urllib.request; urllib.request.urlretrieve(*sys.argv[1:])' \
-  "$(xgrammar_arg SDIST_URL)" "$archive"
-echo "$(xgrammar_arg SDIST_SHA256)  $archive" | sha256sum -c - &&
-  mkdir -p "$TOOLCHAIN/xgrammar" &&
-  tar -xzf "$archive" -C "$TOOLCHAIN/xgrammar" --strip-components=1 \
-    "xgrammar-$version/include" &&
-  ln -s "$SP/xgrammar/libxgrammar_bindings.so" "$TOOLCHAIN/xgrammar/"
-```
-
-Set these paths in the same shell.
-
-```bash
-export PATH=$TOOLCHAIN/venv/bin:$TOOLCHAIN/cuda/bin:$PATH \
-  QVAC_GRID_CUDA_ROOT=$TOOLCHAIN/cuda \
-  QVAC_GRID_LIBTORCH_ROOT=$SP/torch \
-  QVAC_GRID_TVM_FFI_ROOT=$SP/tvm_ffi \
-  QVAC_GRID_NCCL_ROOT=$SP/nvidia/nccl \
-  QVAC_GRID_FLASHINFER_ROOT=$SP/flashinfer \
-  QVAC_GRID_DEEP_GEMM_ROOT=$SP/deep_gemm \
-  QVAC_GRID_XGRAMMAR_ROOT=$TOOLCHAIN/xgrammar \
-  TORCH_CUDA_ARCH_LIST=9.0a CUDA_DISABLE_PTX_JIT=1
-export LD_LIBRARY_PATH="$SP/torch/lib:$SP/nvidia/nccl/lib:$SP/tvm_ffi/lib:$TOOLCHAIN/xgrammar:$TOOLCHAIN/cuda/lib64${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
-```
-
-Hosts that cannot install the system development packages can extract
-hash-pinned Ubuntu packages into a prefix with
-`tools/refactor_gate/provision_build_deps.py`; see
-[shared build inputs](../tools/refactor_gate/README.md#shared-h100-build-inputs).
-
-An Ubuntu 22.04 x86_64 host without Docker, root access or Python 3.12 can
-skip the steps above when clang 22 (`/usr/bin/clang++-22`), a CUDA 13.0
-toolkit, CMake, Ninja and the ZeroMQ, msgpack and libunistring development
-packages are already installed. The `toolchain` phase of
-[`tools/ci/provision-native.sh`](#native-runner-provisioning) needs no root.
-It installs Python 3.12, the locked environment, the FlashInfer patches and
-the XGrammar headers into a prefix and writes the paths to `env.sh`.
-`provision_build_deps.py` supplies PCRE2, PNG and JPEG.
-
-```bash
-NATIVE="$HOME/qvac-grid-native"
-python3 tools/refactor_gate/provision_build_deps.py \
-  --destination "$NATIVE/deps" --cache "$NATIVE/deps-cache"
-bash tools/ci/provision-native.sh toolchain --prefix "$NATIVE/toolchain" \
-  --cuda-root /usr/local/cuda --torch-arch 9.0a
-source "$NATIVE/toolchain/env.sh"
-export QVAC_GRID_BUILD_DEPS_PREFIX="$NATIVE/deps/usr"
-source tools/refactor_gate/build-env.sh
-```
-
-The build-tree binaries record the library directories as their run path, so
-this route sets no further `LD_LIBRARY_PATH`.
+Set `TORCH_CUDA_ARCH_LIST=9.0a` for GPU-free builds. Make the CUDA,
+LibTorch, NCCL and XGrammar shared libraries visible to the dynamic loader.
 
 ### 2. Kernels and server
 
-Match `TORCH_CUDA_ARCH_LIST` to the release preset. Each preset enables
-`QVAC_GRID_BUILD_AOT_KERNELS` and builds into `build-<preset>`.
-
-| GPU | Preset | Torch architecture | Build requirement |
-|---|---|---|---|
-| H100 | `release-sm90` | `9.0a` | Reference image |
-| B300 | `release-sm103` | `10.3a` | [Newer CUDA image](#docker-image) |
-| RTX 5090 | `release-sm120` | `12.0a` | Override the image's architecture |
-| DGX Spark (GB10) | `release-sm121` | `12.1a` | Native ARM64 toolchain |
-
-For example, build the H100 server and rank worker with these commands.
+Use a fresh build directory when migrating from older builds. The server
+target builds its own worker, registry and kernel packages. An existing
+package directory cannot replace this step.
 
 ```bash
 cmake --preset release-sm90
 cmake --build --preset release-sm90 --target qvac_grid_server
 ```
 
-The server target compiles kernels into `<build>/aot/<target>/`, then
-assembles packages in `<build>/artifacts/<target>/`. A missing library
-fails the build. A [hash difference](../kernels/BUILD.md#reproducible-builds)
-from the template produces a warning. Use `cmake --build --preset artifacts-sm90`
-after configuration to build only the H100 AOT kernels.
-
-Pass `<build>/artifacts` to [the server](RUNNING.md#launching). It contains
-the packages, registry and model defaults. To deploy elsewhere, follow the
-[install instructions](DISTRIBUTION.md#install-the-server).
-
-**If nvcc runs out of host memory**, lower both the thread count per
-compiler (default 8) and the number of parallel builds.
-
-```bash
-cmake --preset release-sm90 -DQVAC_GRID_KERNEL_COMPILE_THREADS=2
-CMAKE_BUILD_PARALLEL_LEVEL=8 cmake --build --preset release-sm90 -j 8 --target qvac_grid_server
-```
-
-#### Experimental SM90 CUDA operators
-
-For BF16 Qwen3.8-27B text generation on H100, add
-`-DQVAC_GRID_NATIVE_CUDA=ON` to the SM90 configure command. The option
-defaults to OFF. Build both the server and rank worker with the same option.
-The normal SM90 kernel package is still required.
-
-```bash
-cmake --preset release-sm90 -B build-native-sm90 -DQVAC_GRID_NATIVE_CUDA=ON
-cmake --build build-native-sm90 --target qvac_grid_server qvac_grid_rank_worker
-```
-
-This configuration compiles the supported embedding, normalization, rotary
-attention, gated delta, convolution, metadata, gather and logits operators
-with NVCC. It also links FlashInfer's CUDA C++ all-reduce and
-[SM90 GDN](../third_party/flashinfer-gdn/README.md) directly. No Python
-kernel compiler is needed to serve the tested BF16 TP2 path with CUDA graph
-decode, eager prefill, speculative decoding disabled and radix cache disabled.
-The existing build tools and dependencies, including LibTorch, TVM-FFI and
-FlashInfer source headers, remain required. Other models, shapes, backends,
-quantization modes and speculative paths can still invoke the compiler
-sidecar. This option changes shared operators in the whole build.
-
-To test the prefill kernel, supply the reference virtual environment in
-`QVAC_GRID_TEST_UPSTREAM_VENV`, build `qvac_grid_flashinfer_gdn_prefill_smoke`,
-and run `ctest --test-dir build-native-sm90 -R native_cuda_gdn_differential
---output-on-failure`. Python generates the reference inputs and expected
-outputs. The C++ replay uses the native implementation. For an independent
-server check, point `QVAC_GRID_TRITON_COMPILE_PYTHON` at a missing executable
-and `QVAC_GRID_TRITON_COMPILE_CACHE_DIR` at a new empty directory, leave
-kernel bundles unset and set `CUDA_DISABLE_PTX_JIT=1`.
-
-#### Experimental native MoE build for H100
-
-For GLM-5.3 Flash NVFP4 and DeepSeek V4.1 Flash development, set both
-`QVAC_GRID_NATIVE_CUDA=ON` and `QVAC_GRID_NATIVE_MOE_CUDA=ON`. The latter
-option is off by default. It disables the runtime compiler for the entire
-build. Unsupported operators and shapes fail instead of starting Python.
-Use a fresh build directory and standalone LibTorch. With native packages
-enabled, the build and server need no TVM-FFI headers or libraries.
-The SM90a target needs FlashInfer 0.7.4 CUDA sources with CCCL and CUTLASS,
-and DeepGEMM 0.2.8 headers under `$QVAC_GRID_DEEP_GEMM_ROOT/include`.
-The build still uses Python for package metadata and build orchestration.
-
-```bash
-cmake --preset release-sm90 -B build-moe-sm90 \
-  -DQVAC_GRID_NATIVE_CUDA=ON -DQVAC_GRID_NATIVE_MOE_CUDA=ON \
-  -DQVAC_GRID_BUILD_AOT_KERNELS=ON -DQVAC_GRID_PACKAGE_DIR= \
-  -DQVAC_GRID_DEEP_GEMM_ROOT="$QVAC_GRID_DEEP_GEMM_ROOT" \
-  -DQVAC_GRID_HUMMING_ROOT="$QVAC_GRID_HUMMING_ROOT"
-cmake --build build-moe-sm90 --target qvac_grid_server qvac_grid_rank_worker \
-  qvac_grid_native_moe_test qvac_grid_native_deep_gemm qvac_grid_native_humming_test \
-  qvac_grid_route_permute_prepare_bitwise
-CUDA_DISABLE_PTX_JIT=1 CUDA_CACHE_DISABLE=1 build-moe-sm90/qvac_grid_native_humming_test
-CUDA_DISABLE_PTX_JIT=1 CUDA_CACHE_DISABLE=1 build-moe-sm90/qvac_grid_native_moe_test \
-  build-moe-sm90/artifacts/sm90/glm5_next
-pkg=build-moe-sm90/artifacts/sm90/glm5_next
-CUDA_DISABLE_PTX_JIT=1 CUDA_CACHE_DISABLE=1 build-moe-sm90/qvac_grid_route_permute_prepare_bitwise \
-  "$pkg/manifest.json" "$pkg" 0
-```
-
-A fresh native MoE build enables `QVAC_GRID_NATIVE_PACKAGES`. It generates
-a v2 model registry and v5 kernel packages together. Deploy the entire
-`artifacts/` directory, including `registry/` and the target's `_shared/`
-directory. For an existing build, check the cached option explicitly.
-Prebuilt v4 packages require `-DQVAC_GRID_NATIVE_PACKAGES=OFF` and their
-matching v1 registry. The legacy template refresh target is available only
-with native packages disabled.
-
-Native packages use the licensed C++ and CUDA inputs in
-`third_party/native/`. An external copy can be selected with
-`-DQVAC_GRID_NATIVE_SOURCE_DIR=/path/to/native-sources`. Include the notices
-and `sources.json`. Configuration verifies the inventory against
-`kernels/native/sources.sha256` and checks each file. No SGLang checkout,
-Python package or runtime compiler is required. The legacy build with
-`QVAC_GRID_NATIVE_PACKAGES=OFF` still needs the vendored SGLang tree and
-`QVAC_GRID_TVM_FFI_ROOT`.
-
-Native packages and the server must both use `qvac_grid.cuda.v2`, with the
-same C++ standard library ABI. Rebuild any earlier native packages. The
-[entry points](../include/qvac_grid/kernels/native/entry.h) pass the caller's
-CUDA stream, workspace allocator and arguments directly to the shared
-library. The build [generates bindings](../tools/aot/native_bindings.py)
-under `<build>/native-bindings/` from the pinned CUDA sources. Keep changes
-to the bindings in the generator. The files under `third_party/native/` are
-verified inputs.
+The binaries and `artifacts/` are under `build-release-sm90/`. The
+[package builder](../tools/aot/build_package.py) emits v5 manifests with
+the `qvac_grid.cuda.v2` ABI and verifies native kernel receipts.
+`ctest --test-dir build-release-sm90 -R qvac_grid_native_linkage -V`
+checks shared-library dependencies and module exports with binutils.
 
 CMake loads `kernels/native/<target>/build.cmake` for the selected package
-target. The experimental implementation currently covers `sm90`. Python runs [the generator](../tools/aot/native_specializations.py) at
+target. The implementation currently covers `sm90`. Python runs [the generator](../tools/aot/native_specializations.py) at
 configure time. It reads [the target specifications](../kernels/specs/README.md#experimental-native-cuda)
 and writes the shared shape header, launch cases and plan metadata to `<build>/native-generated/`.
 Changes to model, device and recipe JSON files trigger reconfiguration.
@@ -331,9 +147,9 @@ the generated DeepGEMM instantiations and FlashInfer translation units
 directly. The pinned DeepGEMM layout header contains conflicting declarations
 for shared memory. CMake isolates its FP32 transpose in the build tree.
 
-Run `ctest --test-dir build-moe-sm90 -R '^qvac_grid_native_deep_gemm$'`
+Run `ctest --test-dir build-release-sm90 -R '^qvac_grid_native_deep_gemm$'`
 with the selected SM90 packages under `$QVAC_GRID_TEST_ARTIFACTS/sm90`
-(default `build-moe-sm90/artifacts/sm90`). The native MoE test runs shared checks and the cases
+(default `build-release-sm90/artifacts/sm90`). The native MoE test runs shared checks and the cases
 for each selected profile. The Humming test exercises every linked plan
 matching the current CUDA device name and SM count. It skips when no plan
 matches.
@@ -384,7 +200,7 @@ c++ -O2 -shared -fPIC tools/benchmark/kernel_inventory.cpp \
   -I"$CUDA_HOME/include" "$CUPTI_LIB" -Wl,-rpath,"$(dirname "$CUPTI_LIB")" \
   -o "$trace/inventory.so"
 CUDA_INJECTION64_PATH="$trace/inventory.so" QVAC_GRID_TRACE_DIR="$trace" \
-  build-moe-sm90/qvac_grid_server "${server_args[@]}"
+  build-release-sm90/qvac_grid_server "${server_args[@]}"
 ```
 
 Record the request window in nanoseconds on the server host with
@@ -394,26 +210,6 @@ The CSV groups launches by GPU, graph or eager execution, and CUDA symbol.
 It includes launches starting in the half-open interval and rejects traces
 with dropped records. Device durations can overlap. Measure request latency
 and throughput separately with injection disabled.
-
-### Build with packages from another build
-
-Use packages built for the same GPU architecture and SGLang revision.
-Disable AOT builds explicitly or CMake ignores `QVAC_GRID_PACKAGE_DIR`.
-Use a separate output directory so the build cannot overwrite the source
-packages.
-
-```bash
-cmake --preset release-sm90 -B build-reuse \
-  -DQVAC_GRID_BUILD_AOT_KERNELS=OFF \
-  -DQVAC_GRID_PACKAGE_DIR=/path/to/build-release-sm90/artifacts/sm90
-cmake --build build-reuse --target qvac_grid_server
-```
-
-Each build mirrors the source into `build-reuse/artifacts/sm90/`, removing
-stale files. Keep nvcc and headers for directly linked TVM-FFI modules and
-the [sidecar toolchain](RUNNING.md#runtime-requirements) for serving.
-
-<a id="native-video-decoder-foundation"></a>
 
 ### Video decoder library
 
@@ -474,44 +270,6 @@ Fuzz inputs and crashes go to `build-ci-safety/fuzz-corpus` and
 permissions enabled. ASan checks host memory only. The full inference
 suite and GPU checks run separately.
 
-### Inference-build profiles
-
-Build the test executables first. [Profiles](../tools/ci/profiles.json)
-require all selected tests to pass. For GPU tests, reserve the device
-and supply the model and package paths.
-
-```bash
-python3 tools/ci/run_profile.py --profile full-cpu-core \
-  --build-dir /path/to/build --output /path/to/new-cpu-results
-# With QVAC_GRID_TEST_ARTIFACTS and QVAC_GRID_TEST_QWEN3_5_MODEL set:
-python3 tools/ci/run_profile.py --profile sm120-components \
-  --build-dir /path/to/build --output /path/to/new-component-results
-python3 tools/ci/run_profile.py --profile sm120-serving \
-  --build-dir /path/to/build --output /path/to/new-serving-results
-```
-
-| Profile | What it runs |
-|---|---|
-| `full-cpu-core` | Inference-linked CPU checks without external models or recorded reference fixtures; not every CPU test |
-| `sm90-components` | SM90 package loading and KV-index graph replay, without a checkpoint |
-| `sm120-components` | SM120 package loading and KV-index graph replay |
-| `sm120-greedy` | TP1 eager and graph greedy replay against the recorded SM120 reference |
-| `sm120-serving` | TP1 HTTP generation, SSE, validation, overload, disconnects and worker cleanup |
-
-These profiles check functionality. Measure [parity and performance](ARCHITECTURE.md#completion-benchmark-gate)
-separately.
-
-Before a GPU or serving run, check the deployment's inputs:
-
-```bash
-python3 tools/ci/preflight.py --build-dir /path/to/build --model /path/to/checkpoint \
-  --package /path/to/artifacts/sm120/qwen3_5 \
-  --server /path/to/build/qvac_grid_server --output /path/to/new-preflight.json
-```
-
-Preflight checks CUDA initialization, model files, package hashes, source
-revisions and linked libraries. It neither reserves GPUs nor starts a server.
-
 ### GitHub Actions
 
 [Grid tests](../.github/workflows/tests.yml) runs the four local stages
@@ -558,20 +316,12 @@ provide repositories that still carry those versions.
 
 ## Runtime boundary
 
-The server loads AOT kernels. A separate [compile sidecar](RUNNING.md#compile-sidecar)
-handles runtime compilation. See [kernel families](DISTRIBUTION.md#kernel-families)
-for what ships with each build.
-
-<a id="prebuilt-cache-bundle-prototype"></a>
-
-## Prebuilt cache bundle
-
-For fixed workloads, [record, export and validate a bundle](DISTRIBUTION.md#record-and-export-a-bundle)
-on matching hardware. Check the supported kernel families before recording.
+The server loads compiled CUDA kernels with `CUDA_DISABLE_PTX_JIT=1`.
+It never starts a compile sidecar. See [distribution](DISTRIBUTION.md).
 
 ## Model registry
 
-The build stages `registry/models.json` into
+The build converts `registry/models.json` to a v2 registry in
 `<build>/artifacts/registry`. The CMake cache variable
 `QVAC_GRID_MODEL_REGISTRY_FILE` selects another registry file regenerated
 for the same revision.

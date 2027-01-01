@@ -419,9 +419,9 @@ qvac_grid_ctest(qvac_grid_decode_graph_schedule_smoke
   EXE "${QVAC_GRID_TEST_PYTHON}" REQUIRES QVAC_GRID_TEST_UPSTREAM_SOURCE
   ARGS ${CMAKE_CURRENT_SOURCE_DIR}/runtime/decode_graph_defaults_differential.py
     $<TARGET_FILE:qvac_grid_decode_graph_schedule_smoke>)
-add_test(NAME qvac_grid_tvm_ffi_flags
-  COMMAND "${CMAKE_COMMAND}" -P "${PROJECT_SOURCE_DIR}/tests/tvm_ffi_flags_test.cmake")
-set_tests_properties(qvac_grid_tvm_ffi_flags PROPERTIES LABELS "cpu;build;reference" TIMEOUT 30)
+add_test(NAME qvac_grid_kernel_flags
+  COMMAND "${CMAKE_COMMAND}" -P "${PROJECT_SOURCE_DIR}/tests/kernel_flags_test.cmake")
+set_tests_properties(qvac_grid_kernel_flags PROPERTIES LABELS "cpu;build;reference" TIMEOUT 30)
 foreach(target
     qvac_grid_autotune_tp_smoke qvac_grid_autotune_device_tables_smoke
     qvac_grid_qwen3_5_tp_config_smoke qvac_grid_linear_partition_smoke
@@ -538,14 +538,6 @@ qvac_grid_ctest(qvac_grid_torch_sampling_replay
 qvac_grid_ctest(qvac_grid_cuda_graph_warmup_smoke LABELS cpu runtime reference)
 qvac_grid_ctest(qvac_grid_aot_library_isolation_smoke LABELS cpu
   ARGS $<TARGET_FILE:qvac_grid_aot_library_isolation_1> $<TARGET_FILE:qvac_grid_aot_library_isolation_2>)
-# Build tooling: package staging syncs prebuilt packages (QVAC_GRID_PACKAGE_DIR)
-# into the build tree.
-add_test(NAME qvac_grid_stage_packages_test
-  COMMAND "${CMAKE_COMMAND}"
-    "-DQVAC_GRID_STAGE_SCRIPT=${PROJECT_SOURCE_DIR}/cmake/QvacGridStagePackages.cmake"
-    "-DQVAC_GRID_TEST_DIR=${PROJECT_BINARY_DIR}/stage_packages_test"
-    -P "${CMAKE_CURRENT_SOURCE_DIR}/stage_packages_test.cmake")
-set_tests_properties(qvac_grid_stage_packages_test PROPERTIES LABELS cpu TIMEOUT 60)
 
 add_test(NAME qvac_grid_test_input_skip
   COMMAND "${CMAKE_COMMAND}"
@@ -662,9 +654,6 @@ if(Python3_FOUND)
       --check-native $<TARGET_FILE:qvac_grid_kv_cache_configurator_smoke>)
   set_tests_properties(qvac_grid_kv_cache_configurator_differential PROPERTIES
     LABELS "cpu;reference" TIMEOUT 60)
-  add_test(NAME qvac_grid_vendor_sglang
-    COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/kernels/vendor_sglang_test.py")
-  set_tests_properties(qvac_grid_vendor_sglang PROPERTIES LABELS "cpu;build" TIMEOUT 120 SKIP_RETURN_CODE 77)
   # Package builds from kernels/packages templates (tools/aot/build_package.py)
   # and the template refresh, on a synthetic template and fake build outputs.
   add_test(NAME qvac_grid_build_package_tool
@@ -751,7 +740,7 @@ qvac_grid_ctest(qvac_grid_eagle_step_smoke
 qvac_grid_ctest(qvac_grid_aot_bridge_smoke GPUS 1 LABELS gpu ARGS @COMMON_OPS@)
 # Every package of the build's artifact target against the TVM-FFI module spec.
 qvac_grid_ctest(qvac_grid_aot_kernel_package_smoke GPUS 1 LABELS gpu kernels
-  ARGS @TARGET_PKGS@ ${QVAC_GRID_KERNEL_SPECS_DIR}/tvm_ffi_modules.json @DEVICE@)
+  ARGS @TARGET_PKGS@ ${QVAC_GRID_KERNEL_SPECS_DIR}/kernel_modules.json @DEVICE@)
 qvac_grid_ctest(qvac_grid_deep_gemm_aot_smoke GPUS 1 LABELS gpu deepseek
   ARGS @DS_PKG@/manifest.json @DS_PKG@ @DEVICE@)
 qvac_grid_ctest(qvac_grid_deepseek_aot_ops_smoke GPUS 1 LABELS gpu deepseek
@@ -866,14 +855,12 @@ foreach(width 2 3)
     LABELS model gpu qwen speculative
     ARGS @QWEN_MODEL@ @COMMON_OPS@ ${QWEN_MANIFEST} 2 ${width})
 endforeach()
-if(QVAC_GRID_ENABLE_QSA_AOT)
-  foreach(width 2 3 4)
-    qvac_grid_ctest(qvac_grid_qwen_gated_delta_smoke
-      NAME qvac_grid_qwen_gated_delta_flashinfer_width_${width} GPUS 1
-      LABELS model gpu qwen speculative cuda_graph
-      ARGS @QWEN_MODEL@ @COMMON_OPS@ ${QWEN_MANIFEST} 2 ${width} flashinfer)
-  endforeach()
-endif()
+foreach(width 2 3 4)
+  qvac_grid_ctest(qvac_grid_qwen_gated_delta_smoke
+    NAME qvac_grid_qwen_gated_delta_flashinfer_width_${width} GPUS 1
+    LABELS model gpu qwen speculative cuda_graph
+    ARGS @QWEN_MODEL@ @COMMON_OPS@ ${QWEN_MANIFEST} 2 ${width} flashinfer)
+endforeach()
 qvac_grid_ctest(qvac_grid_qwen_gated_delta_prefill_smoke GPUS 1 LABELS model gpu qwen slow
   TIMEOUT 1800
   ARGS @QWEN_MODEL@ @COMMON_OPS@ ${QWEN_MANIFEST})
@@ -1085,18 +1072,16 @@ qvac_grid_ctest(qvac_grid_swa_prefix_cache_replay
 # FlashInfer's GDN prefill (context-parallel and non-CP, with state
 # checkpoints) bit-identical to the pinned FlashInfer release, for the
 # 8/24 per-rank head layout (Qwen4Exp, Qwen3.5 TP2) and Qwen3.5 TP1's 16/48.
-if(QVAC_GRID_NATIVE_CUDA)
-  # Generate fixtures with FlashInfer, then replay them in the compiled
-  # executable with no usable Python compiler or cached DSL module.
-  qvac_grid_ctest(qvac_grid_flashinfer_gdn_prefill_smoke
-    NAME qvac_grid_native_cuda_gdn_differential GPUS 1 LABELS gpu qwen3_5 upstream differential
-    EXE "${QVAC_GRID_TEST_PYTHON}"
-    ENV QVAC_GRID_TRITON_COMPILE_PYTHON=/nonexistent/grid-python
-    ARGS ${CMAKE_CURRENT_SOURCE_DIR}/kernels/flashinfer_gdn_prefill_differential.py
-      @UPSTREAM_VENV@ $<TARGET_FILE:qvac_grid_flashinfer_gdn_prefill_smoke>
-      ${PROJECT_SOURCE_DIR}/tools/upstream_reference/gdn_prefill_fixture.py
-      @QWEN3_5_PKG@/manifest.json @DEVICE@)
-endif()
+# Generate fixtures with FlashInfer, then replay them in the compiled
+# executable with no usable Python compiler or cached DSL module.
+qvac_grid_ctest(qvac_grid_flashinfer_gdn_prefill_smoke
+  NAME qvac_grid_native_cuda_gdn_differential GPUS 1 LABELS gpu qwen3_5 upstream differential
+  EXE "${QVAC_GRID_TEST_PYTHON}"
+  ENV QVAC_GRID_TRITON_COMPILE_PYTHON=/nonexistent/grid-python
+  ARGS ${CMAKE_CURRENT_SOURCE_DIR}/kernels/flashinfer_gdn_prefill_differential.py
+    @UPSTREAM_VENV@ $<TARGET_FILE:qvac_grid_flashinfer_gdn_prefill_smoke>
+    ${PROJECT_SOURCE_DIR}/tools/upstream_reference/gdn_prefill_fixture.py
+    @QWEN3_5_PKG@/manifest.json @DEVICE@)
 
 if(TARGET qvac_grid_flashinfer_gdn_prefill_smoke)
   qvac_grid_ctest(qvac_grid_flashinfer_gdn_prefill_smoke
@@ -1278,12 +1263,7 @@ qvac_grid_ctest(qvac_grid_deepseek_chat_recipe_parity NAME qvac_grid_deepseek_v4
   ARGS @DS41_MODEL@ ${CMAKE_CURRENT_SOURCE_DIR}/deepseek/data/deepseek_v41_chat_golden.json)
 qvac_grid_ctest(qvac_grid_model_adapter_smoke LABELS model deepseek
   ARGS @DS_MODEL@ @REGISTRY@ @DS_PKG@/manifest.json)
-set(QVAC_GRID_DS_PACKAGE_CONTRACT "${QVAC_GRID_PACKAGE_TEMPLATE_DIR}/deepseek_v4_tp4/manifest.json")
-if(QVAC_GRID_BUILD_AOT_KERNELS OR QVAC_GRID_PACKAGE_DIR)
-  # Target-only module declarations have no binary/hash until the AOT build;
-  # validate the completed package, not its deliberately unqualified template.
-  set(QVAC_GRID_DS_PACKAGE_CONTRACT "${QVAC_GRID_PACKAGE_OUTPUT_DIR}/deepseek_v4_tp4/manifest.json")
-endif()
+set(QVAC_GRID_DS_PACKAGE_CONTRACT "${QVAC_GRID_PACKAGE_OUTPUT_DIR}/deepseek_v4_tp4/manifest.json")
 qvac_grid_ctest(qvac_grid_model_adapter_smoke NAME qvac_grid_deepseek_v4_package_contract
   LABELS cpu deepseek kernels
   ARGS --package-only @DS_PACKAGE_CONTRACT@ @REGISTRY@)
@@ -1682,13 +1662,12 @@ qvac_grid_ctest(qvac_grid_server NAME qvac_grid_qwen3_5_hicache_prewarm GPUS 1
   ARGS ${CMAKE_CURRENT_SOURCE_DIR}/integration/http_server_integration.py
     --server $<TARGET_FILE:qvac_grid_server> --model @QWEN3_5_MODEL@ --artifacts @ARTIFACTS@
     --tp-size 1 --context-length 8192 --max-total-tokens 8192 --scenario hicache-prewarm)
-# Triton runtime compile: the auto-sized and an explicit recurrent pool, both
-# compiled at run time, answer identically.
-qvac_grid_ctest(qvac_grid_server NAME qvac_grid_qwen3_5_triton_runtime_compile GPUS 1
+# Auto-sized and explicit recurrent pools must produce identical greedy results.
+qvac_grid_ctest(qvac_grid_server NAME qvac_grid_qwen3_5_native_pool_parity GPUS 1
   LABELS model gpu qwen3_5 TIMEOUT 1800
   EXE "${QVAC_GRID_TEST_PYTHON}"
-  ARGS ${CMAKE_CURRENT_SOURCE_DIR}/qwen3_5/triton_runtime_compile_test.py
-    $<TARGET_FILE:qvac_grid_server> @QWEN3_5_MODEL@ @ARTIFACTS@ @QWEN3_5_PKG@)
+  ARGS ${CMAKE_CURRENT_SOURCE_DIR}/qwen3_5/native_pool_parity_test.py
+    $<TARGET_FILE:qvac_grid_server> @QWEN3_5_MODEL@ @ARTIFACTS@)
 # Server-level parity: an SGLang server and qvac_grid_server take turns on the
 # GPU with the package's serving arguments, serve the same drive_traffic.py
 # cases, and must answer identically

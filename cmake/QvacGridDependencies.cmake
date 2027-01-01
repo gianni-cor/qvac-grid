@@ -1,24 +1,6 @@
-# Every external build input of the AOT kernels, with its pin.
-#
-# The production SGLang subset is vendored. Other kernel sources come from
-# pinned archives. For SGLang, regenerate third_party/sglang after changing
-# the pin, patches or selected sources. See third_party/README.md.
-#
-# Python packages (torch, tvm-ffi, NCCL and XGrammar for the build; Triton,
-# TileLang, CuTe DSL, FlashInfer and DeepGEMM for the run-time compile
-# sidecar) are pinned by version in docker/requirements-build.txt; the CUDA
-# toolkit by the base image tag in docker/build.Dockerfile.
-
-# --- Kernel source archives -------------------------------------------------
-# SGLang: sgl-kernel AOT sources (common_ops), JIT
-# kernel sources (tvm-ffi modules), and Triton/TileLang kernel definitions.
-# Pinned by commit (an exception to release pinning: no SGLang release
-# contains this revision). This is the authoritative pin.
-# CMake, the runtime manifest check, tools and tests read it from here.
+# Native sources are verified by tools/aot/native_package.py. This pin
+# identifies the origin of the reference data and upstream comparisons.
 set(QVAC_GRID_DEP_SGLANG_COMMIT "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d")
-set(QVAC_GRID_DEP_SGLANG_SHA256
-  "eca761b9d54a6cdebcc280b027fe68620c9089dd30c10909ce2ebe912648ec0a")
-
 # Pinned by commit: these projects publish no release containing the code
 # sgl-kernel builds. The commits are exactly the ones the SGLang sources above
 # pin.
@@ -40,12 +22,6 @@ set(QVAC_GRID_DEP_FLASHMLA_CUTLASS_SHA256
 
 set(QVAC_GRID_PATCHES_DIR "${CMAKE_CURRENT_LIST_DIR}/../patches")
 get_filename_component(QVAC_GRID_PATCHES_DIR "${QVAC_GRID_PATCHES_DIR}" ABSOLUTE)
-set(QVAC_GRID_PATCH_FILES_sglang
-  "${QVAC_GRID_PATCHES_DIR}/sglang/0001-sgl-kernel-no-python-module-entry-point.patch"
-  "${QVAC_GRID_PATCHES_DIR}/sglang/0003-qsa-compact-valid-columns.patch"
-  "${QVAC_GRID_PATCHES_DIR}/sglang/0004-v41-fp8-index.patch"
-  "${QVAC_GRID_PATCHES_DIR}/sglang/0005-gdn-lossless-tuple-verify.patch")
-
 # CUTLASS / CuTe headers for sgl-kernel common_ops (include/,
 # tools/util/include, examples/common, examples/77_blackwell_fmha).
 # sgl-kernel pins commit 57e3cfb4; v4.2.0 is the next release and these trees
@@ -55,13 +31,10 @@ set(QVAC_GRID_DEP_CUTLASS_SHA256
   "6a3d78bb59202cd4e086d8d4b4ecb5767773c83c87c2c0dee03e7128c3472eea")
 # FlashMLA builds against its own CUTLASS submodule commit (above).
 
-# Released Python distributions whose shipped headers/sources the kernel
-# builds compile. They are installed from docker/requirements-build.txt; the
-# build verifies the installed version before using them.
+# docker/kernel_sources.py verifies the FlashInfer archive before extraction.
 set(QVAC_GRID_DEP_FLASHINFER_VERSION "0.7.4")      # flashinfer_python
 # FlashInfer 0.7.4's prefill plan takes the fixed_uniform_q_len argument.
 set(QVAC_GRID_DEP_FLASHINFER_PREFILL_FIXED_UNIFORM_Q_LEN ON)
-set(QVAC_GRID_DEP_TVM_FFI_VERSION "0.1.11")         # apache-tvm-ffi
 
 # Mirror for release archives, e.g. an internal artifact store. Archives are
 # fetched from ${QVAC_GRID_DEP_MIRROR}/<project>/<name>-<version>.tar.gz when set.
@@ -118,20 +91,6 @@ macro(qvac_grid_detect_nvcc_version)
     string(REGEX MATCH "release [0-9.]+, V[0-9.]+" QVAC_GRID_NVCC_VERSION "${_qvac_grid_nvcc_text}")
   endif()
 endmacro()
-
-# Fails unless the Python distribution DIST (dist-info name, e.g.
-# flashinfer_python) installed next to PACKAGE_DIR has version EXPECTED.
-function(qvac_grid_require_dist_version DIST PACKAGE_DIR EXPECTED)
-  file(GLOB info "${PACKAGE_DIR}/../${DIST}-*.dist-info")
-  if(NOT info)
-    message(FATAL_ERROR "${DIST} ${EXPECTED} is not installed next to ${PACKAGE_DIR}")
-  endif()
-  list(GET info 0 info)
-  string(REGEX MATCH "${DIST}-([^/]+)\\.dist-info$" _ "${info}")
-  if(NOT CMAKE_MATCH_1 STREQUAL EXPECTED)
-    message(FATAL_ERROR "${DIST} at ${info} is ${CMAKE_MATCH_1}, expected ${EXPECTED}")
-  endif()
-endfunction()
 
 # Applies patches/<PROJECT>/*.patch (sorted) to the extracted tree DIR with
 # `patch -p1 --fuzz=0`. A marker in DIR records which patch set was applied,
@@ -198,63 +157,6 @@ function(qvac_grid_fetch_source NAME PIN SHA256 URL OUT_VAR)
   endif()
   qvac_grid_apply_patches(${NAME} "${${NAME}_SOURCE_DIR}")
   set(${OUT_VAR} "${${NAME}_SOURCE_DIR}" PARENT_SCOPE)
-endfunction()
-
-# Verify once per configure. Also track the inventory for incremental builds.
-function(qvac_grid_verify_sglang root)
-  get_property(verified GLOBAL PROPERTY QVAC_GRID_VERIFIED_SGLANG)
-  if(verified STREQUAL root)
-    return()
-  endif()
-  set(manifest "${root}/SHA256SUMS")
-  file(STRINGS "${manifest}" lines)
-  list(POP_FRONT lines revision)
-  if(NOT revision STREQUAL "# sgl-project/sglang ${QVAC_GRID_DEP_SGLANG_COMMIT}")
-    message(FATAL_ERROR "SGLang pin changed. Regenerate the subset with tools/aot/vendor_sglang.py")
-  endif()
-  set(inputs "${manifest}")
-  foreach(line IN LISTS lines)
-    if(NOT line MATCHES "^([0-9a-f]+)  ([a-zA-Z0-9_./+-]+)$")
-      message(FATAL_ERROR "Invalid SGLang inventory line: ${line}")
-    endif()
-    set(path "${root}/${CMAKE_MATCH_2}")
-    file(SHA256 "${path}" actual)
-    if(NOT actual STREQUAL CMAKE_MATCH_1)
-      message(FATAL_ERROR "Vendored SGLang hash mismatch: ${path}")
-    endif()
-    list(APPEND inputs "${path}")
-  endforeach()
-  if(NOT CMAKE_SCRIPT_MODE_FILE)
-    file(GLOB_RECURSE inventory FOLLOW_SYMLINKS CONFIGURE_DEPENDS LIST_DIRECTORIES false "${root}/*")
-    list(FILTER inventory EXCLUDE REGEX "/__pycache__/")
-    list(SORT inputs)
-    list(SORT inventory)
-    if(NOT "${inputs}" STREQUAL "${inventory}")
-      message(FATAL_ERROR "SGLang files differ from the inventory in ${manifest}")
-    endif()
-    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${inputs})
-  endif()
-  set_property(GLOBAL PROPERTY QVAC_GRID_VERIFIED_SGLANG "${root}")
-endfunction()
-
-function(qvac_grid_fetch_sglang OUT_VAR)
-  get_filename_component(vendor "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/../third_party/sglang" ABSOLUTE)
-  if(QVAC_GRID_SOURCE_DIR_sglang)
-    # A parent build passes its already prepared source to the AOT sub-builds.
-    set(root "${QVAC_GRID_SOURCE_DIR_sglang}")
-  elseif(FETCHCONTENT_SOURCE_DIR_SGLANG STREQUAL vendor)
-    set(root "${vendor}")
-  elseif(FETCHCONTENT_SOURCE_DIR_SGLANG OR QVAC_GRID_DEPENDENCY_PROFILE)
-    # Preserve the explicit full-tree path for upstream experiments.
-    qvac_grid_fetch_source(sglang "${QVAC_GRID_DEP_SGLANG_COMMIT}" "${QVAC_GRID_DEP_SGLANG_SHA256}"
-      "https://github.com/sgl-project/sglang/archive/${QVAC_GRID_DEP_SGLANG_COMMIT}.tar.gz" root)
-  else()
-    set(root "${vendor}")
-  endif()
-  if(root STREQUAL vendor)
-    qvac_grid_verify_sglang("${root}")
-  endif()
-  set(${OUT_VAR} "${root}" PARENT_SCOPE)
 endfunction()
 
 function(qvac_grid_fetch_flashinfer_src OUT_VAR)
@@ -357,13 +259,8 @@ set(QVAC_GRID_DEPENDENCY_PROFILE "" CACHE FILEPATH "Experimental kernel dependen
 if(QVAC_GRID_DEPENDENCY_PROFILE)
   include("${QVAC_GRID_DEPENDENCY_PROFILE}")
 endif()
-if(QVAC_GRID_NATIVE_PACKAGES)
-  set(QVAC_GRID_KERNEL_ID_KEY "kernel_abi")
-  set(QVAC_GRID_KERNEL_ID "qvac_grid.cuda.v2")
-else()
-  set(QVAC_GRID_KERNEL_ID_KEY "sglang")
-  set(QVAC_GRID_KERNEL_ID "${QVAC_GRID_DEP_SGLANG_COMMIT}")
-endif()
+set(QVAC_GRID_KERNEL_ID_KEY "kernel_abi")
+set(QVAC_GRID_KERNEL_ID "qvac_grid.cuda.v2")
 
 # Keep the licensed CUDA implementation and its exact Torch schemas. Only
 # the registration unit changes namespace. Never edit a dependency in place.

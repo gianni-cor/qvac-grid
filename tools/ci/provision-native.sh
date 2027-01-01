@@ -99,16 +99,13 @@ python=$("$uv" python find --managed-python 3.12.15)
 if [[ ! -x "$prefix/venv/bin/python" ]]; then
   "$uv" venv --python "$python" "$prefix/venv"
 fi
-# Reinstall FlashInfer on every run so the patches below always apply to the
-# released sources, including when this phase is repeated on an existing prefix.
+# The lock supplies native libraries. Python kernel distributions are never imported.
 "$uv" pip sync --python "$prefix/venv/bin/python" --require-hashes --only-binary :all: \
-  --index-strategy unsafe-best-match --reinstall-package flashinfer-python "$lock"
-"$uv" pip check --python "$prefix/venv/bin/python"
+  --index-strategy unsafe-best-match "$lock"
 site=$("$prefix/venv/bin/python" -c 'import sysconfig; print(sysconfig.get_path("purelib"))')
-# The sidecar compiles the TRT-LLM MoE modules from these sources at run time;
-# docker/build.Dockerfile applies the same patches.
+"$prefix/venv/bin/python" "$repo/docker/kernel_sources.py" "$prefix/sources"
 for patch_file in "$repo"/patches/flashinfer-python/*.patch; do
-  patch -d "$site/flashinfer" -p1 --forward < "$patch_file"
+  patch -d "$prefix/sources/flashinfer" -p1 --forward < "$patch_file"
 done
 (cd "$repo/patches/flashinfer-python" && sha256sum -- *.patch) > "$prefix/provenance/flashinfer-patches.sha256"
 
@@ -125,23 +122,23 @@ ln -sfn "$site/xgrammar/libxgrammar_bindings.so" "$prefix/xgrammar/libxgrammar_b
   # shellcheck disable=SC2016
   printf 'export PATH=%q:%q:%q:"$PATH"\n' "$prefix/venv/bin" "$prefix/bin" "$cuda_root/bin"
   for pair in "QVAC_GRID_CUDA_ROOT=$cuda_root" "QVAC_GRID_LIBTORCH_ROOT=$site/torch" \
-    "QVAC_GRID_TVM_FFI_ROOT=$site/tvm_ffi" "QVAC_GRID_NCCL_ROOT=$site/nvidia/nccl" \
-    "QVAC_GRID_FLASHINFER_ROOT=$site/flashinfer" "QVAC_GRID_DEEP_GEMM_ROOT=$site/deep_gemm" \
+    "QVAC_GRID_HUMMING_ROOT=$prefix/sources/humming" "QVAC_GRID_NCCL_ROOT=$site/nvidia/nccl" \
+    "QVAC_GRID_FLASHINFER_ROOT=$prefix/sources/flashinfer" "QVAC_GRID_DEEP_GEMM_ROOT=$prefix/sources/deep_gemm" \
     "QVAC_GRID_XGRAMMAR_ROOT=$prefix/xgrammar" "TORCH_CUDA_ARCH_LIST=$torch_arch" \
-    'CUDA_DISABLE_PTX_JIT=1' "QVAC_GRID_TRITON_COMPILE_CACHE_DIR=$prefix/kernel-cache"; do
+    'CUDA_DISABLE_PTX_JIT=1'; do
     printf 'export %s=%q\n' "${pair%%=*}" "${pair#*=}"
   done
 } > "$prefix/env.sh"
 
 "$prefix/venv/bin/python" -B - <<'PY'
-import importlib,sysconfig
+import ctypes
+import sysconfig
 from pathlib import Path
 assert (Path(sysconfig.get_path('include'))/'Python.h').is_file()
-# Load libraries on this OS without touching a GPU. This catches missing shared
-# libraries and glibc incompatibilities before any inference build is claimed.
-for name in ('torch','tvm_ffi','xgrammar','triton','flashinfer','tilelang'):
-    module=importlib.import_module(name)
-    print('import passed:',name,getattr(module,'__version__',''))
+site = Path(sysconfig.get_path('purelib'))
+for name in ('torch/lib/libtorch.so', 'nvidia/nccl/lib/libnccl.so.2', 'xgrammar/libxgrammar_bindings.so'):
+    ctypes.CDLL(str(site / name))
+    print('linked:', name)
 PY
 cp "$lock" "$prefix/provenance/requirements-build.lock"
 printf '%s\n' "$lock_hash" > "$prefix/provenance/requirements.sha256"

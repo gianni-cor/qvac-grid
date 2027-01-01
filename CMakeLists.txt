@@ -2,13 +2,8 @@ cmake_minimum_required(VERSION 3.22 FATAL_ERROR)
 
 project(qvac_grid LANGUAGES CXX)
 
-# AOT kernel architecture. "<sm>a" builds the packages of that SM, from the
-# templates in kernels/packages/sm<sm> into <build>/artifacts/sm<sm>: "90a"
-# for H100, "103a" for B300, "120a" for RTX 5090, "121a" for DGX Spark GB10.
-# Every packaged .so/.cubin name and the nvcc gencode of the release-built
-# wrappers derive from this one setting.
-set(QVAC_GRID_CUDA_ARCH "90a" CACHE STRING
-  "CUDA SM architecture suffix for packaged AOT kernels (90a, 103a, 120a or 121a)")
+# Each supported architecture supplies a native implementation and target specs.
+set(QVAC_GRID_CUDA_ARCH "90a" CACHE STRING "CUDA architecture for native Grid kernels")
 string(REGEX REPLACE "a$" "" QVAC_GRID_CUDA_ARCH_DIGITS "${QVAC_GRID_CUDA_ARCH}")
 set(QVAC_GRID_ARTIFACT_TARGET "sm${QVAC_GRID_CUDA_ARCH_DIGITS}")
 set(QVAC_GRID_ARCH_TAG "sm${QVAC_GRID_CUDA_ARCH}")
@@ -24,7 +19,7 @@ endif()
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 # Torch's CMake package enables CUDA internally. Its compiler probe must use a
-# dialect known to CMake 3.22; the tvm-ffi kernel modules below override nvcc
+# dialect known to CMake 3.22; the native kernel modules below override nvcc
 # to CUDA C++20 explicitly after discovery.
 set(CMAKE_CUDA_STANDARD 17)
 set(CMAKE_CUDA_STANDARD_REQUIRED ON)
@@ -50,14 +45,21 @@ if(QVAC_GRID_CPU_TESTS_ONLY)
   add_subdirectory(tests/cpu)
   return()
 endif()
-option(QVAC_GRID_NATIVE_MOE_CUDA "Build native DeepGEMM and FlashInfer model operators" OFF)
-option(QVAC_GRID_NATIVE_CUDA "Use experimental native CUDA implementations for supported BF16 operators" OFF)
-if(QVAC_GRID_NATIVE_CUDA OR QVAC_GRID_NATIVE_MOE_CUDA)
-  set(native_dir "${PROJECT_SOURCE_DIR}/kernels/native/${QVAC_GRID_ARTIFACT_TARGET}")
-  set(native_specs "${PROJECT_SOURCE_DIR}/kernels/specs/${QVAC_GRID_ARTIFACT_TARGET}")
-  if(NOT EXISTS "${native_dir}/build.cmake")
-    message(FATAL_ERROR "No native CUDA implementation for ${QVAC_GRID_ARCH_TAG}")
+# Grid has one serving ABI. A stale build cache must not silently select a
+# different ABI or stage binaries from a previous build.
+foreach(old_option QVAC_GRID_NATIVE_CUDA QVAC_GRID_NATIVE_MOE_CUDA QVAC_GRID_NATIVE_PACKAGES QVAC_GRID_BUILD_AOT_KERNELS)
+  if(DEFINED ${old_option} AND NOT ${old_option})
+    message(FATAL_ERROR "${old_option}=OFF is no longer supported. Use a fresh native build directory.")
   endif()
+endforeach()
+if(QVAC_GRID_PACKAGE_DIR)
+  message(FATAL_ERROR "QVAC_GRID_PACKAGE_DIR was removed. Grid builds its own native packages.")
+endif()
+
+set(native_dir "${PROJECT_SOURCE_DIR}/kernels/native/${QVAC_GRID_ARTIFACT_TARGET}")
+set(native_specs "${PROJECT_SOURCE_DIR}/kernels/specs/${QVAC_GRID_ARTIFACT_TARGET}")
+if(NOT EXISTS "${native_dir}/build.cmake")
+  message(FATAL_ERROR "No native CUDA implementation for ${QVAC_GRID_ARCH_TAG}")
 endif()
 
 # Preserve the serving target's existing optimization for extracted transport.
@@ -149,65 +151,33 @@ endif()
 # Kernel sources are downloaded at configure time from pinned archives and
 # patched where needed (cmake/QvacGridDependencies.cmake, patches/). kernels/
 # holds the specialization lists and third-party notices.
-option(QVAC_GRID_NATIVE_PACKAGES "Use the Grid native CUDA package ABI" ${QVAC_GRID_NATIVE_MOE_CUDA})
 include(cmake/QvacGridDependencies.cmake)
-if(QVAC_GRID_NATIVE_PACKAGES AND NOT QVAC_GRID_NATIVE_MOE_CUDA)
-  message(FATAL_ERROR "QVAC_GRID_NATIVE_PACKAGES requires QVAC_GRID_NATIVE_MOE_CUDA")
-endif()
 set(QVAC_GRID_KERNELS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/kernels")
 set(QVAC_GRID_KERNEL_SPECS_DIR "${QVAC_GRID_KERNELS_DIR}/specs" CACHE PATH "Kernel recipe directory")
 
-set(QVAC_GRID_TVM_FFI_ROOT "" CACHE PATH "TVM-FFI (apache-tvm-ffi) installation root")
-set(QVAC_GRID_ENABLE_QSA_AOT OFF)
-if(QVAC_GRID_NATIVE_PACKAGES)
-  set(QVAC_GRID_ENABLE_QSA_AOT ON)
-elseif(QVAC_GRID_TVM_FFI_ROOT)
-  find_path(QVAC_GRID_TVM_FFI_INCLUDE_DIR tvm/ffi/function.h
-    HINTS "${QVAC_GRID_TVM_FFI_ROOT}/include" NO_DEFAULT_PATH REQUIRED)
-  find_library(QVAC_GRID_TVM_FFI_LIBRARY NAMES tvm_ffi libtvm_ffi.so
-    HINTS "${QVAC_GRID_TVM_FFI_ROOT}/lib" NO_DEFAULT_PATH REQUIRED)
-  set(QVAC_GRID_ENABLE_QSA_AOT ON)
-else()
-  message(WARNING "QVAC_GRID_TVM_FFI_ROOT is not set: qvac_grid_server, "
-    "qvac_grid_rank_worker and the tests that need TVM-FFI are not built.")
-endif()
-
-# Kernel packages: the server loads <build>/artifacts/<target>/<package>.
-# kernels/packages/<target>/<package> holds each package's template (manifest
-# and recorded data); the binaries come from this build (AOT ON) or from a
-# directory of prebuilt packages (QVAC_GRID_PACKAGE_DIR).
 set(QVAC_GRID_PACKAGE_TEMPLATE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/kernels/packages/${QVAC_GRID_ARTIFACT_TARGET}" CACHE PATH "Kernel package templates")
 set(QVAC_GRID_PACKAGE_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/artifacts/${QVAC_GRID_ARTIFACT_TARGET}")
 file(MAKE_DIRECTORY "${QVAC_GRID_PACKAGE_OUTPUT_DIR}")
-set(QVAC_GRID_PACKAGE_DIR "" CACHE PATH
-  "Prebuilt kernel packages of QVAC_GRID_CUDA_ARCH (<dir>/<package>/manifest.json), staged into the build tree when QVAC_GRID_BUILD_AOT_KERNELS is OFF")
 set(QVAC_GRID_MODEL_REGISTRY_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/registry")
 set(QVAC_GRID_MODEL_REGISTRY_FILE "${QVAC_GRID_MODEL_REGISTRY_SOURCE_DIR}/models.json"
   CACHE FILEPATH "Model registry for the selected dependency profile")
 set(QVAC_GRID_MODEL_REGISTRY_BUILD_DIR "${CMAKE_CURRENT_BINARY_DIR}/artifacts/registry")
 file(MAKE_DIRECTORY "${QVAC_GRID_MODEL_REGISTRY_BUILD_DIR}")
-if(QVAC_GRID_NATIVE_PACKAGES)
-  find_package(Python3 REQUIRED COMPONENTS Interpreter)
-  set(QVAC_GRID_NATIVE_SOURCE_DIR "" CACHE PATH "Verified standalone native kernel sources")
-  set(native_import "${PROJECT_SOURCE_DIR}/tools/aot/native_package.py")
-  set(QVAC_GRID_KERNEL_SOURCE_ROOT "${PROJECT_SOURCE_DIR}/third_party/native")
-  if(QVAC_GRID_NATIVE_SOURCE_DIR)
-    set(QVAC_GRID_KERNEL_SOURCE_ROOT "${QVAC_GRID_NATIVE_SOURCE_DIR}")
-  endif()
-  file(GLOB_RECURSE native_inputs CONFIGURE_DEPENDS "${QVAC_GRID_KERNEL_SOURCE_ROOT}/*")
-  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${native_inputs}
-    "${native_import}" "${PROJECT_SOURCE_DIR}/tools/aot/native_codegen.py"
-    "${QVAC_GRID_MODEL_REGISTRY_FILE}" "${PROJECT_SOURCE_DIR}/kernels/native/sources.sha256")
-  execute_process(COMMAND "${Python3_EXECUTABLE}" -B "${native_import}" --sources "${QVAC_GRID_KERNEL_SOURCE_ROOT}"
-      --registry "${QVAC_GRID_MODEL_REGISTRY_FILE}"
-      --registry-output "${QVAC_GRID_MODEL_REGISTRY_BUILD_DIR}/models.json"
-    COMMAND_ERROR_IS_FATAL ANY)
-  add_compile_definitions(QVAC_GRID_NATIVE_PACKAGES=1)
-else()
-  qvac_grid_fetch_sglang(QVAC_GRID_SGLANG_SOURCE_DIR)
-  set(QVAC_GRID_KERNEL_SOURCE_ROOT "${QVAC_GRID_SGLANG_SOURCE_DIR}/python/sglang/kernels")
-  configure_file("${QVAC_GRID_MODEL_REGISTRY_FILE}" "${QVAC_GRID_MODEL_REGISTRY_BUILD_DIR}/models.json" COPYONLY)
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+set(QVAC_GRID_NATIVE_SOURCE_DIR "" CACHE PATH "Verified standalone native kernel sources")
+set(native_import "${PROJECT_SOURCE_DIR}/tools/aot/native_package.py")
+set(QVAC_GRID_KERNEL_SOURCE_ROOT "${PROJECT_SOURCE_DIR}/third_party/native")
+if(QVAC_GRID_NATIVE_SOURCE_DIR)
+  set(QVAC_GRID_KERNEL_SOURCE_ROOT "${QVAC_GRID_NATIVE_SOURCE_DIR}")
 endif()
+file(GLOB_RECURSE native_inputs CONFIGURE_DEPENDS "${QVAC_GRID_KERNEL_SOURCE_ROOT}/*")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${native_inputs}
+  "${native_import}" "${PROJECT_SOURCE_DIR}/tools/aot/native_codegen.py"
+  "${QVAC_GRID_MODEL_REGISTRY_FILE}" "${PROJECT_SOURCE_DIR}/kernels/native/sources.sha256")
+execute_process(COMMAND "${Python3_EXECUTABLE}" -B "${native_import}" --sources "${QVAC_GRID_KERNEL_SOURCE_ROOT}"
+    --registry "${QVAC_GRID_MODEL_REGISTRY_FILE}"
+    --registry-output "${QVAC_GRID_MODEL_REGISTRY_BUILD_DIR}/models.json"
+  COMMAND_ERROR_IS_FATAL ANY)
 set(QVAC_GRID_JIT_KERNEL_ROOT "${QVAC_GRID_KERNEL_SOURCE_ROOT}/jit")
 include(cmake/QvacGridNgramCorpus.cmake)
 
@@ -215,60 +185,39 @@ include(cmake/QvacGridNgramCorpus.cmake)
 set(QVAC_GRID_AOT_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/aot/${QVAC_GRID_ARTIFACT_TARGET}")
 file(MAKE_DIRECTORY "${QVAC_GRID_AOT_OUTPUT_DIR}")
 
-set(QVAC_GRID_FLASHINFER_ROOT "" CACHE PATH
-  "Installed FlashInfer source wheel (vendored CUTLASS headers for SGLang AOT modules)")
-
-if(QVAC_GRID_NATIVE_PACKAGES)
-  set(native_bindings "${CMAKE_CURRENT_BINARY_DIR}/native-bindings")
-  set(native_binding_tool "${PROJECT_SOURCE_DIR}/tools/aot/native_bindings.py")
-  set(native_binding_include "${PROJECT_SOURCE_DIR}/include/qvac_grid/kernels/native")
-  set(native_binding_headers "${native_binding_include}/entry.h" "${native_binding_include}/cuda.h")
-  set(kernel_includes "-I${PROJECT_SOURCE_DIR}/include")
-  foreach(dir IN LISTS TORCH_INCLUDE_DIRS)
-    list(APPEND kernel_includes "-I${dir}")
-  endforeach()
-  file(GLOB_RECURSE binding_sources CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/kernels/csrc/qvac_grid/*.cuh"
-    "${QVAC_GRID_FLASHINFER_ROOT}/data/csrc/*topk*.cu"
-    "${QVAC_GRID_FLASHINFER_ROOT}/data/csrc/batch_mla_sm90*.cu"
-    "${QVAC_GRID_FLASHINFER_ROOT}/data/csrc/trtllm_allreduce*.cu")
-  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${native_binding_tool}"
-    ${native_binding_headers} ${binding_sources} "${native_dir}/native_kpool.cu"
-    "${QVAC_GRID_FLASHINFER_ROOT}/data/csrc/topk_transform_checks.h"
-    "${QVAC_GRID_FLASHINFER_ROOT}/data/include/flashinfer/fast_topk_clusters_exact.cuh"
-    "${QVAC_GRID_FLASHINFER_ROOT}/data/csrc/tvm_ffi_utils.h")
-  execute_process(COMMAND "${Python3_EXECUTABLE}" -B "${native_binding_tool}"
-    --sources "${QVAC_GRID_KERNEL_SOURCE_ROOT}" --flashinfer "${QVAC_GRID_FLASHINFER_ROOT}"
-    --target "${native_dir}" --out "${native_bindings}" COMMAND_ERROR_IS_FATAL ANY)
-  set(QVAC_GRID_JIT_KERNEL_ROOT "${native_bindings}/jit")
-  # XGrammar includes DLPack by the standalone include path. Use the same
-  # declarations as LibTorch so the runtime needs a single DLPack version.
-  file(CONFIGURE OUTPUT "${native_bindings}/dlpack/dlpack.h" CONTENT "#include <ATen/dlpack.h>\n")
-  set(kernel_flashinfer_sources "${native_bindings}/flashinfer")
-  set(kernel_kpool "${native_bindings}/native_kpool.cu")
-else()
-  set(kernel_includes "-I${QVAC_GRID_TVM_FFI_INCLUDE_DIR}")
-  set(kernel_flashinfer_sources "${QVAC_GRID_FLASHINFER_ROOT}/data/csrc")
-  set(kernel_kpool "${native_dir}/native_kpool.cu")
+set(QVAC_GRID_FLASHINFER_ROOT "" CACHE PATH "FlashInfer CUDA sources and CUTLASS headers")
+if(NOT EXISTS "${QVAC_GRID_FLASHINFER_ROOT}/data/csrc/topk.cu")
+  message(FATAL_ERROR "Set QVAC_GRID_FLASHINFER_ROOT to the FlashInfer source wheel directory.")
 endif()
 
-option(QVAC_GRID_BUILD_AOT_KERNELS
-  "Build packaged AOT kernels from the pinned upstream sources (target: artifacts)"
-  OFF)
-if(QVAC_GRID_BUILD_AOT_KERNELS)
-  # Each root enables a kernel family; an unset one would silently drop that
-  # family from `artifacts` and produce an incomplete package.
-  set(QVAC_GRID_REQUIRED_AOT_ROOTS QVAC_GRID_FLASHINFER_ROOT)
-  if(NOT QVAC_GRID_NATIVE_PACKAGES)
-    list(APPEND QVAC_GRID_REQUIRED_AOT_ROOTS QVAC_GRID_TVM_FFI_ROOT)
-  endif()
-  foreach(root IN LISTS QVAC_GRID_REQUIRED_AOT_ROOTS)
-    if(NOT ${root})
-      message(FATAL_ERROR "QVAC_GRID_BUILD_AOT_KERNELS needs ${root} "
-        "(docker/build.Dockerfile sets it; CMakePresets.json passes it)")
-    endif()
-  endforeach()
-  include(cmake/QvacGridAotKernels.cmake)
-endif()
+set(native_bindings "${CMAKE_CURRENT_BINARY_DIR}/native-bindings")
+set(native_binding_tool "${PROJECT_SOURCE_DIR}/tools/aot/native_bindings.py")
+set(native_binding_include "${PROJECT_SOURCE_DIR}/include/qvac_grid/kernels/native")
+set(native_binding_headers "${native_binding_include}/entry.h" "${native_binding_include}/cuda.h")
+set(kernel_includes "-I${PROJECT_SOURCE_DIR}/include")
+foreach(dir IN LISTS TORCH_INCLUDE_DIRS)
+  list(APPEND kernel_includes "-I${dir}")
+endforeach()
+file(GLOB_RECURSE binding_sources CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/kernels/csrc/qvac_grid/*.cuh"
+  "${QVAC_GRID_FLASHINFER_ROOT}/data/csrc/*topk*.cu"
+  "${QVAC_GRID_FLASHINFER_ROOT}/data/csrc/batch_mla_sm90*.cu"
+  "${QVAC_GRID_FLASHINFER_ROOT}/data/csrc/trtllm_allreduce*.cu")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${native_binding_tool}"
+  ${native_binding_headers} ${binding_sources} "${native_dir}/native_kpool.cu"
+  "${QVAC_GRID_FLASHINFER_ROOT}/data/csrc/topk_transform_checks.h"
+  "${QVAC_GRID_FLASHINFER_ROOT}/data/include/flashinfer/fast_topk_clusters_exact.cuh"
+  "${QVAC_GRID_FLASHINFER_ROOT}/data/csrc/tvm_ffi_utils.h")
+execute_process(COMMAND "${Python3_EXECUTABLE}" -B "${native_binding_tool}"
+  --sources "${QVAC_GRID_KERNEL_SOURCE_ROOT}" --flashinfer "${QVAC_GRID_FLASHINFER_ROOT}"
+  --target "${native_dir}" --out "${native_bindings}" COMMAND_ERROR_IS_FATAL ANY)
+set(QVAC_GRID_JIT_KERNEL_ROOT "${native_bindings}/jit")
+# XGrammar includes DLPack by the standalone include path. Use the same
+# declarations as LibTorch so the runtime needs a single DLPack version.
+file(CONFIGURE OUTPUT "${native_bindings}/dlpack/dlpack.h" CONTENT "#include <ATen/dlpack.h>\n")
+set(kernel_flashinfer_sources "${native_bindings}/flashinfer")
+set(kernel_kpool "${native_bindings}/native_kpool.cu")
+
+include(cmake/QvacGridAotKernels.cmake)
 # qvac_grid_packages: the target's packages in the build tree.
 include(cmake/QvacGridPackages.cmake)
 
@@ -315,7 +264,6 @@ add_library(qvac_grid_checkpoint STATIC
   src/model_loader/checkpoint.cpp
   src/model_loader/generation_config.cpp
   src/model_loader/kernel_manifest.cpp
-  src/kernels/kernel_bundle.cpp
   src/kernels/cute_dsl_runtime.cpp
   src/model_loader/model_config.cpp
   src/model_loader/model_registry.cpp
@@ -588,7 +536,6 @@ add_library(qvac_grid_libtorch_runtime STATIC
   src/kernels/package_kernels.cpp
   src/models/qwen4_exp/qwen_package_kernels.cpp
   src/models/qwen4_exp/qwen_speculative_commit.cpp
-  src/kernels/triton_compile_sidecar.cpp
   src/kernels/triton_cubin.cpp
   src/kernels/triton_specialization.cpp
   src/model_executor/cuda_graph_input_staging.cpp
@@ -840,68 +787,59 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/include/qvac_grid/layers/attention/dsa_at
     src/models/glm5_next/glm5_next_model.cpp)
 endif()
 
-if(QVAC_GRID_ENABLE_QSA_AOT)
-  # The shared kernel module list (kernels/specs/tvm_ffi_modules.json) is built
-  # from the SGLang JIT kernel sources with explicit nvcc
-  # invocations: CMake 3.22 predates nvcc 13's CUDA20 dialect table.
-  # DeepGEMM headers provide the modules' CUTLASS dependency. The optional
-  # native MoE target also instantiates the SM90a GEMMs from these headers.
-  set(QVAC_GRID_DEEP_GEMM_ROOT "" CACHE PATH
-    "Installed deep_gemm package directory (site-packages/deep_gemm)")
-  include(cmake/QvacGridTvmFfiModules.cmake)
-  # The Qwen4Exp QSA indexer and hyperconnection modules exist only for the
-  # targets whose packages ship them (kernels/specs/tvm_ffi_modules.json).
-  set(QVAC_GRID_QSA_AOT_MODULE "${QVAC_GRID_TVM_FFI_MODULE_qsa_indexer_bf16_t_128_neox}")
-  set(QVAC_GRID_HYPERCONNECTION_AOT_MODULE
-    "${QVAC_GRID_TVM_FFI_MODULE_hyperconnection_bf16_t_2560}")
-  add_custom_target(qvac_grid_qsa_indexer_aot)
-  add_custom_target(qvac_grid_hyperconnection_aot)
-  if(TARGET qvac_grid_aot_qsa_indexer_bf16_t_128_neox)
-    add_dependencies(qvac_grid_qsa_indexer_aot qvac_grid_aot_qsa_indexer_bf16_t_128_neox)
-  endif()
-  if(TARGET qvac_grid_aot_hyperconnection_bf16_t_2560)
-    add_dependencies(qvac_grid_hyperconnection_aot qvac_grid_aot_hyperconnection_bf16_t_2560)
-  endif()
-  if(TARGET artifacts)
-    add_dependencies(artifacts qvac_grid_tvm_ffi_modules)
-  endif()
-  add_dependencies(qvac_grid_libtorch_runtime qvac_grid_hyperconnection_aot)
-  if(QVAC_GRID_HYPERCONNECTION_AOT_MODULE)
-    target_compile_definitions(
-      qvac_grid_libtorch_runtime PRIVATE
-      QVAC_GRID_DEFAULT_HYPERCONNECTION_OPS="${QVAC_GRID_HYPERCONNECTION_AOT_MODULE}")
-  endif()
-
-  target_sources(qvac_grid_libtorch_runtime PRIVATE
-    src/distributed/flashinfer_allreduce.cpp
-    src/layers/moe/flashinfer_cutlass_runner.cpp
-    src/layers/attention/flashinfer_gdn_kernel.cpp
-    src/layers/attention/flashinfer_gdn_prefill.cpp
-    src/layers/attention/flashinfer_workspace.cpp
-    src/models/qwen4_exp/qwen_qsa_attn_backend.cpp
-    src/models/qwen4_exp/qwen_qsa_attention_decode.cpp
-    src/models/qwen4_exp/qwen_qsa_indexer.cpp
-    src/models/qwen4_exp/qwen_tp_qsa_attention.cpp
-    src/models/qwen4_exp/qwen_generation.cpp
-    src/models/qwen4_exp/qwen_decoder_layer.cpp
-    src/models/qwen4_exp/qwen_mtp_model.cpp
-    src/models/qwen4_exp/qwen_text_model.cpp
-  )
-  if(QVAC_GRID_NATIVE_PACKAGES)
-    target_include_directories(qvac_grid_libtorch_runtime PRIVATE "${native_bindings}")
-  else()
-    target_include_directories(qvac_grid_libtorch_runtime PUBLIC "${QVAC_GRID_TVM_FFI_INCLUDE_DIR}")
-    target_link_libraries(qvac_grid_libtorch_runtime PUBLIC "${QVAC_GRID_TVM_FFI_LIBRARY}")
-  endif()
+# The shared kernel module list (kernels/specs/kernel_modules.json) is built
+# from the SGLang JIT kernel sources with explicit nvcc
+# invocations: CMake 3.22 predates nvcc 13's CUDA20 dialect table.
+# DeepGEMM headers provide the modules' CUTLASS dependency. The optional
+# native MoE target also instantiates the SM90a GEMMs from these headers.
+set(QVAC_GRID_DEEP_GEMM_ROOT "" CACHE PATH
+  "Installed deep_gemm package directory (site-packages/deep_gemm)")
+include(cmake/QvacGridKernelModules.cmake)
+# The Qwen4Exp QSA indexer and hyperconnection modules exist only for the
+# targets whose packages ship them (kernels/specs/kernel_modules.json).
+set(QVAC_GRID_QSA_AOT_MODULE "${QVAC_GRID_KERNEL_MODULE_qsa_indexer_bf16_t_128_neox}")
+set(QVAC_GRID_HYPERCONNECTION_AOT_MODULE
+  "${QVAC_GRID_KERNEL_MODULE_hyperconnection_bf16_t_2560}")
+add_custom_target(qvac_grid_qsa_indexer_aot)
+add_custom_target(qvac_grid_hyperconnection_aot)
+if(TARGET qvac_grid_aot_qsa_indexer_bf16_t_128_neox)
+  add_dependencies(qvac_grid_qsa_indexer_aot qvac_grid_aot_qsa_indexer_bf16_t_128_neox)
+endif()
+if(TARGET qvac_grid_aot_hyperconnection_bf16_t_2560)
+  add_dependencies(qvac_grid_hyperconnection_aot qvac_grid_aot_hyperconnection_bf16_t_2560)
+endif()
+if(TARGET artifacts)
+  add_dependencies(artifacts qvac_grid_kernel_modules)
+endif()
+add_dependencies(qvac_grid_libtorch_runtime qvac_grid_hyperconnection_aot)
+if(QVAC_GRID_HYPERCONNECTION_AOT_MODULE)
   target_compile_definitions(
-    qvac_grid_libtorch_runtime PUBLIC QVAC_GRID_ENABLE_FLASHINFER_GDN_AOT=1)
+    qvac_grid_libtorch_runtime PRIVATE
+    QVAC_GRID_DEFAULT_HYPERCONNECTION_OPS="${QVAC_GRID_HYPERCONNECTION_AOT_MODULE}")
 endif()
 
-if(QVAC_GRID_NATIVE_CUDA OR QVAC_GRID_NATIVE_MOE_CUDA)
-  include("${native_dir}/build.cmake")
-  set_property(SOURCE src/kernels/package_kernels.cpp APPEND PROPERTY COMPILE_DEFINITIONS
-    QVAC_GRID_NATIVE_TARGET="${QVAC_GRID_ARTIFACT_TARGET}")
-endif()
+target_sources(qvac_grid_libtorch_runtime PRIVATE
+  src/distributed/flashinfer_allreduce.cpp
+  src/layers/moe/flashinfer_cutlass_runner.cpp
+  src/layers/attention/flashinfer_gdn_kernel.cpp
+  src/layers/attention/flashinfer_gdn_prefill.cpp
+  src/layers/attention/flashinfer_workspace.cpp
+  src/models/qwen4_exp/qwen_qsa_attn_backend.cpp
+  src/models/qwen4_exp/qwen_qsa_attention_decode.cpp
+  src/models/qwen4_exp/qwen_qsa_indexer.cpp
+  src/models/qwen4_exp/qwen_tp_qsa_attention.cpp
+  src/models/qwen4_exp/qwen_generation.cpp
+  src/models/qwen4_exp/qwen_decoder_layer.cpp
+  src/models/qwen4_exp/qwen_mtp_model.cpp
+  src/models/qwen4_exp/qwen_text_model.cpp
+)
+target_include_directories(qvac_grid_libtorch_runtime PRIVATE "${native_bindings}")
+target_compile_definitions(
+  qvac_grid_libtorch_runtime PUBLIC QVAC_GRID_ENABLE_FLASHINFER_GDN_AOT=1)
+
+include("${native_dir}/build.cmake")
+set_property(SOURCE src/kernels/package_kernels.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+  QVAC_GRID_NATIVE_TARGET="${QVAC_GRID_ARTIFACT_TARGET}")
 
 target_include_directories(qvac_grid_libtorch_runtime PUBLIC include ${NCCL_INCLUDE_DIR})
 target_sources(qvac_grid_libtorch_runtime PRIVATE src/multimodal/embedding.cpp)
@@ -920,20 +858,6 @@ set_property(SOURCE src/kernels/autotune_table.cpp APPEND PROPERTY COMPILE_DEFIN
 set_property(SOURCE src/layers/attention/flashinfer_paged_attention.cpp
   src/layers/attention/paged_attention_backend.cpp APPEND PROPERTY COMPILE_DEFINITIONS
   "QVAC_GRID_FLASHINFER_PREFILL_FIXED_UNIFORM_Q_LEN=$<BOOL:${QVAC_GRID_DEP_FLASHINFER_PREFILL_FIXED_UNIFORM_Q_LEN}>")
-# Defaults of the Triton compile sidecar (TritonCompileOptions::defaults):
-# the interpreter, SGLang kernel sources and assembler the package build uses.
-find_package(Python3 COMPONENTS Interpreter QUIET)
-set(QVAC_GRID_TRITON_COMPILE_SGLANG_SOURCE "")
-if(DEFINED QVAC_GRID_SGLANG_SOURCE_DIR)
-  set(QVAC_GRID_TRITON_COMPILE_SGLANG_SOURCE "${QVAC_GRID_SGLANG_SOURCE_DIR}")
-endif()
-set(QVAC_GRID_TRITON_COMPILE_PTXAS "")
-if(QVAC_GRID_CUDA_ROOT)
-  set(QVAC_GRID_TRITON_COMPILE_PTXAS "${QVAC_GRID_CUDA_ROOT}/bin/ptxas")
-endif()
-set_source_files_properties(src/kernels/triton_compile_sidecar.cpp PROPERTIES
-  COMPILE_DEFINITIONS
-    "QVAC_GRID_TRITON_COMPILE_PYTHON=\"${Python3_EXECUTABLE}\";QVAC_GRID_TRITON_COMPILE_SCRIPT=\"${CMAKE_CURRENT_SOURCE_DIR}/tools/aot/triton_compile_sidecar.py\";QVAC_GRID_TRITON_COMPILE_SGLANG_SOURCE=\"${QVAC_GRID_TRITON_COMPILE_SGLANG_SOURCE}\";QVAC_GRID_TRITON_COMPILE_PTXAS=\"${QVAC_GRID_TRITON_COMPILE_PTXAS}\"")
 if(QVAC_GRID_XGRAMMAR_ROOT)
   target_include_directories(qvac_grid_libtorch_runtime PRIVATE
     "${QVAC_GRID_XGRAMMAR_INCLUDE_DIR}")
@@ -961,36 +885,32 @@ target_link_libraries(qvac_grid_libtorch_runtime
     ${CMAKE_DL_LIBS}
 )
 
-if(QVAC_GRID_ENABLE_QSA_AOT)
-  add_executable(qvac_grid_rank_worker src/entrypoints/rank_worker.cpp)
-  if(QVAC_GRID_NATIVE_CUDA)
-    target_include_directories(qvac_grid_rank_worker PRIVATE "${native_generated}")
-    target_compile_definitions(qvac_grid_rank_worker PRIVATE QVAC_GRID_NATIVE_CUDA=1)
-  endif()
-  target_compile_options(qvac_grid_rank_worker PRIVATE -O3)
-  target_link_libraries(qvac_grid_rank_worker PRIVATE qvac_grid_libtorch_runtime)
-  add_dependencies(qvac_grid_rank_worker qvac_grid_qsa_indexer_aot)
-  add_executable(qvac_grid_server src/entrypoints/http_server.cpp)
-  target_compile_options(qvac_grid_server PRIVATE -O3)
-  target_link_libraries(qvac_grid_server PRIVATE qvac_grid_http_frontend qvac_grid_libtorch_runtime)
-  add_dependencies(qvac_grid_server qvac_grid_qsa_indexer_aot)
-  add_dependencies(qvac_grid_server qvac_grid_rank_worker)
-  # A server target build also brings its packages up to date.
-  add_dependencies(qvac_grid_server qvac_grid_packages)
-  # Benchmark and debugging tools built alongside the server.
-  add_executable(
-    qvac_grid_qwen_single_request_benchmark
-    tools/benchmark/qwen_single_request_benchmark.cpp)
-  target_compile_options(qvac_grid_qwen_single_request_benchmark PRIVATE -O3)
-  target_link_libraries(
-    qvac_grid_qwen_single_request_benchmark PRIVATE qvac_grid_libtorch_runtime)
-  add_dependencies(qvac_grid_qwen_single_request_benchmark qvac_grid_qsa_indexer_aot)
-  add_dependencies(qvac_grid_qwen_single_request_benchmark qvac_grid_rank_worker)
-  add_executable(qvac_grid_http_request_prompt_dump
-    tools/benchmark/http_request_prompt_dump.cpp)
-  target_compile_options(qvac_grid_http_request_prompt_dump PRIVATE -O2)
-  target_link_libraries(qvac_grid_http_request_prompt_dump PRIVATE qvac_grid_http_frontend qvac_grid_libtorch_runtime)
-endif()
+add_executable(qvac_grid_rank_worker src/entrypoints/rank_worker.cpp)
+target_include_directories(qvac_grid_rank_worker PRIVATE "${native_generated}")
+target_compile_definitions(qvac_grid_rank_worker PRIVATE QVAC_GRID_NATIVE_CUDA=1)
+target_compile_options(qvac_grid_rank_worker PRIVATE -O3)
+target_link_libraries(qvac_grid_rank_worker PRIVATE qvac_grid_libtorch_runtime)
+add_dependencies(qvac_grid_rank_worker qvac_grid_qsa_indexer_aot)
+add_executable(qvac_grid_server src/entrypoints/http_server.cpp)
+target_compile_options(qvac_grid_server PRIVATE -O3)
+target_link_libraries(qvac_grid_server PRIVATE qvac_grid_http_frontend qvac_grid_libtorch_runtime)
+add_dependencies(qvac_grid_server qvac_grid_qsa_indexer_aot)
+add_dependencies(qvac_grid_server qvac_grid_rank_worker)
+# A server target build also brings its packages up to date.
+add_dependencies(qvac_grid_server qvac_grid_packages)
+# Benchmark and debugging tools built alongside the server.
+add_executable(
+  qvac_grid_qwen_single_request_benchmark
+  tools/benchmark/qwen_single_request_benchmark.cpp)
+target_compile_options(qvac_grid_qwen_single_request_benchmark PRIVATE -O3)
+target_link_libraries(
+  qvac_grid_qwen_single_request_benchmark PRIVATE qvac_grid_libtorch_runtime)
+add_dependencies(qvac_grid_qwen_single_request_benchmark qvac_grid_qsa_indexer_aot)
+add_dependencies(qvac_grid_qwen_single_request_benchmark qvac_grid_rank_worker)
+add_executable(qvac_grid_http_request_prompt_dump
+  tools/benchmark/http_request_prompt_dump.cpp)
+target_compile_options(qvac_grid_http_request_prompt_dump PRIVATE -O2)
+target_link_libraries(qvac_grid_http_request_prompt_dump PRIVATE qvac_grid_http_frontend qvac_grid_libtorch_runtime)
 
 file(GLOB_RECURSE QVAC_GRID_MODEL_DEFAULTS_FILES CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/configs/model_defaults/*.json")
 file(REMOVE_RECURSE "${CMAKE_CURRENT_BINARY_DIR}/artifacts/model_defaults")
@@ -1006,7 +926,7 @@ install(DIRECTORY "${QVAC_GRID_PACKAGE_OUTPUT_DIR}/"
   DESTINATION lib/qvac-grid/${QVAC_GRID_ARTIFACT_TARGET})
 install(FILES "${QVAC_GRID_MODEL_REGISTRY_BUILD_DIR}/models.json"
   DESTINATION lib/qvac-grid/registry)
-if(QVAC_GRID_ENABLE_QSA_AOT AND QVAC_GRID_QSA_AOT_MODULE)
+if(QVAC_GRID_QSA_AOT_MODULE)
   install(FILES
     "${QVAC_GRID_QSA_AOT_MODULE}"
     "${QVAC_GRID_HYPERCONNECTION_AOT_MODULE}"
@@ -1018,56 +938,23 @@ endif()
 if(TORCH_CXX_FLAGS)
   separate_arguments(QVAC_GRID_TORCH_CXX_FLAGS NATIVE_COMMAND "${TORCH_CXX_FLAGS}")
   target_compile_options(qvac_grid_libtorch_runtime PRIVATE ${QVAC_GRID_TORCH_CXX_FLAGS})
-  if(QVAC_GRID_ENABLE_QSA_AOT)
-    target_compile_options(
-      qvac_grid_qwen_single_request_benchmark PRIVATE ${QVAC_GRID_TORCH_CXX_FLAGS})
-    target_compile_options(qvac_grid_rank_worker PRIVATE ${QVAC_GRID_TORCH_CXX_FLAGS})
-    target_compile_options(qvac_grid_server PRIVATE ${QVAC_GRID_TORCH_CXX_FLAGS})
-  endif()
+  target_compile_options(
+    qvac_grid_qwen_single_request_benchmark PRIVATE ${QVAC_GRID_TORCH_CXX_FLAGS})
+  target_compile_options(qvac_grid_rank_worker PRIVATE ${QVAC_GRID_TORCH_CXX_FLAGS})
+  target_compile_options(qvac_grid_server PRIVATE ${QVAC_GRID_TORCH_CXX_FLAGS})
 endif()
 
-if(QVAC_GRID_ENABLE_QSA_AOT)
-  if(QVAC_GRID_XGRAMMAR_ROOT)
-    install(FILES "${QVAC_GRID_XGRAMMAR_LIBRARY}" DESTINATION lib)
-  endif()
-  set_target_properties(
-    qvac_grid_server qvac_grid_rank_worker
-    PROPERTIES
-    INSTALL_RPATH "$ORIGIN/../lib")
-  install(
-    TARGETS qvac_grid_server qvac_grid_rank_worker
-    RUNTIME DESTINATION bin)
+if(QVAC_GRID_XGRAMMAR_ROOT)
+  install(FILES "${QVAC_GRID_XGRAMMAR_LIBRARY}" DESTINATION lib)
 endif()
+set_target_properties(
+  qvac_grid_server qvac_grid_rank_worker
+  PROPERTIES
+  INSTALL_RPATH "$ORIGIN/../lib")
+install(
+  TARGETS qvac_grid_server qvac_grid_rank_worker
+  RUNTIME DESTINATION bin)
 
-if(NOT QVAC_GRID_NATIVE_PACKAGES)
-  # The run-time compile sidecar and what it reads (kernel specs, first-party
-  # Python kernels), in the source layout the tools expect. An installed server
-  # finds it through QVAC_GRID_TRITON_COMPILE_SCRIPT=
-  # <prefix>/share/qvac-grid/tools/aot/triton_compile_sidecar.py.
-  install(FILES
-    tools/aot/triton_compile_sidecar.py
-    tools/aot/kernel_bundle.py
-    tools/aot/package_layout.py
-    tools/aot/license_inventory.py
-    tools/aot/flashinfer_runtime.py
-    tools/aot/flashinfer_globaltimer.py
-    tools/aot/flashinfer_jit_modules.py
-    tools/aot/kernel_specs.py
-    tools/aot/extract_python_kernels.py
-    tools/aot/triton_kernels.py
-    tools/aot/deep_gemm_kernels.py
-    tools/aot/humming_kernels.py
-    tools/aot/tilelang_kernels.py
-    tools/aot/cute_dsl_kernels.py
-    tools/aot/inductor_kernels.py
-    tools/aot/inductor_reference.py
-    DESTINATION share/qvac-grid/tools/aot)
-  install(DIRECTORY "${QVAC_GRID_KERNEL_SPECS_DIR}/" DESTINATION share/qvac-grid/kernels/specs
-    FILES_MATCHING PATTERN "*.json")
-  install(DIRECTORY kernels/build/python_kernels/
-    DESTINATION share/qvac-grid/kernels/build/python_kernels
-    FILES_MATCHING PATTERN "*.py")
-endif()
 install(FILES LICENSE NOTICE DESTINATION share/qvac-grid)
 install(FILES kernels/LICENSE_INVENTORY.md kernels/THIRD_PARTY_NOTICES.md
   DESTINATION share/qvac-grid/kernels)

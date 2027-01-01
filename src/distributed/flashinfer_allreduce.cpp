@@ -93,7 +93,7 @@ struct DlView {
         break;
       default:
         throw std::invalid_argument(
-            "unsupported FlashInfer all-reduce TVM-FFI dtype");
+            "unsupported FlashInfer all-reduce kernel dtype");
     }
     tensor.shape = shape.data();
     tensor.strides = strides.data();

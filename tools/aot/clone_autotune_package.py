@@ -32,7 +32,7 @@ from normalize_autotune import (flashinfer_metadata, flashinfer_rows, flashinfer
 
 TABLE_KEYS = ('_metadata', '_source', 'flashinfer', 'flashinfer_trtllm_moe',
               'flashinfer_moe', 'triton')
-DEFAULT_LOCK = Path(__file__).parents[2] / 'docker' / 'requirements-build.lock'
+DEFAULT_LOCK = Path(__file__).parents[2] / 'cmake' / 'QvacGridDependencies.cmake'
 
 
 def numerical_key(values):
@@ -84,6 +84,8 @@ def package_flashinfer_rows(original, observed, declared=None):
 def pinned_version(lock, package):
     """The version `package` is pinned to in a hash-locked requirements file."""
     found = re.search(r'^' + re.escape(package) + r'==(\S+)', lock, re.MULTILINE)
+    if not found and package == 'flashinfer-python':
+        found = re.search(r'set\(QVAC_GRID_DEP_FLASHINFER_VERSION "([^"]+)"\)', lock)
     if not found:
         raise ValueError(f'{package} is not pinned in the build lock')
     return found.group(1)
@@ -205,7 +207,7 @@ def main():
                    help='GPU name an unstamped package table was recorded on, when converting it')
     p.add_argument('--runner',action='append',default=[],metavar='OP=RUNNER',
                    help='FlashInfer runner for an operation the package has no rows for yet')
-    p.add_argument('--lock',type=Path,default=DEFAULT_LOCK,help='build requirements lock')
+    p.add_argument('--lock',type=Path,default=DEFAULT_LOCK,help='source pins or a reference requirements lock')
     p.add_argument('--allow-missing-moe-tactics',action='store_true',
                    help='import a cache without some MoE operation the package selects; it runs the default tactic')
     a=p.parse_args()

@@ -105,9 +105,7 @@ void print_usage(const char *program, std::ostream &output) {
             " [--max-mamba-cache-size N] [--enable-linear-replayssm-spec] [--linear-replayssm-cache-len N]"
             " [--fp4-gemm-backend NAME] [--fp8-gemm-backend NAME] [--bf16-gemm-backend NAME] [--moe-runner-backend NAME]"
             " [--quantization NAME]"
-            " [--kernel-bundle DIR | --kernel-bundle-record-dir DIR] [--kernel-bundle-install-root DIR]"
-            " [--triton-compile-python PATH]"
-            " [--triton-compile-sglang-source DIR] [--triton-compile-cache-dir DIR]\n\n"
+            "\n\n"
             "--model-path is accepted for --model. Kernel and cache flags "
             "(--kv-cache-dtype ... --quantization) default to the value "
             "resolved for the checkpoint; a value the "
@@ -117,13 +115,7 @@ void print_usage(const char *program, std::ostream &output) {
             "never executes remote code. --cache-policy radix|none and "
             "--cuda-graph-batch-sizes CSV are compatibility aliases for "
             "--disable-radix-cache and --cuda-graph-bs-decode.\n"
-            "Packages ship no FlashInfer, Triton, TileLang or CuTe DSL kernels: a Python "
-            "sidecar compiles them on first use with the build's pinned "
-            "releases and SGLang kernel sources; --triton-compile-* override "
-            "the interpreter, the source tree and the compile cache "
-            "directory. --kernel-bundle selects non-CuTe bundle-only lookup; "
-            "--kernel-bundle-record-dir records warmup outputs for export. "
-            "CuTe DSL always requires its configured sidecar.\n"
+            "Grid requires native CUDA packages built for this GPU.\n"
             "ARTIFACTS may be the package root containing one target (sm90/) "
             "and registry/, a target directory such as sm90/, or a package "
             "containing manifest.json; with several targets installed, pass "
@@ -666,20 +658,6 @@ static ServerArgs parse_server_args_into(int argc, char **argv, ServerArgs resul
           "lora_marlin", "hpc_ops", "megamoe", "intel_xpu"});
     else if (option == "--quantization")
       result.quantization = value;
-    else if (option == "--kernel-bundle")
-      result.kernel_bundle = value;
-    else if (option == "--kernel-bundle-record-dir")
-      result.kernel_bundle_record_dir = value;
-    else if (option == "--kernel-bundle-install-root") {
-      if (!result.kernel_bundle_install_root.empty()) result.kernel_bundle_install_root += ':';
-      result.kernel_bundle_install_root += value;
-    }
-    else if (option == "--triton-compile-python")
-      result.triton_compile_python = value;
-    else if (option == "--triton-compile-sglang-source")
-      result.triton_compile_sglang_source = value;
-    else if (option == "--triton-compile-cache-dir")
-      result.triton_compile_cache_dir = value;
     else if (option == "--model-defaults-dir")
       result.model_defaults_dir = value;
     else if (option == "--artifacts")
@@ -947,8 +925,6 @@ static ServerArgs parse_server_args_into(int argc, char **argv, ServerArgs resul
   if (record_explicit && !seen.contains("--stream-idle-timeout"))
     result.stream_idle_timeout_seconds =
         timeout_from_environment("QVAC_GRID_STREAM_IDLE_TIMEOUT");
-  if (!result.kernel_bundle.empty() && !result.kernel_bundle_record_dir.empty())
-    throw std::invalid_argument("--kernel-bundle and --kernel-bundle-record-dir are mutually exclusive");
   in_addr parsed{};
   if (::inet_pton(AF_INET, result.host.c_str(), &parsed) != 1)
     throw std::invalid_argument("--host must be a valid IPv4 address");
@@ -970,9 +946,7 @@ void apply_server_arg_defaults(ServerArgs& args, const json::Value& values) {
     "--attn-dp-size", "--attention-data-parallel-size", "--enable-dp-attention",
     "--pp-size", "--pp", "--pipeline-parallel-size", "--cp-size", "--cp", "--context-parallel-size",
     "--disable-model-defaults", "--model-defaults-dir", "--trust-remote-code",
-    "--speculative-draft-model-path", "--speculative-draft-model", "--speculative-adaptive-config", "--speculative-ngram-external-corpus-path", "--kernel-bundle", "--kernel-bundle-record-dir",
-    "--kernel-bundle-install-root", "--triton-compile-python", "--triton-compile-sglang-source",
-    "--triton-compile-cache-dir"};
+    "--speculative-draft-model-path", "--speculative-draft-model", "--speculative-adaptive-config", "--speculative-ngram-external-corpus-path"};
   std::vector<std::string> tokens{"model-defaults"};
   const auto token = [](const json::Value& v) {
     if (v.is_null() || v.is_array() || v.is_boolean())

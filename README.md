@@ -20,8 +20,7 @@ kernels, rebuilt as a C++20/LibTorch server. The reasons for the port:
   launches run as native code, without interpreter overhead or the GIL
   between GPU steps.
 - **Kernels ship ahead of time.** Each GPU architecture gets a kernel
-  package built and hashed before deployment; kernels that must be compiled
-  at run time are compiled in a separate process, never inside the server.
+  package built and hashed before deployment. Serving uses native CUDA kernels.
 
 QVAC Grid adds changes that make it faster than SGLang or fit more tokens
 on each GPU:
@@ -40,14 +39,13 @@ on each GPU:
 
 QVAC Grid serves LLMs on NVIDIA GPUs.
 
-- **Fast:** optimized kernels (FlashInfer, FlashMLA, DeepGEMM, sgl-kernel,
-  Triton), CUDA graphs, overlapped scheduling and speculative
+- **Fast:** optimized kernels (FlashInfer, FlashMLA, DeepGEMM), CUDA graphs, overlapped scheduling and speculative
   decoding (MTP, NEXTN, EAGLE trees, DSpark, DFLASH, NGRAM).
 - **Multi-GPU:** tensor, expert and attention data parallelism, from one
   GPU to a full 8-GPU node.
-- **Models:** DeepSeek V4.1 Flash, GLM-5.3, GLM-5.3-Flash,
+- **Models:** DeepSeek V4.1 Flash, GLM-5.3-Flash,
   Qwen3.8-Flash-Next and Qwen3.8-27B, several with image input.
-- **Hardware:** H100, B300, RTX 5090, DGX Spark.
+- **Hardware:** H100 (SM90a).
 - **OpenAI-compatible HTTP API**, plus native endpoints such as `/generate`
   and `/server_info`.
 
@@ -56,14 +54,9 @@ QVAC Grid serves LLMs on NVIDIA GPUs.
 | Model | Input | GPU | GPUs per server |
 |---|---|---|---|
 | DeepSeek V4.1 Flash | Text, images | H100 | 8 |
-| DeepSeek V4.1 Flash | Text, images | B300 | 4 or 8 |
 | GLM-5.3-Flash | Text, images | H100 | 4 or 8 |
-| GLM-5.3-Flash | Text, images | B300 | 4 or 8 |
-| GLM-5.3 | Text | B300 | 8 |
 | Qwen3.8-Flash-Next | Text, images | H100 | 2 |
 | Qwen3.8-27B | Text, images | H100 | 1 |
-| Qwen3.8-27B | Text, images | RTX 5090 | 1 or 2 |
-| Qwen3.8-27B | Text, images | DGX Spark | 1 |
 
 The [running guide](docs/RUNNING.md) gives each model's launch command,
 defaults and limits.
@@ -79,10 +72,10 @@ replace `/absolute/path/to/DeepSeek-V4.1-Flash-1214` below.
 The build needs network access to fetch pinned dependencies; no GPU is needed
 until the server starts.
 
-The Docker image pins the toolchain the server needs both to build and to
-run: the CUDA 13.0 toolkit, and a Python environment with LibTorch, NCCL and
-the kernel compilers that the server's compile sidecar uses at run time. Every
-build then gets the same versions. To build without Docker, follow the
+Grid has one native CUDA build. It requires neither SGLang nor TVM-FFI.
+The source tree includes [licensed CUDA code](third_party/README.md)
+derived from SGLang. Docker and native provisioning use the same pinned
+kernel inputs. To build without Docker, follow the
 [native setup](docs/BUILD.md#native-setup).
 
 Clone the source and enter the reference build container:
@@ -112,13 +105,11 @@ and NVFP4 checkpoints default to a 1,048,576-token context.
 See the [DeepSeek launch guide](docs/RUNNING.md#deepseek-v41-flash)
 for memory and concurrency limits.
 
-`--ipc=host` lets the GPU processes share memory. The first start can take
-15 minutes or more while weights load and the compile sidecar fills the
-persistent cache. Wait for `QVAC Grid server listening` before sending
+`--ipc=host` lets the GPU processes share memory. Wait for the server to load weights, capture graphs and print
+`QVAC Grid server listening` before sending
 OpenAI-compatible requests to `http://127.0.0.1:30000/v1`.
 
-See the [build guide](docs/BUILD.md) for native setup, other GPUs, package
-reuse and tests, and [runtime requirements](docs/RUNNING.md#runtime-requirements)
+See the [build guide](docs/BUILD.md) for native setup and tests, and [runtime requirements](docs/RUNNING.md#runtime-requirements)
 for deployment outside the build container.
 
 ## Project layout
@@ -132,7 +123,8 @@ configs/   Built-in per-model and per-GPU defaults
 tools/     Kernel compilation, packaging, benchmarks and parity checks
 tests/     CTest suites and integration tests
 cmake/     CMake modules
-docker/    Build image and pinned Python requirements
+docker/    Build image, native libraries and kernel source pins
+third_party/native/   Verified CUDA and C++ sources and licenses
 patches/   Patches applied to pinned dependencies
 docs/      Guides
 ```

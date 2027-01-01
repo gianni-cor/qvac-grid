@@ -111,7 +111,7 @@ def census(repo, upstream, specs, built=None, reference=None):
                                       r'cute_dsl_function|tilelang_cubin|deep_gemm_cubin|compiled_cubin)\(', text)]
         if calls:
             callsites[str(source.relative_to(repo))] = calls
-    modules = json.loads((specs / 'tvm_ffi_modules.json').read_text())['modules']
+    modules = json.loads((specs / 'kernel_modules.json').read_text())['modules']
     tvm = []
     for entry in modules:
         root = entry.get('source_root', 'jit/csrc')

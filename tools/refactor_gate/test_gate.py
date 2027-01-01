@@ -363,8 +363,12 @@ class GateTests(unittest.TestCase):
                 g = Gate(args)
                 preset = 'release-sm103' if host == 'b300' else 'release-sm90'
                 self.assertEqual(g.build_preset, preset)
-                self.assertEqual(g.build_directory(gate.HERE.parents[1]),
-                    gate.HERE.parents[1]/('build-'+preset))
+                if host == 'b300':
+                    with self.assertRaisesRegex(ValueError, 'missing CMake configure preset'):
+                        g.build_directory(gate.HERE.parents[1])
+                else:
+                    self.assertEqual(g.build_directory(gate.HERE.parents[1]),
+                        gate.HERE.parents[1]/('build-'+preset))
                 profile = g.profiles['glm5_next']
                 env = g.environment(root, [0,1,2,3], profile)
                 if host == 'b300':
@@ -461,8 +465,7 @@ with open(os.environ['QVAC_TEST_BUILD_LOG'], 'a') as f:
 ''')
             cmake.chmod(0o755)
             libraries = root/'site packages/nvidia/cublas/lib'; libraries.mkdir(parents=True)
-            for preset, arch in [('release-sm90','9.0a'), ('release-sm103','10.3a'),
-                                 ('release-sm120','12.0a'), ('release-sm121','12.1a')]:
+            for preset, arch in [('release-sm90', '9.0a')]:
                 log = root/(preset+'.jsonl')
                 env = dict(os.environ, QVAC_TEST_SITE_PACKAGES=str(root/'site packages'),
                     QVAC_TEST_PYTHON=sys.executable, QVAC_TEST_BUILD_LOG=str(log),
@@ -714,7 +717,7 @@ with open(os.environ['QVAC_TEST_BUILD_LOG'], 'a') as f:
                 cpus='0-7', upstream_venv=root, vs_upstream=True, logprob_tol=0.05,
                 memory_tol=1.05, upstream_launches=None)
             g.report = {}; g.verify_claim = Mock(); g.environment = lambda *args: {}
-            g.build_preset = 'release-sm103'
+            g.build_preset = 'release-sm90'
             (root/'candidate').mkdir()
             (root/'candidate/CMakePresets.json').write_bytes((gate.HERE.parents[1]/'CMakePresets.json').read_bytes())
             g.check = Mock()
@@ -762,7 +765,7 @@ with open(os.environ['QVAC_TEST_BUILD_LOG'], 'a') as f:
                 for argv in starts:
                     if '--artifacts' in argv:
                         self.assertEqual(argv[argv.index('--artifacts')+1],
-                                         str(root/'candidate/build-release-sm103/artifacts'))
+                                         str(root/'candidate/build-release-sm90/artifacts'))
                 self.assertEqual([call.args[3] for call in traffic.wait_healthy.call_args_list],
                                  [7200 if iteration else 1800] * expected_new)
                 check = g.check.call_args_list[0]

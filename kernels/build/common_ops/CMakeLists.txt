@@ -16,13 +16,7 @@ set(QVAC_GRID_KERNEL_COMPILE_THREADS 8 CACHE STRING "nvcc --threads value")
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/../../../cmake/QvacGridDependencies.cmake")
 qvac_grid_fetch_cutlass("${QVAC_GRID_DEP_CUTLASS_VERSION}" "${QVAC_GRID_DEP_CUTLASS_SHA256}" cutlass_SOURCE_DIR)
-if(QVAC_GRID_NATIVE_PACKAGES)
-  set(SGLANG_ROOT "${QVAC_GRID_KERNEL_SOURCE_ROOT}")
-  set(K "${QVAC_GRID_KERNEL_SOURCE_ROOT}/aot")
-else()
-  qvac_grid_fetch_sglang(SGLANG_ROOT)
-  set(K "${SGLANG_ROOT}/python/sglang/kernels/aot")
-endif()
+set(K "${QVAC_GRID_KERNEL_SOURCE_ROOT}/aot")
 qvac_grid_fetch_flashinfer_src(FI)
 
 # Two variants of one source list: fast math with sm_90 + sm_90a for H100,
@@ -43,58 +37,13 @@ else()
   message(FATAL_ERROR "sgl-kernel common_ops has no variant for sm_${QVAC_GRID_CUDA_ARCH}")
 endif()
 
-if(QVAC_GRID_NATIVE_PACKAGES OR EXISTS "${SGLANG_ROOT}/common_ops.txt")
-  # Generated together with the reduced common_extension.cc registration.
-  file(STRINGS "${SGLANG_ROOT}/common_ops.txt" QVAC_GRID_KERNEL_SOURCES)
-  list(TRANSFORM QVAC_GRID_KERNEL_SOURCES PREPEND "${K}/csrc/")
-  if(QVAC_GRID_NATIVE_PACKAGES)
-    list(REMOVE_ITEM QVAC_GRID_KERNEL_SOURCES "${K}/csrc/common_extension.cc")
-    qvac_grid_register_dispatcher("${K}/csrc/common_extension.cc" sgl_kernel qvac_grid registration)
-    list(APPEND QVAC_GRID_KERNEL_SOURCES "${registration}")
-  endif()
-  list(APPEND QVAC_GRID_KERNEL_SOURCES "${FI}/csrc/norm.cu")
-else()
-  # Full source overrides still have upstream's complete registration.
-  set(QVAC_GRID_KERNEL_SOURCES
-    "${K}/csrc/allreduce/custom_all_reduce.cu"
-    "${K}/csrc/attention/merge_attn_states.cu"
-    "${K}/csrc/common_extension.cc"
-    "${K}/csrc/elementwise/activation.cu"
-    "${K}/csrc/elementwise/concat_mla.cu"
-    "${K}/csrc/elementwise/copy.cu"
-    "${K}/csrc/elementwise/dsv4_norm_rope.cu"
-    "${K}/csrc/elementwise/fused_add_rms_norm_kernel.cu"
-    "${K}/csrc/elementwise/pos_enc.cu"
-    "${K}/csrc/elementwise/topk.cu"
-    "${K}/csrc/expert_specialization/es_fp8_blockwise.cu"
-    "${K}/csrc/expert_specialization/es_sm100_mxfp8_blockscaled.cu"
-    "${K}/csrc/expert_specialization/es_sm100_mxfp8_blockscaled_group_quant.cu"
-    "${K}/csrc/gemm/fp8_gemm_kernel.cu"
-    "${K}/csrc/gemm/int8_gemm_kernel.cu"
-    "${K}/csrc/gemm/per_token_group_quant_8bit.cu"
-    "${K}/csrc/gemm/per_token_group_quant_8bit_v2.cu"
-    "${K}/csrc/gemm/per_token_quant_fp8.cu"
-    "${K}/csrc/grammar/apply_token_bitmask_inplace_cuda.cu"
-    "${K}/csrc/infllm_v2/max_pooling.cu"
-    "${K}/csrc/kvcacheio/transfer.cu"
-    "${K}/csrc/mamba/causal_conv1d.cu"
-    "${K}/csrc/memory/weak_ref_tensor.cpp"
-    "${K}/csrc/moe/cutlass_moe/w4a8/scaled_mm_entry.cu"
-    "${K}/csrc/moe/cutlass_moe/w4a8/w4a8_moe_data.cu"
-    "${K}/csrc/moe/cutlass_moe/w4a8/w4a8_grouped_mm_c3x.cu"
-    "${K}/csrc/moe/moe_align_kernel.cu"
-    "${K}/csrc/moe/fused_qknorm_rope_kernel.cu"
-    "${K}/csrc/moe/moe_sum.cu"
-    "${K}/csrc/moe/moe_sum_reduce.cu"
-    "${K}/csrc/moe/moe_topk_softmax_kernels.cu"
-    "${K}/csrc/moe/moe_topk_sigmoid_kernels.cu"
-    "${K}/csrc/moe/fp8_blockwise_moe_kernel.cu"
-    "${K}/csrc/moe/prepare_moe_input.cu"
-    "${K}/csrc/quantization/gguf/gguf_kernel.cu"
-    "${FI}/csrc/norm.cu"
-    "${FI}/csrc/renorm.cu"
-  )
-endif()
+# Generated together with the reduced common_extension.cc registration.
+file(STRINGS "${QVAC_GRID_KERNEL_SOURCE_ROOT}/common_ops.txt" QVAC_GRID_KERNEL_SOURCES)
+list(TRANSFORM QVAC_GRID_KERNEL_SOURCES PREPEND "${K}/csrc/")
+list(REMOVE_ITEM QVAC_GRID_KERNEL_SOURCES "${K}/csrc/common_extension.cc")
+qvac_grid_register_dispatcher("${K}/csrc/common_extension.cc" sgl_kernel qvac_grid registration)
+list(APPEND QVAC_GRID_KERNEL_SOURCES "${registration}")
+list(APPEND QVAC_GRID_KERNEL_SOURCES "${FI}/csrc/norm.cu")
 
 # Toolchain. Torch must not probe a GPU or inject its own gencodes.
 set(CMAKE_CUDA_ARCHITECTURES OFF)
@@ -115,7 +64,7 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 # Reproducibility: no build-host paths in the output, no RPATH.
 set(QVAC_GRID_PREFIX_MAP
-  "-ffile-prefix-map=${SGLANG_ROOT}=sglang"
+  "-ffile-prefix-map=${QVAC_GRID_KERNEL_SOURCE_ROOT}=sglang"
   "-ffile-prefix-map=${FI}=flashinfer"
   "-ffile-prefix-map=${cutlass_SOURCE_DIR}=cutlass")
 
@@ -162,7 +111,7 @@ if(QVAC_GRID_NVCC_RANDOM_SEED)
   list(APPEND QVAC_GRID_KERNEL_CUDA_FLAGS_RECORDED "--frandom-seed=<source path>")
 endif()
 qvac_grid_seed_sources(SOURCES ${QVAC_GRID_KERNEL_SOURCES}
-  PREFIXES "${SGLANG_ROOT}=sglang" "${CMAKE_CURRENT_BINARY_DIR}=registration" "${FI}=flashinfer")
+  PREFIXES "${QVAC_GRID_KERNEL_SOURCE_ROOT}=sglang" "${CMAKE_CURRENT_BINARY_DIR}=registration" "${FI}=flashinfer")
 target_include_directories(sgl_kernel_common_ops PRIVATE
   "${K}/include"
   "${K}/csrc"
@@ -202,9 +151,7 @@ target_link_libraries(sgl_kernel_common_ops PRIVATE
   ${TORCH_LIBRARIES} c10 CUDA::cuda_driver
   "${QVAC_GRID_cublas_LIBRARY}" "${QVAC_GRID_cublasLt_LIBRARY}")
 set(common_name "sgl_kernel_common_ops")
-if(QVAC_GRID_NATIVE_PACKAGES)
-  set(common_name "qvac_grid_common_ops")
-endif()
+set(common_name "qvac_grid_common_ops")
 set_target_properties(sgl_kernel_common_ops PROPERTIES
   OUTPUT_NAME "${common_name}_sm${QVAC_GRID_CUDA_ARCH}"
   LIBRARY_OUTPUT_DIRECTORY "${QVAC_GRID_AOT_OUTPUT_DIR}"
@@ -213,11 +160,9 @@ set_target_properties(sgl_kernel_common_ops PROPERTIES
 # Provenance sidecar consumed by tools/aot/refresh_package.py: every input
 # that determines the binary (patched sources by content, dependencies by
 # version or commit).
-qvac_grid_tree_digest(QVAC_GRID_KERNEL_SOURCES_SHA256 "${SGLANG_ROOT}/.."
+qvac_grid_tree_digest(QVAC_GRID_KERNEL_SOURCES_SHA256 "${QVAC_GRID_KERNEL_SOURCE_ROOT}/.."
   "${K}/include" "${K}/csrc" "${FI}/include" "${FI}/csrc")
-if(QVAC_GRID_NATIVE_PACKAGES)
-  string(SHA256 QVAC_GRID_KERNEL_SOURCES_SHA256 "${QVAC_GRID_KERNEL_SOURCES_SHA256}:${QVAC_GRID_REGISTRATION_DIGEST}")
-endif()
+string(SHA256 QVAC_GRID_KERNEL_SOURCES_SHA256 "${QVAC_GRID_KERNEL_SOURCES_SHA256}:${QVAC_GRID_REGISTRATION_DIGEST}")
 list(JOIN QVAC_GRID_KERNEL_CUDA_FLAGS_RECORDED " " QVAC_GRID_KERNEL_CUDA_FLAGS_TEXT)
 file(GENERATE
   OUTPUT "${QVAC_GRID_AOT_OUTPUT_DIR}/$<TARGET_FILE_NAME:sgl_kernel_common_ops>.provenance.json"

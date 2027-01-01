@@ -5,8 +5,7 @@
 # cmake/QvacGridDependencies.cmake and docker/. Outputs land in
 # ${QVAC_GRID_AOT_OUTPUT_DIR}; `qvac_grid_packages` assembles them into
 # <build>/artifacts/<target>/<package> from the templates in
-# kernels/packages/<target>, and `qvac_grid_refresh_packages` records a
-# validated build's hashes in those templates.
+# kernels/packages/<target>.
 
 include(ExternalProject)
 
@@ -24,9 +23,7 @@ set(QVAC_GRID_AOT_SUBBUILD_ARGS
   "-DQVAC_GRID_DEPENDENCY_PROFILE=${QVAC_GRID_DEPENDENCY_PROFILE}"
   "-DCMAKE_PREFIX_PATH=${CMAKE_PREFIX_PATH}"
   "-DCMAKE_CXX_COMPILER=${CMAKE_CXX_COMPILER}"
-  "-DQVAC_GRID_NATIVE_PACKAGES=${QVAC_GRID_NATIVE_PACKAGES}"
   "-DQVAC_GRID_KERNEL_SOURCE_ROOT=${QVAC_GRID_KERNEL_SOURCE_ROOT}"
-  "-DQVAC_GRID_SOURCE_DIR_sglang=${QVAC_GRID_SGLANG_SOURCE_DIR}"
   "-DQVAC_GRID_SOURCE_DIR_flashinfer=${QVAC_GRID_FLASHINFER_SOURCE_DIR}"
   "-DQVAC_GRID_CUDA_ARCH=${QVAC_GRID_CUDA_ARCH}"
   "-DQVAC_GRID_AOT_OUTPUT_DIR=${QVAC_GRID_AOT_OUTPUT_DIR}")
@@ -69,16 +66,14 @@ file(GLOB QVAC_GRID_COMMON_OPS_TEMPLATES
 foreach(template IN LISTS QVAC_GRID_COMMON_OPS_TEMPLATES)
   file(READ "${template}" template_text)
   string(FIND "${template_text}" "\"${QVAC_GRID_KERNEL_COMMON_OPS_NAME}\"" found)
-  if(QVAC_GRID_NATIVE_PACKAGES AND found EQUAL -1)
+  if(found EQUAL -1)
     string(FIND "${template_text}" "\"libqvac_grid_common_ops_sm${QVAC_GRID_CUDA_ARCH}.so\"" found)
   endif()
   if(NOT found EQUAL -1)
     set(QVAC_GRID_PACKAGES_NEED_COMMON_OPS ON)
   endif()
 endforeach()
-if(QVAC_GRID_NATIVE_PACKAGES)
-  set(QVAC_GRID_KERNEL_COMMON_OPS_NAME "libqvac_grid_common_ops_sm${QVAC_GRID_CUDA_ARCH}.so")
-endif()
+set(QVAC_GRID_KERNEL_COMMON_OPS_NAME "libqvac_grid_common_ops_sm${QVAC_GRID_CUDA_ARCH}.so")
 if(QVAC_GRID_PACKAGES_NEED_COMMON_OPS)
   ExternalProject_Add(qvac_grid_common_ops_build
     SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/kernels/build/common_ops"
@@ -109,20 +104,10 @@ elseif(QVAC_GRID_CUDA_ARCH STREQUAL "103a")
   add_dependencies(artifacts qvac_grid_flashmla_build)
 endif()
 
-# Triton, TileLang and CuTe DSL kernels are not built here: the server
-# compiles them at run time (tools/aot/triton_compile_sidecar.py; see
-# docs/ARCHITECTURE.md, Python-DSL kernels compiled at run time).
-
 # FA3 is compiled AOT here, never by the serving compile sidecar.
 if(QVAC_GRID_CUDA_ARCH STREQUAL "90a")
   qvac_grid_fetch_flashattention(QVAC_GRID_FLASHATTENTION_SOURCE_DIR)
-  set(QVAC_GRID_FA3_BYPRODUCT "libsgl_kernel_flash_ops_sm90a.so")
-  if(QVAC_GRID_DEP_FA3_SPLIT)
-    set(QVAC_GRID_FA3_BYPRODUCT "libsgl_fa3_sm90a.so")
-  endif()
-  if(QVAC_GRID_NATIVE_PACKAGES)
-    set(QVAC_GRID_FA3_BYPRODUCT "libqvac_grid_fa3_sm${QVAC_GRID_CUDA_ARCH}.so")
-  endif()
+  set(QVAC_GRID_FA3_BYPRODUCT "libqvac_grid_fa3_sm${QVAC_GRID_CUDA_ARCH}.so")
   ExternalProject_Add(qvac_grid_flash_ops_build
     SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/kernels/build/flash_ops"
     BINARY_DIR "${CMAKE_CURRENT_BINARY_DIR}/aot-build/flash_ops"

@@ -164,7 +164,7 @@ class Bf16Module:
         import tvm_ffi
         self.module_id, _, path = spec.partition("=")
         if not self.module_id or not path:
-            raise SystemExit("--bf16-module takes ID=PATH (the tvm_ffi_modules.json id and the built library)")
+            raise SystemExit("--bf16-module takes ID=PATH (the kernel_modules.json id and the built library)")
         self.module = tvm_ffi.load_module(path)
         self.device = device
 

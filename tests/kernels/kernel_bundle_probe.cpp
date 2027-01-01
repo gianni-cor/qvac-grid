@@ -1,4 +1,3 @@
-#include "qvac_grid/kernels/triton_compile_sidecar.h"
 #include "qvac_grid/kernels/kernel_bundle.h"
 #include "qvac_grid/models/qwen4_exp/qwen_artifact_package.h"
 #include <iostream>
@@ -19,34 +18,17 @@ int main(int argc, char** argv) {
         throw std::runtime_error("installed alias lost its manifest name");
       return 0;
     }
-    qvac_grid::TritonCompileOptions options;
-    options.bundle.directory = argv[1]; options.package_sha256 = argv[2]; options.arch = 90;
-    if (argc == 5) options.bundle.install_root = argv[4];
-    // Deliberately no Python, compiler, source or external cache configured.
-    qvac_grid::TritonCompileSidecar sidecar(options);
+    qvac_grid::KernelBundle bundle(argv[1], argv[2], 90, argc == 5 ? argv[4] : "");
     const auto a = qvac_grid::json::parse("{\"arch\":90,\"device\":7,\"multiprocessors\":132}");
     const auto b = qvac_grid::json::parse("{\"multiprocessors\":132,\"device\":0,\"arch\":90}");
     if (qvac_grid::kernel_bundle_identity(a) != qvac_grid::kernel_bundle_identity(b)) return 4;
-    const std::string mode(argv[3]);
-    if (mode == "flashinfer") {
-      const auto result = sidecar.compile_flashinfer("test.operation", std::string(64, 'a'));
-      if (result.abi_kind != "tvm_ffi" || result.symbols.size() != 1) return 3;
-    } else if (mode == "flashinfer_cubin") {
-      if (sidecar.fetch_flashinfer_cubin("test.cubin", std::string(64, 'a')).empty()) return 3;
-    } else if (mode == "deep_gemm") {
-      if (sidecar.compile_deep_gemm("{\"shape\":128}").symbol != "test_symbol") return 3;
-    } else if (mode == "tilelang") {
-      if (sidecar.compile_tilelang("{\"shape\":128}", {0, 132}).symbol != "test_symbol") return 3;
-    } else if (mode == "cute") {
-      (void)sidecar.compile_cute_dsl("{\"recipe\":\"test\"}", {0, 132});
-    } else if (mode == "cute_prepare") {
-      sidecar.prepare_cute_dsl({"{\"recipe\":\"test\",\"m\":1}", "{\"recipe\":\"test\",\"m\":2}"}, {0, 132});
-    } else {
-      const auto result = sidecar.compile("test.kernel", argv[3]);
-      if (result.symbol != "test_symbol" || result.threads_per_block != 128 ||
-          result.dynamic_shared_bytes != 64 || result.cluster_size != 1 ||
-          !result.cached || result.seconds != 0.0) return 3;
-      std::cout << result.cubin_path << '\n';
+    const auto request = qvac_grid::json::parse(argv[3]);
+    const auto result = bundle.lookup(qvac_grid::kernel_bundle_identity(request));
+    if (!result.at("cached").boolean() || result.at("seconds").number() != 0.0) return 3;
+    if (request.object().contains("kernel")) {
+      if (result.at("symbol").string() != "test_symbol" || result.at("num_warps").integer() != 4 ||
+          result.at("shared").integer() != 64 || result.at("cluster_size").integer() != 1) return 3;
+      std::cout << result.at("cubin").string() << '\n';
     }
     return 0;
   } catch (const std::exception& error) {

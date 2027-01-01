@@ -74,7 +74,7 @@ endforeach()
 
 # @COMMON_OPS@ defaults to the file the Qwen package's manifest records for
 # it: in sm90/_shared/<sha256>/ when the record is shared, else in the package.
-set(common_ops libsgl_kernel_common_ops_sm90a.so)
+set(common_ops libqvac_grid_common_ops_sm90a.so)
 set(sha256 0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef)
 set(sm90 "${QVAC_GRID_TEST_DIR}/common_ops/sm90")
 foreach(shared IN ITEMS true false)

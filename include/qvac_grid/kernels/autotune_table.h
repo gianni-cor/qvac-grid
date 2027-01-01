@@ -84,7 +84,7 @@ class AutotuneTable final {
                                                              std::int64_t output_width,
                                                              std::string_view op = kTrtllmFp4MoeOp) const;
 
-  // The package module (a tvm_ffi_modules.json id) that runs an unquantized
+  // The package module (a kernel_modules.json id) that runs an unquantized
   // BF16 linear y = x W^T for the exact (M, N, K), recorded by
   // tools/aot/tune_identical_tactics.py only where its output is
   // bit-identical to F.linear's (cuBLAS heuristic) on the stamped GPU and

@@ -61,7 +61,6 @@ foreach(pair IN ITEMS
     "tilelang_compile_server|runtime/tilelang_compile_server_test.py"
     "sidecar_cache_lock|runtime/sidecar_cache_lock_test.py"
     "benchmark_gate_http_tool|runtime/benchmark_gate_http_test.py"
-    "vendor_sglang|kernels/vendor_sglang_test.py"
     "build_package_tool|kernels/build_package_test.py"
     "package_templates|kernels/package_templates_test.py"
     "autotune_package|runtime/autotune_package_test.py"
@@ -78,7 +77,6 @@ foreach(pair IN ITEMS
   set_tests_properties(qvac_grid_${name} PROPERTIES LABELS "cpu;ci_fast" TIMEOUT 120
     ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
 endforeach()
-set_tests_properties(qvac_grid_vendor_sglang PROPERTIES SKIP_RETURN_CODE 77)
 # kernel_bundle_test.py makes its scratch directories in $TMPDIR, never in the
 # system's: give it one in the build tree when CTest runs it directly.
 file(MAKE_DIRECTORY "${PROJECT_BINARY_DIR}/kernel_bundle_tmp")
@@ -87,19 +85,12 @@ set_tests_properties(qvac_grid_kernel_bundle PROPERTIES ENVIRONMENT
 # The committed production templates, not an opt-in recipe directory.
 set_tests_properties(qvac_grid_package_templates PROPERTIES ENVIRONMENT
   "PYTHONDONTWRITEBYTECODE=1;QVAC_GRID_KERNEL_SPECS_DIR=${PROJECT_SOURCE_DIR}/kernels/specs")
-# Package staging into the build tree, and the test runner's placeholder
-# inputs (cmake -P only).
-add_test(NAME qvac_grid_stage_packages_test
-  COMMAND "${CMAKE_COMMAND}"
-    "-DQVAC_GRID_STAGE_SCRIPT=${PROJECT_SOURCE_DIR}/cmake/QvacGridStagePackages.cmake"
-    "-DQVAC_GRID_TEST_DIR=${PROJECT_BINARY_DIR}/stage_packages_test"
-    -P "${PROJECT_SOURCE_DIR}/tests/stage_packages_test.cmake")
 add_test(NAME qvac_grid_test_input_skip
   COMMAND "${CMAKE_COMMAND}"
     "-DQVAC_GRID_RUN_TEST_SCRIPT=${PROJECT_SOURCE_DIR}/tests/run_test.cmake"
     "-DQVAC_GRID_TEST_DIR=${PROJECT_BINARY_DIR}/test_input_skip"
     -P "${PROJECT_SOURCE_DIR}/tests/run_test_inputs_test.cmake")
-set_tests_properties(qvac_grid_stage_packages_test qvac_grid_test_input_skip
+set_tests_properties(qvac_grid_test_input_skip
   PROPERTIES LABELS "cpu;ci_fast" TIMEOUT 60)
 add_test(NAME qvac_grid_ci_runner
   COMMAND "${Python3_EXECUTABLE}" "${PROJECT_SOURCE_DIR}/tests/cpu/ci_runner_test.py")

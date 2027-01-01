@@ -84,7 +84,7 @@ def test_assembly(directory):
     module_receipt = library.with_name(library.name + ".provenance.json")
     module_receipt.write_text(json.dumps(dict(metadata, symbols=entry["entrypoints"])))
     output = directory / "package"
-    build_package.build_package(template, directory, output, None, native_specs=specs)
+    build_package.build_package(template, directory, output, native_specs=specs)
     original = (output / "manifest.json").read_bytes()
     check_package(directory, native.registry(json.loads((ROOT / "registry/models.json").read_text())),
                   json.loads(original))
@@ -92,7 +92,7 @@ def test_assembly(directory):
     for deps in ({}, {"kernel_abi": "unknown"}):
         receipt.write_text(json.dumps(dict(metadata, dependencies=deps)))
         try:
-            build_package.build_package(template, directory, output, None, native_specs=specs)
+            build_package.build_package(template, directory, output, native_specs=specs)
         except build_package.PackageError as exc:
             assert "ABI" in str(exc)
         else:
@@ -104,7 +104,7 @@ def test_assembly(directory):
                                dependencies={"kernel_abi": native.ABI, "apache_tvm_ffi": "old"})):
         module_receipt.write_text(json.dumps(bad))
         try:
-            build_package.build_package(template, directory, output, None, native_specs=specs)
+            build_package.build_package(template, directory, output, native_specs=specs)
         except build_package.PackageError as exc:
             assert "native C++" in str(exc)
         else:
@@ -113,13 +113,9 @@ def test_assembly(directory):
 
 
 def test_export(directory):
-    if (ROOT / "third_party/native").is_dir():
-        native.verify_sources(ROOT / "third_party/native")
-    vendor = ROOT / "third_party/sglang"
-    if not vendor.exists():
-        return  # Standalone builds have already verified their supplied export at configure time.
+    import shutil
     sources = directory / "export"
-    native.export_sources(vendor, sources)
+    shutil.copytree(ROOT / "third_party/native", sources)
     native.verify_sources(sources)
     assert not list(sources.rglob("*.py"))
     for name in ("common_ops.txt", "sources.json"):

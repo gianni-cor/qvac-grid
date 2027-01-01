@@ -6,7 +6,7 @@ describe, and tools/aot/build_package.py packages only what a template lists,
 so the two must agree:
 
 * every kernel record of a template names a file the build produces for its
-  target: a tvm-ffi module of a tvm_ffi_modules.json entry of that package, a
+  target: a tvm-ffi module of a kernel_modules.json entry of that package, a
   c10_libraries.json library, or a fixed output of
   cmake/QvacGridAotKernels.cmake (FlashMLA);
 * every spec entry of a package and target is listed by its template, so
@@ -39,7 +39,6 @@ SPECS = ROOT / "kernels" / "specs"
 TEMPLATES = ROOT / "kernels" / "packages"
 sys.path.insert(0, str(ROOT / "tools" / "aot"))
 import assemble_package  # noqa: E402
-import build_package  # noqa: E402
 import flashinfer_runtime  # noqa: E402
 import target_profile  # noqa: E402
 
@@ -57,7 +56,7 @@ def buildable(target: str, specs: Path = SPECS) -> set[str]:
     """Every file a build for target produces, whichever package uses it."""
     arch_tag = f"{target}a"
     files = set()
-    for entry in json.loads((specs / "tvm_ffi_modules.json").read_text())["modules"]:
+    for entry in json.loads((specs / "kernel_modules.json").read_text())["modules"]:
         if target in entry["targets"]:
             files.add(f"{entry['output']}_{arch_tag}.so")
     for entry in json.loads((specs / "c10_libraries.json").read_text())["libraries"]:
@@ -329,7 +328,7 @@ class PackageTemplates(unittest.TestCase):
         self.assertIn("sgl_kernel_jit_occupancy_cluster_probe", records)
         self.assertIn("__tvm_ffi_topk_plan", topk["entrypoints"])
         if at_pin(manifest):
-            spec = json.loads((SPECS / "tvm_ffi_modules.json").read_text())
+            spec = json.loads((SPECS / "kernel_modules.json").read_text())
             module = next(m for m in spec["modules"] if m["id"] == "dpsk_v4_topk_v2_true")
             flags = module["extra_cuda_cflags"] + module["extra_cuda_cflags_by_target"]["sm103"]
             for shape, selector in (("C8_OCC2", "c8_occ2"), ("C16_OCC1", "c16_occ1")):
@@ -385,7 +384,7 @@ class PackageTemplates(unittest.TestCase):
         for template in templates():
             manifest, specs = self.build[template]
             wrappers = {e["id"]: {f"__tvm_ffi_{w[0]}" for w in e.get("wrappers", [])}
-                        for e in json.loads((specs / "tvm_ffi_modules.json").read_text())["modules"]}
+                        for e in json.loads((specs / "kernel_modules.json").read_text())["modules"]}
             for record in manifest["kernels"]:
                 expected = wrappers.get(record.get("semantic_operation"))
                 if record.get("abi_kind") != "tvm_ffi_safe_call" or not expected:
@@ -416,9 +415,11 @@ class PackageTemplates(unittest.TestCase):
             for record in manifest.get("data_files", []):
                 with self.subTest(file=f"{template.parent.name}/{template.name}/{record['file']}"):
                     path = template / record["file"]
-                    if record["file"] in build_package.GENERATED_DATA:
+                    if record["file"] == "custom_all_reduce_v2.json":
                         self.assertFalse(path.exists(), "generated data file is committed")
-                        continue
+                        path = ROOT / "kernels/specs" / template.parent.name / record["file"]
+                        if not (ROOT / "kernels/native" / template.parent.name / "build.cmake").exists():
+                            continue
                     data = path.read_bytes()
                     self.assertEqual((hashlib.sha256(data).hexdigest(), len(data)),
                                      (record["sha256"], record["bytes"]))

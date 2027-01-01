@@ -80,183 +80,14 @@ FlashinferCutlassRunner::FlashinferCutlassRunner(
       num_experts_(num_experts),
       total_experts_(config.num_experts),
       pdl_supported_(device.is_cuda() && is_arch_support_pdl(device.index())) {
-#ifndef QVAC_GRID_NATIVE_PACKAGES
-  if (!device_.is_cuda() || first_expert_ < 0 || num_experts_ <= 0 ||
-      total_experts_ % num_experts_ != 0 ||
-      first_expert_ % num_experts_ != 0 ||
-      first_expert_ + num_experts_ > total_experts_) {
-    throw std::invalid_argument("invalid NVFP4 local expert range");
-  }
-  ep_size_ = total_experts_ / num_experts_;
-  ep_rank_ = first_expert_ / num_experts_;
-  if (fused_moe_module_path.empty()) {
-    throw std::invalid_argument(
-        "NVFP4 experts require a compiled FlashInfer fused-MoE runtime recipe");
-  }
-
-  c10::cuda::CUDAGuard guard(device_);
-  ModelWeights standalone;
-  auto& registry = weights ? *weights : standalone;
-  registry.expert_params_mapping = FusedMoE::make_expert_params_mapping(
-      "gate_proj", "down_proj", "up_proj", config.num_experts);
-  const auto allocate = [&](const std::string& suffix, bool down) {
-    return allocate_expert_parameter(checkpoint, registry, layer_prefix, suffix,
-        down, first_expert_, num_experts_, device_, true);
-  };
-  w13_packed_ = allocate("weight", false);
-  w2_packed_ = allocate("weight", true);
-  w13_block_scale_ = allocate("weight_scale", false);
-  w2_block_scale_ = allocate("weight_scale", true);
-  auto scale13 = allocate("weight_scale_2", false);
-  auto scale2 = allocate("weight_scale_2", true);
-  auto input13 = allocate("input_scale", false);
-  auto input2 = allocate("input_scale", true);
-  auto prepare = [this, scale13, scale2, input13, input2] {
-  auto gate = w13_packed_.chunk(2, 1)[1];
-  auto up = w13_packed_.chunk(2, 1)[0];
-  auto down = w2_packed_;
-  auto gate_scale = w13_block_scale_.chunk(2, 1)[1];
-  auto up_scale = w13_block_scale_.chunk(2, 1)[0];
-  auto down_scale = w2_block_scale_;
-  if (gate.scalar_type() != at::kByte || down.scalar_type() != at::kByte ||
-      gate_scale.scalar_type() != at::kFloat8_e4m3fn ||
-      gate.sizes() != at::IntArrayRef({num_experts_, intermediate_, hidden_ / 2}) ||
-      up.sizes() != gate.sizes() ||
-      down.sizes() != at::IntArrayRef({num_experts_, hidden_, intermediate_ / 2}) ||
-      gate_scale.sizes() !=
-          at::IntArrayRef({num_experts_, intermediate_, hidden_ / kGroup}) ||
-      up_scale.sizes() != gate_scale.sizes() ||
-      down_scale.sizes() !=
-          at::IntArrayRef({num_experts_, hidden_, intermediate_ / kGroup})) {
-    throw std::runtime_error("invalid NVFP4 expert checkpoint layout");
-  }
-  // TensorRT-LLM's fused gated activation multiplies the first half of the
-  // FC1 output by act(second half), i.e. its FC1 weights are stacked as
-  // w3_w1 = [up; gate]. Verified numerically on GB10 against the dequantized
-  // reference (5% vs 20% relative L2 for the opposite order).
-  w13_int64_ = w13_packed_.view(at::kLong);
-  w2_int64_ = w2_packed_.view(at::kLong);
-  w13_block_scale_swizzled_ = swizzle_nvfp4_block_scale(w13_block_scale_);
-  w2_block_scale_swizzled_ = swizzle_nvfp4_block_scale(w2_block_scale_);
-  w13_block_scale_int32_ = w13_block_scale_swizzled_.view(at::kInt);
-  w2_block_scale_int32_ = w2_block_scale_swizzled_.view(at::kInt);
-
-  const auto scalars = [](at::Tensor tensor) {
-    tensor = tensor.to(at::kCPU).to(at::kFloat).contiguous().flatten();
-    return std::vector<float>(tensor.data_ptr<float>(), tensor.data_ptr<float>() + tensor.numel());
-  };
-  const auto gate_scale_2 = scalars(scale13.select(1, 1));
-  const auto up_scale_2 = scalars(scale13.select(1, 0));
-  const auto down_scale_2 = scalars(scale2);
-  const auto gate_input = scalars(input13.select(1, 1));
-  const auto up_input = scalars(input13.select(1, 0));
-  const auto down_input = scalars(input2);
-  for (std::int64_t index = 0; index < num_experts_; ++index) {
-    // The single-alpha CUTLASS path shares one global scale between the gate
-    // and up halves; ModelOpt exports satisfy this for block-quantized.
-    if (gate_scale_2[index] != up_scale_2[index]) {
-      throw std::runtime_error(
-          "NVFP4 gate/up weight_scale_2 differ for expert " +
-          std::to_string(first_expert_ + index) +
-          "; the packaged single-alpha fused MoE cannot represent them");
-    }
-  }
-  // Reduce the per-expert activation scales with max().
-  w13_input_scale_ = std::max(
-      *std::max_element(gate_input.begin(), gate_input.end()),
-      *std::max_element(up_input.begin(), up_input.end()));
-  w2_input_scale_ = *std::max_element(down_input.begin(), down_input.end());
-  const auto float_options = at::TensorOptions().dtype(at::kFloat);
-  w13_weight_scale_2_ = at::tensor(gate_scale_2, float_options).to(device_);
-  w2_weight_scale_2_ = at::tensor(down_scale_2, float_options).to(device_);
-  w13_alpha_ = (w13_weight_scale_2_ * w13_input_scale_).contiguous();
-  w2_alpha_ = (w2_weight_scale_2_ * w2_input_scale_).contiguous();
-  w13_input_scale_quant_ =
-      at::full({}, 1.0 / w13_input_scale_, float_options).to(device_);
-  w2_input_scale_quant_ =
-      at::full({}, 1.0 / w2_input_scale_, float_options).to(device_);
-
-  // Order fixed by the binding for NVFP4: fc1 act global, fc1 block scales,
-  // fc1 alphas, fc2 act global, fc2 block scales, fc2 alphas.
-  quant_scales_ = grid_kernel::Array<grid_kernel::Tensor>{
-      tensor_bridge::owning_tensor(w13_input_scale_quant_),
-      tensor_bridge::owning_tensor(w13_block_scale_int32_),
-      tensor_bridge::owning_tensor(w13_alpha_),
-      tensor_bridge::owning_tensor(w2_input_scale_quant_),
-      tensor_bridge::owning_tensor(w2_block_scale_int32_),
-      tensor_bridge::owning_tensor(w2_alpha_)};
-  };
-
-  // Loading the first tensor onto CUDA above created LibTorch's context; the
-  // AOT module is a plain shared object exporting TVM-FFI safe calls.
-  module_handle_ = dlopen(fused_moe_module_path.c_str(), RTLD_NOW | RTLD_LOCAL);
-  if (module_handle_ == nullptr) {
-    throw std::runtime_error(
-        std::string("failed to load FlashInfer fused-MoE module '") +
-        fused_moe_module_path + "': " + dlerror());
-  }
-  try {
-    auto* init = reinterpret_cast<grid_kernel::Entry>(
-        load_symbol(module_handle_, QVAC_GRID_SYMBOL "init"));
-    const DLDataType activation{kDLBfloat, 16, 1};
-    const DLDataType weight{kDLInt, 64, 1};
-    const DLDataType output{kDLBfloat, 16, 1};
-    runner_.emplace(grid_kernel::invoke(init, activation, weight, output,
-                        /*use_deepseek_fp8_block_scale=*/false,
-                        /*use_w4_group_scaling=*/false,
-                        /*use_mxfp8_act_scaling=*/false,
-                        /*use_packed_weights=*/false,
-                        /*use_fused_finalize=*/true)
-                        .cast<tvm::ffi::Module>());
-    auto run_moe = (*runner_)->GetFunction("run_moe");
-    auto workspace_size = (*runner_)->GetFunction("get_workspace_size");
-    if (!run_moe.has_value() || !workspace_size.has_value()) {
-      throw std::runtime_error(
-          "FlashInfer fused-MoE runner lacks run_moe/get_workspace_size");
-    }
-    run_moe_ = run_moe.value();
-    workspace_size_ = workspace_size.value();
-  } catch (...) {
-    dlclose(module_handle_);
-    module_handle_ = nullptr;
-    throw;
-  }
-  if (weights) registry.after_loading.push_back(std::move(prepare));
-  else {
-    load_expert_checkpoint(registry, checkpoint, layer_prefix);
-    prepare();
-  }
-  ensure_workspace(64);
-#else
   throw std::invalid_argument("FlashInfer CUTLASS MoE requires a runtime-compiled module");
-#endif
 }
 
 FlashinferCutlassRunner::~FlashinferCutlassRunner() {
-#ifndef QVAC_GRID_NATIVE_PACKAGES
-  quant_scales_ = grid_kernel::Array<grid_kernel::Tensor>();
-  run_moe_ = tvm::ffi::Function();
-  workspace_size_ = tvm::ffi::Function();
-  runner_.reset();
-  if (module_handle_ != nullptr) dlclose(module_handle_);
-#endif
 }
 
 void FlashinferCutlassRunner::ensure_workspace(std::int64_t rows) {
-#ifndef QVAC_GRID_NATIVE_PACKAGES
-  if (rows <= workspace_rows_) return;
-  const std::int64_t padded_rows = std::max<std::int64_t>(rows, 64);
-  const std::int64_t bytes =
-      workspace_size_(padded_rows, hidden_, intermediate_, total_experts_,
-                      topk_, std::int64_t{1}, std::int64_t{0}, ep_size_,
-                      ep_rank_, false, kSwigluActivation)
-          .cast<std::int64_t>();
-  workspace_ = at::empty(
-      {bytes}, at::TensorOptions().device(device_).dtype(at::kByte));
-  workspace_rows_ = padded_rows;
-#else
   throw std::invalid_argument("FlashInfer CUTLASS MoE requires a runtime-compiled module");
-#endif
 }
 
 at::Tensor FlashinferCutlassRunner::forward(
@@ -264,43 +95,7 @@ at::Tensor FlashinferCutlassRunner::forward(
     const at::Tensor& topk_weights,
     const at::Tensor& /*local_topk_ids*/,
     const at::Tensor& global_topk_ids) {
-#ifndef QVAC_GRID_NATIVE_PACKAGES
-  if (hidden_states.dim() != 2 || hidden_states.size(1) != hidden_ ||
-      hidden_states.device() != device_ ||
-      hidden_states.scalar_type() != at::kBFloat16 ||
-      topk_weights.sizes() != global_topk_ids.sizes() ||
-      topk_weights.size(0) != hidden_states.size(0) ||
-      global_topk_ids.dim() != 2) {
-    throw std::invalid_argument("invalid NVFP4 MoE inputs");
-  }
-  c10::cuda::CUDAGuard guard(device_);
-  const std::int64_t rows = hidden_states.size(0);
-  ensure_workspace(rows);
-  const at::Tensor input = hidden_states.contiguous();
-  const at::Tensor ids = global_topk_ids.to(at::kInt).contiguous();
-  const at::Tensor weights = topk_weights.to(at::kFloat).contiguous();
-  at::Tensor output = at::empty({rows, hidden_}, input.options());
-
-  tensor_bridge::DlView output_view(output);
-  tensor_bridge::DlView input_view(input);
-  tensor_bridge::DlView ids_view(ids);
-  tensor_bridge::DlView weights_view(weights);
-  tensor_bridge::DlView fc1_view(w13_int64_);
-  tensor_bridge::DlView fc2_view(w2_int64_);
-  tensor_bridge::DlView workspace_view(workspace_);
-  tensor_bridge::StreamScope stream_scope(device_);
-  run_moe_(
-      output_view.view(), input_view.view(), ids_view.view(),
-      weights_view.view(), fc1_view.view(), nullptr, fc2_view.view(), nullptr,
-      quant_scales_, nullptr, nullptr, nullptr, nullptr,
-      /*swizzled_input_sf=*/true, std::int64_t{1}, std::int64_t{0}, ep_size_,
-      ep_rank_, std::int64_t{1}, std::int64_t{0}, /*enable_alltoall=*/false,
-      /*min_latency_mode=*/false, nullptr, /*enable_pdl=*/pdl_supported_,
-      kSwigluActivation, workspace_view.view());
-  return output;
-#else
   throw std::invalid_argument("FlashInfer CUTLASS MoE requires a runtime-compiled module");
-#endif
 }
 
 at::Tensor FlashinferCutlassRunner::dequantize_expert(

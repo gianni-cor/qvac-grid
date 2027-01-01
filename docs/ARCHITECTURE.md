@@ -15,7 +15,7 @@ and writes the HTTP response.
 |---|---|
 | Which process owns a request | [Process model](#process-model) and [request lifecycle](#requests) |
 | How a launch becomes a running model | [Startup](#startup), [argument resolution](#server-arguments) and [model defaults](#model-and-gpu-defaults) |
-| How a batch reaches the GPU | [Scheduling](#scheduling-and-execution), [rank worker](#inside-a-rank-worker) and [kernel dispatch](#how-kernels-are-called) |
+| How a batch reaches the GPU | [Scheduling](#scheduling-and-execution), [rank worker](#inside-a-rank-worker) and [kernel dispatch](#native-cuda-dispatch) |
 | Where tokens and recurrent state live | [Memory ownership](#memory-ownership), [prefix reuse](#request-cache-lifecycle) and [HiCache](#hierarchical-cache) |
 | How workers coordinate | [Collectives](#collectives) and [attention data parallelism](#attention-data-parallelism) |
 | How a model changes execution | [Model adapters](#model-specifics), [speculation](#speculative-decoding) and [multimodal inputs](#multimodal-serving) |
@@ -42,7 +42,7 @@ Headers under `include/qvac_grid/` mirror `src/`. Look under
 | `src/layers/` | Attention, linear and quantization, MoE, recurrent, normalization, hyperconnection and layer-boundary components |
 | `src/mem_cache/` | Request, KV and recurrent storage, allocators, configurators, host pools and HiCache; `unified_cache/` tree components |
 | `src/speculative/` | Worker selection, EAGLE, DSpark, NGRAM and DFlash orchestration, tree helpers |
-| `src/kernels/` | Package loaders, runtime compile requests and kernel launchers |
+| `src/kernels/` | Package loaders and native kernel launchers |
 | `src/model_loader/` | Model and generation config, registry, kernel manifests, safetensors |
 | `src/sampling/`, `src/constrained/` | Sampler, batch parameters, penalties, stop regexes, grammar backends and masks |
 | `src/distributed/` | NCCL, topology selection, FlashInfer and custom all-reduce, symmetric memory |
@@ -54,7 +54,7 @@ Headers under `include/qvac_grid/` mirror `src/`. Look under
 | `configs/speculative/` | Speculative policy files |
 | `kernels/specs/`, `kernels/build/`, `kernels/csrc/` | Specialization and recipe data, pinned kernel build inputs |
 | `kernels/packages/<sm>/` | Package templates and recorded data, never runtime-generated binaries |
-| `tools/aot/` | Package assembly and refresh, compile sidecar and recipe tools |
+| `tools/aot/` | Package assembly, native code generation and reference tools |
 | `tools/refactor_gate/`, `tools/benchmark/` | Gate comparing against SGLang, benchmark campaigns and differentials |
 | `tools/upstream_reference/`, `tools/deepseek_parity/` | SGLang reference fixtures and runtime-purity checks |
 | `tests/` | Registered CPU, GPU, component and HTTP suites; [test guide](../tests/README.md) |
@@ -66,97 +66,27 @@ See [package targets](#model-specifics) and the [kernel build guide](../kernels/
 
 ## Runtime boundary
 
-`qvac_grid_server` and `qvac_grid_rank_worker` use LibTorch/ATen for
-tensors, allocators, streams and CUDA graphs. Neither process runs Python,
-invokes a compiler or calls NVRTC. `CUDA_DISABLE_PTX_JIT=1` prevents
-the driver from compiling missing machine code. A separate **sidecar**
-handles runtime compilation.
+The server and rank workers run C++ and CUDA. Python runs build tools on
+the build host. A server never invokes a compiler or compile sidecar.
+Use `CUDA_DISABLE_PTX_JIT=1` so unsupported machine code fails explicitly.
+LibTorch/ATen supplies tensor operations alongside linked CUDA kernels
+and package modules. Native packages require neither TVM-FFI nor SGLang.
 
-| Kernel source | Build and load boundary |
-|---|---|
-| sgl-kernel `common_ops`, SGLang JIT C++/CUDA, FlashMLA | Compiled ahead of time; packaged and SHA-256 checked |
-| FlashInfer C++/CUDA | Pinned, hashed runtime recipes; compiled by the sidecar into an external cache |
-| DeepGEMM | Instantiations derived at run time from the operation, shapes and SM count; compiled by the sidecar |
-| Humming (`--moe-runner-backend humming`) | The pinned release's layer preparation, heuristics and NVRTC compile run in the sidecar; cubins launched by the server |
-| Triton, CuTe DSL, TileLang | Specialization or recipe requests compiled by the sidecar |
-| `torch.compile` functions | Inductor compiles in the sidecar; the server replays the recorded launches (`kernels/specs/inductor_kernels.json`) |
-| Operation without a compiled kernel | LibTorch/ATen implementation |
-
-`PackageKernels` rejects compile requests on a capturing stream or a
-stream whose state it cannot query. The server prepares kernels in stages.
-
-1. **Load.** Argument builders enumerate bounded length-dependent keys,
-   including ragged index layouts, MoE token counts and DFLASH verify
-   operations. This work still runs with `--skip-server-warmup`.
-2. **Capture.** Prewarm and load each module before capturing its graph.
-3. **Warmup.** Unless skipped, [warmup waves](RUNNING.md#startup-warmup)
-   exercise prefill, decode or verify at the configured batch sizes.
-4. **Serving.** An unseen eager specialization compiles before first use,
-   unless [bundle lookup](#optional-prebuilt-cache-bundle) requires a hit.
-
-The [purity check](../tools/deepseek_parity/deepseek_runtime_purity.py)
-traces Python, compiler invocations, NVRTC calls and PTX file opens. Only
-the sidecar process tree is exempt. A trace covers the paths it exercises.
-
-### Python-DSL kernels compiled at run time
-
-Every package declares `triton_runtime_compile`. `PackageKernels` rejects
-Triton cubin records in packages and rejects DSL compile requests from
-packages without that declaration. `kernels/specs/` lists the kernel sources
-and pins the compiler releases.
-
-| Family | Request and result |
-|---|---|
-| Triton | `TritonLaunchArgs` derives the real binder and specialization key; the sidecar rebuilds it from the extracted sources and returns a cubin plus launch metadata |
-| CuTe DSL | Checkpoint and device parameters select the recorded recipe; a short-lived compile child returns a TVM-FFI library without keeping a GPU context |
-| TileLang | Layer parameters select the recipe; the result is a TVM-FFI library or a cubin with its symbol, threads and dynamic shared memory |
-| FlashInfer | The manifest's `flashinfer_modules` declare operation, ABI, exports, capabilities and recipe hash; the pinned JitSpec generator builds on a cache miss |
-
-Each `PackageKernels` instance owns one sidecar. It serializes requests,
-retries once if the process dies and kills the process group on timeout.
-Device-specific compiles see only the requesting GPU. TileLang reuses
-a child per target and device environment. Each rank has its own instance
-and sidecar, and all of them share one cache: a sidecar looks an entry up and
-builds it under the entry's lock file, so the first rank to ask builds it and
-the others wait and load the result. A layer that resolves several CuTe DSL
-modules before serving names them in one request, and the missing ones
-compile side by side, a few at a time: each build opens a CUDA context on
-the rank's GPU. A module another rank is already building is skipped and
-loaded when that build is done, so the ranks build different modules at the
-same moment. See [sidecar settings](RUNNING.md#compile-sidecar).
-
-**Cache identity.** Keys include sources, recipe or specialization,
-architecture, toolchain and dependencies. A source move alone preserves
-identity. Some CuTe recipes also depend on SM count. Writers lock the
-entry and publish by atomic rename. Readers verify binary hashes.
-
-**Tuning.** FlashInfer validates recipes against
-[the spec](../kernels/specs/flashinfer_jit_modules.json). `AutotuneTable`
-selects a separately measured winner by GPU and environment stamp.
-Missing or ambiguous [tuning tables](../kernels/BUILD.md#per-gpu-autotune-tables)
-fail startup. Recheck correctness and performance after toolchain changes.
-
-**Runtime libraries.** The server checks the installed CuTe DSL and
-TileLang TVM runtimes against pinned hashes. TVM loads once with
-`RTLD_GLOBAL`. The pinned TileLang runtime targets x86_64.
-
-### Experimental native CUDA dispatch
+### Native CUDA dispatch
 
 The package target selects `kernels/native/<target>/` and
 `kernels/specs/<target>/`. The target's CUDA translation units include the
 operators they support from `kernels/native/common/` alongside architecture
 implementations such as the SM90 warp-group projection and multicast gather.
 The build rejects a missing implementation. At startup the linked target and
-the package target must both match the device. The default build keeps its
-compile sidecar.
+the package target must both match the device.
 
-Native MoE builds with `QVAC_GRID_NATIVE_PACKAGES` use the
-`qvac_grid.cuda.v2` ABI. The [importer](../tools/aot/native_package.py)
+Grid uses the `qvac_grid.cuda.v2` ABI. The [importer](../tools/aot/native_package.py)
 converts the shared registry and package templates at build time. The v2
 registry identifies architectures and supported manifests. The v5 manifest
 uses the ABI for runtime compatibility and records `data_revision` for
 model policy tables that verify their own origin. Registry and package
-formats must match. Legacy packages retain their upstream revision checks.
+formats must match.
 
 The common and FA3 libraries register their Torch schemas under
 `qvac_grid::` and `qvac_grid_fa3::`. CMake generates the registration units
@@ -166,7 +96,7 @@ The [call interface](../include/qvac_grid/kernels/kernel_call.h) borrows
 LibTorch storage for the duration of a call and shares ownership through
 DLPack for retained tensors. A scoped context passes the stream and allocator
 into the module. Collective modules return C++ factory functions for the
-communicator and its push and pull planes. Only legacy builds link TVM-FFI.
+communicator and its push and pull planes.
 The target's `custom_all_reduce_v2.json` supplies the recorded
 collective dispatch table. The packager verifies its bytes against each
 template and checks the dispatcher build receipts before copying binaries.
@@ -197,7 +127,7 @@ unpacker also checks the cache layout against the package before use.
 
 ### Native Humming on H100
 
-With native MoE enabled and `QVAC_GRID_HUMMING_ROOT` set, CMake instantiates
+With `QVAC_GRID_HUMMING_ROOT` set, CMake instantiates
 the grouped and indexed FP4 GEMMs and transforms from Humming 0.1.18 CUDA headers.
 `kernels/specs/sm90/devices/h100/humming_deepseek.json` records the DeepSeek plans.
 `kernels/specs/sm90/devices/h100/humming_glm.json` holds the GLM top-8 grouped plans
@@ -305,88 +235,6 @@ normalization and reduction order, including for partial acceptance.
 These controls fix arithmetic order for a given execution shape.
 Independent requests can still form different batches and run on
 different attention ranks, which can change greedy outputs.
-
-### Humming kernels compiled at run time (standard build)
-
-`PackageKernels::humming_plan` requests a plan for each expert projection
-(`w13` and `w2`). The request identifies quantization, N and K, local
-expert count, dtype, device name and SM count.
-
-The [sidecar helper](../tools/aot/humming_kernels.py) prepares the layer,
-chooses heuristics and invokes the pinned release's NVRTC driver for each
-tuning interval and the weight repack kernel. A [tuning override](../kernels/specs/humming_kernels.json)
-replaces the heuristic only for the specified device, shape, dtype,
-GEMM type and routed-row interval. The reply contains configuration strings,
-cubins, symbols and SHA-256 hashes.
-
-The [launcher](../src/layers/moe/humming_launcher.cpp) selects the interval
-by routed rows, checks tensors and sets up TMA descriptors, clusters and
-PDL attributes. `SharedCubinRegistry` shares modules by device and path.
-The weight transform rejects unsupported layouts, including fused E8M0
-scales, integer activations, zero points and block-scaled MMA.
-
-### DeepGEMM kernels compiled at run time
-
-`DeepGemmAot` derives configuration choices and template arguments from the
-operation, the real tensor dimensions and the device SM count. Covered
-operations include deterministic BF16 GEMM, FP8 GEMM and batched einsum, scale
-transpose, TF32 hyperconnection prenorm and MQA and paged-MQA logits.
-
-`PackageKernels::deep_gemm_cubin` sends header, function and template
-arguments to `tools/aot/deep_gemm_kernels.py`, which emits the DeepGEMM
-translation unit and uses the nvcc command line of the pinned sgl-deep-gemm
-release. The external cache keys the instantiation, architecture, compiler
-and release; a staging-directory rename publishes the cubin and its kernel
-symbol. Packages that list DeepGEMM cubins are rejected.
-
-FP8 recipes carry block-128 or block-32 scale granularity in their
-compilation and precompile keys. Block-32 accepts BF16 dynamic activations
-with FP32 weight scales, N divisible by 8 and K divisible by 32; block-128
-requires N divisible by 64 and K by 128. Unsupported dtype, shape and
-fallback combinations reject by name.
-
-On rank zero the first FP8 call for each (N, K) precompiles a list of M
-values derived from the chunked prefill size and the
-`SGLANG_JIT_DEEPGEMM_PRECOMPILE` and `SGLANG_JIT_DEEPGEMM_FAST_WARMUP`
-settings. Other operations compile when startup warmup first reaches them.
-Model-specific prewarming, such as mHC split counts, runs when weight loading
-ends, before the memory pool is sized.
-
-### Optional prebuilt cache bundle
-
-In bundle mode the [client](../src/kernels/triton_compile_sidecar.cpp)
-routes CuTe DSL to the local sidecar and other requests to
-[KernelBundle](../src/kernels/kernel_bundle.cpp). Lookup selects
-`<root>/<package-manifest-sha256>/sm<SM>/bundle.json`, then checks the
-format version, request identity, artifact hashes and license hashes.
-A miss reports the key and request and stops without compiling.
-
-| Family | What can change the lookup key |
-|---|---|
-| Triton | Tensor binding, compile-time constants and options |
-| DeepGEMM | Selected template arguments, including device-dependent choices |
-| TileLang | Factory parameters |
-| FlashInfer | Recipe or downloaded cubin identity |
-
-Wheel references resolve by distribution, version, metadata, relative
-file path and hash. Rewriting the package changes its manifest hash.
-See [recording and deployment](DISTRIBUTION.md#record-and-export-a-bundle)
-for the supported families and validation steps.
-
-### How kernels are called
-
-Every packaged file is verified against its `manifest.json` at startup.
-
-| Interface | Loader and dispatch |
-|---|---|
-| sgl-kernel LibTorch operators | `src/kernels/aot_ops.cpp`, c10 dispatcher (`common_ops`) |
-| Packaged TVM-FFI modules and FlashMLA | Shared-library loaders (`dlopen`) |
-| Sidecar-generated FlashInfer, CuTe and TileLang libraries | `PackageKernels` plus the same library boundary |
-| Sidecar-generated Triton, DeepGEMM, TileLang and Humming cubins | CUDA driver module load and launch |
-
-The layer supplies the actual tensors and parameters; manifest capabilities
-select the specialization. No serving path embeds Python or silently
-substitutes an unpackaged backend.
 
 ### Content and package hashing
 
@@ -1297,10 +1145,7 @@ cursors (`_advance_gdn_spec_cursors_kernel`), materialize due rows and track
 snapshots (`gdn_replayssm_compact_commit_kernel`), finish
 (`_finish_gdn_replayssm_circular_fold_kernel`), then
 `_fused_conv_window_scatter_with_mask_kernel` for working and track slots and
-the PLE commit. All five are Triton kernels listed in
-`kernels/specs/python_kernel_modules.json` and compiled at run time by the
-compile sidecar. The verify kernel compiles during graph warm-up, before
-capture.
+the PLE commit. The native build resolves the selected kernels before graph capture.
 
 With an FP32 recurrent state (Qwen3.5) the EAGLE commit folds lazily: a
 row's history stays in the ring until `write_pos + 2 × draft_tokens >
@@ -1437,7 +1282,7 @@ The compact window override remains unsupported. See [RUNNING](RUNNING.md).
 | `FusedKVMaterializeHelper`, `table_qk_norm_rope_`, `table_rope_inplace` | Draft context KV materialization with the packaged norm and RoPE kernels |
 | `KVLayerRouter`, `PlainPoolRouter`, `KVWriteLoc`, `PagedAttentionKvPool::store_prefix` | Routed and direct draft KV writes |
 | `SpecTpSync`, candidate gather | TP sync policy and candidate gather on the target group |
-| Retained-mass probabilities | Compiled by Inductor in the sidecar; the server replays the recorded launches |
+| Retained-mass probabilities | Requires a linked implementation for the selected backend |
 
 Under attention DP, a single-rank CUDA draft captures on its local attention
 group. When the live request count is at most the number of attention
@@ -1740,7 +1585,7 @@ draft load the contiguous range of routed experts owned by each EP rank.
 The standard MoE dispatcher maps global expert IDs to local indices. For the
 H100 catalog layouts, Humming groups local routes and derives the gate/up
 and down GEMM plans from each rank’s expert count, projection dimensions
-and checkpoint scales. The compile sidecar prepares both plans before graph
+and checkpoint scales. The native runtime resolves both linked plans before graph
 capture. Select the Marlin expert path with `--moe-runner-backend marlin`. Each
 expert's intermediate width is sharded across its MoE TP group. Shared
 experts use the full TP group, and their partial outputs join the routed
@@ -1785,8 +1630,7 @@ readings without changing them.
 Shared `EngramConfig` and `EngramEmbedding` (`--engram-config`) place
 DeepSeek V4.1's Engram tables on the GPU by default, use peer reads inside a
 TP NVLink domain and keep CPU placement explicit. `PeerDeviceMemory` owns VMM
-device allocations and peer mappings; the peer-gather kernel compiles
-through the sidecar. Unsupported replication and DP lookup layouts reject,
+device allocations and peer mappings; the peer-gather kernel is compiled ahead of time. Unsupported replication and DP lookup layouts reject,
 and infeasible default sizing rejects with the byte shortfall.
 
 DeepSeek V4.1 loads contiguous EP expert shards. With
@@ -1842,10 +1686,10 @@ indexer can score consecutive queries of one request as a group: the WGMMA
 kernel reads one KV tile and applies each query's own weights and causal
 length, and each query keeps its own score row and top-k selection. Ordinary
 decode and variable-width groups use the single-query launch. The FP32 top-k
-uses a length-bounded upcast, compiled by the sidecar. Eager prefill keeps the
+uses a length-bounded upcast. Eager prefill keeps the
 BF16 reduction output through candidate block selection and token top-k. The
 fused dense prefill scorer computes BF16 scores and the 32-head weighted sum
-in one Triton launch, with head shape and tile sizes from the package;
+in one kernel launch, with head shape and tile sizes from the package;
 `--enable-fused-indexer-prefill` and `--disable-fused-indexer-prefill` choose
 between it and an ATen GEMM plus head reduction.
 

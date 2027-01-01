@@ -1,7 +1,4 @@
 #include "qvac_grid/kernels/kernel_entry.h"
-#ifndef QVAC_GRID_NATIVE_PACKAGES
-#include <tvm/ffi/reflection/accessor.h>
-#endif
 #include "qvac_grid/distributed/custom_all_reduce_v2.h"
 
 #include "qvac_grid/distributed/collective_topology.h"
@@ -245,20 +242,10 @@ struct CustomAllReduceV2::Impl {
           cfg.num_push_blocks, cfg.num_pull_blocks, cfg.num_mc_blocks));
       return;
     }
-#ifdef QVAC_GRID_NATIVE_PACKAGES
     const auto planes = grid_kernel::invoke(
         reinterpret_cast<grid_kernel::Entry>(kernels.register_communicator)).cast<grid_kernel::Planes>();
     const auto push_init = planes.push;
     const auto pull_init = planes.pull;
-#else
-    register_collective_communicator(kernels.register_communicator);
-    const auto push_init =
-        tvm::ffi::reflection::GetMethod("sgl.distributed.PushPlane", "__ffi_init__");
-    const auto pull_init =
-        tvm::ffi::reflection::GetMethod("sgl.distributed.PullPlane", "__ffi_init__");
-    const auto communicator_init =
-        tvm::ffi::reflection::GetMethod("sgl.distributed.Communicator", "__ffi_init__");
-#endif
     const std::int64_t push_slots = 2 * world_size;
     // mc_at: the multicast address of a workspace offset, 0 without one.
     const auto mc_at = [&](std::int64_t offset) {
@@ -284,16 +271,8 @@ struct CustomAllReduceV2::Impl {
                     slice_all(layout.semaphore_offset,
                         {std::max(cfg.workspace_sm_count, cfg.num_pull_blocks), kSemaphoreBytes}),
                     mc_at(layout.pull_offset), mc_at(layout.semaphore_offset), cfg.num_pull_blocks);
-#ifdef QVAC_GRID_NATIVE_PACKAGES
       communicators.push_back(planes.create(push, pull));
       if (cfg.num_mc_blocks) planes.multicast(communicators.back(), *cfg.num_mc_blocks);
-#else
-      communicators.push_back(communicator_init(push, pull).cast<grid_kernel::ObjectRef>());
-      if (cfg.num_mc_blocks)
-        tvm::ffi::reflection::GetMethod("sgl.distributed.Communicator",
-                                        "set_pull_multicast_blocks")(communicators.back(),
-                                                                     *cfg.num_mc_blocks);
-#endif
     }
     // Rank 0 logs it.
     if (!process || process->rank == 0)
@@ -564,7 +543,7 @@ void CustomAllReduceV2::all_gather_push(void* kernel,const at::Tensor& input,at:
 #if defined(QVAC_GRID_ENABLE_FLASHINFER_GDN_AOT)
   (void)kernel_call(reinterpret_cast<grid_kernel::Entry>(kernel),input.device(),impl_->communicators.front(),OwnedTensor{input},OwnedTensor{output},nullptr);
 #else
-  throw std::runtime_error("NVLink all-gather needs TVM FFI support");
+  throw std::runtime_error("NVLink all-gather needs native collective kernels");
 #endif
 }
 void CustomAllReduceV2::moe_finalize_all_reduce_mhc_post(void* kernel, const at::Tensor& out,
@@ -581,7 +560,7 @@ void CustomAllReduceV2::moe_finalize_all_reduce_mhc_post(void* kernel, const at:
                      impl_->communicators.front(), out, gemm2_out, permuted_idx, expert_weights,
                      shared_output, mhc_out, residual, post, comb);
 #else
-  throw std::runtime_error("fused MoE all-reduce needs TVM FFI support");
+  throw std::runtime_error("fused MoE all-reduce needs native collective kernels");
 #endif
 }
 void CustomAllReduceV2::all_reduce_mhc_post_combine_norm(void* kernel, const at::Tensor& out,
@@ -598,7 +577,7 @@ void CustomAllReduceV2::all_reduce_mhc_post_combine_norm(void* kernel, const at:
                      impl_->communicators.front(), out, partial, permuted_idx, weights, nullptr,
                      mhc_out, residual, post, comb, pre, norm_weight, eps, normalized);
 #else
-  throw std::runtime_error("fused attention all-reduce needs TVM FFI support");
+  throw std::runtime_error("fused attention all-reduce needs native collective kernels");
 #endif
 }
 void CustomAllReduceV2::moe_finalize_all_reduce_mhc_post_combine_norm_quant(void* kernel,
@@ -617,7 +596,7 @@ void CustomAllReduceV2::moe_finalize_all_reduce_mhc_post_combine_norm_quant(void
                      shared_output, mhc_out, residual, post, comb, pre, norm_weight, eps, normalized,
                      quantized, scales);
 #else
-  throw std::runtime_error("fused MoE all-reduce needs TVM FFI support");
+  throw std::runtime_error("fused MoE all-reduce needs native collective kernels");
 #endif
 }
 std::int64_t CustomAllReduceV2::push_blocks() const noexcept {
@@ -638,7 +617,7 @@ void CustomAllReduceV2::all_gather_pull(void* kernel,const at::Tensor& input,at:
 #if defined(QVAC_GRID_ENABLE_FLASHINFER_GDN_AOT)
   (void)kernel_call(reinterpret_cast<grid_kernel::Entry>(kernel),input.device(),impl_->communicators.front(),OwnedTensor{input},OwnedTensor{output},nullptr,multicast_output,std::int64_t{0});
 #else
-  throw std::runtime_error("NVLink all-gather needs TVM FFI support");
+  throw std::runtime_error("NVLink all-gather needs native collective kernels");
 #endif
 }
 void CustomAllReduceV2::all_gather_columns(void* kernel,const std::array<at::Tensor,4>& columns,std::int64_t multicast_output,
@@ -652,7 +631,7 @@ void CustomAllReduceV2::all_gather_columns(void* kernel,const std::array<at::Ten
                      OwnedTensor{columns[0]},OwnedTensor{columns[1]},OwnedTensor{columns[2]},OwnedTensor{columns[3]},
                      multicast_output,output_bytes,by_group);
 #else
-  throw std::runtime_error("NVLink column gather needs TVM FFI support");
+  throw std::runtime_error("NVLink column gather needs native collective kernels");
 #endif
 }
 
@@ -677,7 +656,7 @@ void CustomAllReduceV2::reduce_scatter_two_shot(void* kernel, const at::Tensor& 
   (void)kernel_call(reinterpret_cast<grid_kernel::Entry>(kernel), input.device(),
                      impl_->communicators.front(), OwnedTensor{input}, OwnedTensor{output}, multicast);
 #else
-  throw std::runtime_error("reduce-scatter needs TVM FFI support");
+  throw std::runtime_error("reduce-scatter needs native collective kernels");
 #endif
   ++impl_->calls;
 }
@@ -693,7 +672,7 @@ void CustomAllReduceV2::reduce_scatter_sparse(void* kernel, const at::Tensor& in
   (void)kernel_call(reinterpret_cast<grid_kernel::Entry>(kernel), input.device(),
                      impl_->communicators.front(), OwnedTensor{input}, OwnedTensor{output});
 #else
-  throw std::runtime_error("reduce-scatter needs TVM FFI support");
+  throw std::runtime_error("reduce-scatter needs native collective kernels");
 #endif
   ++impl_->calls;
 }
@@ -711,7 +690,7 @@ void CustomAllReduceV2::reduce_scatter_sparse_by_ids(void* kernel, const at::Ten
                      impl_->communicators.front(), OwnedTensor{input}, OwnedTensor{output}, OwnedTensor{ids},
                      experts_per_rank);
 #else
-  throw std::runtime_error("reduce-scatter needs TVM FFI support");
+  throw std::runtime_error("reduce-scatter needs native collective kernels");
 #endif
   ++impl_->calls;
 }
@@ -728,7 +707,7 @@ void CustomAllReduceV2::reduce_scatter_ring(void* kernel, const at::Tensor& inpu
   (void)kernel_call(reinterpret_cast<grid_kernel::Entry>(kernel), input.device(),
                      impl_->communicators.front(), OwnedTensor{input}, OwnedTensor{output});
 #else
-  throw std::runtime_error("reduce-scatter needs TVM FFI support");
+  throw std::runtime_error("reduce-scatter needs native collective kernels");
 #endif
   ++impl_->calls;
 }
@@ -745,7 +724,7 @@ void* CustomAllReduceV2::ring_stage(void* kernel, const at::Device& device, std:
       kernel_call(reinterpret_cast<grid_kernel::Entry>(kernel), device, impl_->communicators.front(), nbytes)
           .cast<std::int64_t>()));
 #else
-  throw std::runtime_error("reduce-scatter needs TVM FFI support");
+  throw std::runtime_error("reduce-scatter needs native collective kernels");
 #endif
 }
 

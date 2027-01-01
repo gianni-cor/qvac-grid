@@ -1,11 +1,11 @@
 #!/usr/bin/env python3
-"""Derive kernels/specs/tvm_ffi_modules.json entries from an SGLang JIT cache.
+"""Derive kernels/specs/kernel_modules.json entries from an SGLang JIT cache.
 
 Development tool. The server's load_jit builds each
 module once per GPU under <SGLANG_CACHE_DIR>/jit/<arch>/<module>/build-*/deps-*/:
 a generated cuda.cu that includes the kernel header(s) and exports the
 template instantiations, and a build.ninja with the exact nvcc flags.
-cmake/QvacGridTvmFfiModules.cmake compiles the same wrapper with load_jit's
+cmake/QvacGridKernelModules.cmake compiles the same wrapper with load_jit's
 default flags, so each cached module maps onto one spec entry:
 
   cuda_files            headers cuda.cu includes, relative to kernels/jit/csrc
@@ -19,7 +19,7 @@ Running the reference server for a model on a GPU therefore lists every
 tvm-ffi module that model needs there, with its exact build.
 
   jit_specs_from_cache.py <cache>/jit/sm103a --target sm103 --package deepseek_v41_tp4 \\
-      [--spec kernels/specs/tvm_ffi_modules.json] > entries.json
+      [--spec kernels/specs/kernel_modules.json] > entries.json
 
 With --spec, an entry whose id the spec already has is checked against it
 (same sources and exports) and only its id is reported; a mismatch fails.
@@ -37,7 +37,7 @@ CSRC = "/python/sglang/kernels/jit/csrc/"
 EXPORT = re.compile(r"TVM_FFI_DLL_EXPORT_TYPED_FUNC\((\w+),\s*\((.*)\)\);")
 INCLUDE = re.compile(r'#include "([^"]+)"')
 # Flags from get_default_target_flags() and the wrapper build's own; the
-# spec builder adds the same ones (cmake/QvacGridTvmFfiModules.cmake).
+# spec builder adds the same ones (cmake/QvacGridKernelModules.cmake).
 DEFAULT_FLAGS = {"-Xcompiler", "-fPIC", "-std=c++20", "-O3", "--expt-relaxed-constexpr"}
 DEFAULT_PREFIXES = ("-gencode=", "-DSGL_CUDA_ARCH=")
 DEFAULT_INCLUDES = ("tvm_ffi/include", "kernels/jit/include")
@@ -114,7 +114,7 @@ def main() -> int:
     parser.add_argument("cache", type=Path, help="upstream JIT cache directory of one GPU (<cache>/jit/<arch>)")
     parser.add_argument("--target", required=True, help="package target, e.g. sm103")
     parser.add_argument("--package", required=True, help="package the entries belong to")
-    parser.add_argument("--spec", type=Path, help="existing tvm_ffi_modules.json to check against")
+    parser.add_argument("--spec", type=Path, help="existing kernel_modules.json to check against")
     args = parser.parse_args()
     entries = cached_entries(args.cache, args.target, args.package)
     result = {"new": entries, "existing": []}

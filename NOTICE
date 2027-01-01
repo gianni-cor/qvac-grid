@@ -6,14 +6,14 @@ licenses. QVAC Grid itself is licensed under Apache-2.0 (see LICENSE);
 third-party components are governed by the licenses listed below.
 
 Portions of QVAC Grid are ported from or derived from SGLang (Apache-2.0):
-https://github.com/sgl-project/sglang. The build compiles SGLang kernel
-sources at the commit set in cmake/QvacGridDependencies.cmake.
-The selected sources in third_party/sglang include QVAC Grid modifications
+https://github.com/sgl-project/sglang. The source revision is recorded
+in cmake/QvacGridDependencies.cmake.
+The selected sources in third_party/native include QVAC Grid modifications
 to registration, bindings and kernel extraction. Source inventory and
 attribution are described in third_party/README.md.
 See kernels/licenses/sglang.txt.
 
-The optional CUDA operators included by kernels/native/sm90/native_cuda.cu
+The CUDA operators included by kernels/native/sm90/native_cuda.cu
 from kernels/native/common and kernels/native/sm90 include
 ports of SGLang, Flash Linear Attention, causal-conv1d and FlashInfer
 operations. See kernels/licenses/sglang.txt, flash-linear-attention.txt,
@@ -97,10 +97,10 @@ Kernel packages (built from kernels/packages): compiled from these projects
   sgl-deep-gemm 0.2.8
     https://github.com/sgl-project/DeepGEMM
     kernels/licenses/sgl-deep-gemm.txt
-  Apache TVM runtime (as shipped in the tilelang 0.1.12 wheel)
+  Apache TVM runtime (reference tools only)
     https://github.com/apache/tvm
     kernels/licenses/apache-tvm.txt, apache-tvm-NOTICE.txt
-  Apache TVM FFI 0.1.11 (headers, including DLPack)
+  Apache TVM FFI 0.1.11 (reference notices only)
     https://github.com/apache/tvm-ffi
     kernels/licenses/apache-tvm-ffi.txt, apache-tvm-ffi-NOTICE.txt
   TensorRT-LLM (code adapted in FlashInfer and SGLang)
@@ -191,8 +191,6 @@ Libraries the server links (deployment inputs or built from pinned sources)
 
 --- apache-2.0 (Apache License 2.0) ---
 
-  Apache TVM FFI 0.1.11 (libtvm_ffi)
-    https://github.com/apache/tvm-ffi
   XGrammar 0.2.7 (libxgrammar_bindings; installed next to the server by `cmake --install`)
     https://github.com/mlc-ai/xgrammar
 

@@ -7,11 +7,7 @@
 #include <vector>
 
 namespace qvac_grid {
-// Set from ServerArgs before constructing models, in the frontend and ranks.
-// No environment variable enables this opt-in policy.
-struct KernelBundleSettings { std::string directory, record_directory, install_root; };
-void configure_kernel_bundle(KernelBundleSettings settings);
-KernelBundleSettings kernel_bundle_settings();
+// Offline verification of reference cache bundles.
 std::string kernel_bundle_identity(const json::Value& request);
 
 class KernelBundle final {

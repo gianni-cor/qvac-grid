@@ -68,7 +68,7 @@ class NVLinkVocabGather final : public VocabGather {
             communicator(), OwnedTensor{x}, OwnedTensor{output}, nullptr,
             multicast_output_, std::int64_t{0});
 #else
-        throw std::runtime_error("NVLink gather requires TVM FFI support");
+        throw std::runtime_error("NVLink gather requires native collective kernels");
 #endif
       } else comm_->all_gather_pull(pull_,x,output,multicast_output_);
       auto full=unstack(output);
@@ -93,7 +93,7 @@ class NVLinkVocabGather final : public VocabGather {
       (void)kernel_call(reinterpret_cast<grid_kernel::Entry>(push_), x.device(),
           communicator(), OwnedTensor{x}, OwnedTensor{output}, nullptr);
 #else
-      throw std::runtime_error("NVLink gather requires TVM FFI support");
+      throw std::runtime_error("NVLink gather requires native collective kernels");
 #endif
     } else comm_->all_gather_push(push_,x,output);
     return output;

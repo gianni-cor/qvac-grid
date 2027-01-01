@@ -49,7 +49,8 @@ class BundleTest(unittest.TestCase):
     def probe(self, root, key="shape", install_root=None):
         if not PROBE:
             self.skipTest("C++ probe not supplied")
-        return subprocess.run([PROBE, str(root.parent.parent), self.package_hash, key,
+        request = key if isinstance(key, dict) else dict(self.request, key=key)
+        return subprocess.run([PROBE, str(root.parent.parent), self.package_hash, json.dumps(request),
                                *([str(install_root)] if install_root else [])],
                               capture_output=True, text=True)
 
@@ -61,6 +62,7 @@ class BundleTest(unittest.TestCase):
         (metadata / "RECORD").write_text("module.so,,\nsynthetic-1.dist-info/METADATA,,\n")
         library = installed / "module.so"
         library.write_bytes(b"installed test module")
+        requests = {"shape": self.request}
         for family in ("flashinfer", "flashinfer_cubin", "deep_gemm", "tilelang"):
             request = dict(type=family, entry={"shape": 128}, arch=90)
             reply = self.reply
@@ -74,6 +76,7 @@ class BundleTest(unittest.TestCase):
             elif family == "tilelang":
                 request["multiprocessors"] = 132
                 reply = dict(self.reply, threads=128)
+            requests[family] = request
             self.record(request, reply)
         # Never record CuTe, including its runtime, even when present in the warm cache.
         bundle.record_reply(self.records, dict(type="cute_dsl"), dict(cute_dsl_runtime="forbidden"))
@@ -89,22 +92,16 @@ class BundleTest(unittest.TestCase):
         self.assertEqual((moved / "LICENSE_INVENTORY.md").read_text(), inventory)
         self.assertNotIn("libcute_dsl_runtime.so", inventory)
         for family in ("shape", "flashinfer", "flashinfer_cubin", "deep_gemm", "tilelang"):
-            result = self.probe(moved, family, installed)
+            result = self.probe(moved, requests[family], installed)
             self.assertEqual(result.returncode, 0, result.stderr)
         miss = self.probe(moved, "new-shape")
         self.assertEqual(miss.returncode, 1)
         self.assertIn("kernel bundle miss: key=", miss.stderr)
         self.assertIn("new-shape", miss.stderr)
-        # Both CuTe DSL request types reach the sidecar, never the bundle.
-        for mode in ("cute", "cute_prepare"):
-            cute = self.probe(moved, mode)
-            self.assertEqual(cute.returncode, 1)
-            self.assertIn("CuTe DSL requires a configured compile sidecar", cute.stderr)
-            self.assertNotIn("kernel bundle miss", cute.stderr)
-        self.assertIn("--kernel-bundle-install-root", self.probe(moved, "flashinfer").stderr)
+        self.assertIn("--kernel-bundle-install-root", self.probe(moved, requests["flashinfer"]).stderr)
         self.assertFalse(any(p.name == "module.so" for p in moved.rglob("*")))
         (metadata / "METADATA").write_text("Name: synthetic\nVersion: 2\n")
-        self.assertIn("identity mismatch", self.probe(moved, "flashinfer", installed).stderr)
+        self.assertIn("identity mismatch", self.probe(moved, requests["flashinfer"], installed).stderr)
 
     def test_derived_kernel_notices(self):
         notices = {
@@ -219,20 +216,15 @@ class BundleTest(unittest.TestCase):
             bundle.validate_bundle(root)
         self.assertIn("forbidden", self.probe(root).stderr)
 
-    def test_server_flags_and_rank_wire(self):
+    def test_native_server_rejects_runtime_compilation_flags(self):
         if not ARGS_PROBE:
             self.skipTest("server argument probe not supplied")
-        for flag in ("--kernel-bundle", "--kernel-bundle-record-dir", "--kernel-bundle-install-root"):
+        for flag in ("--kernel-bundle", "--kernel-bundle-record-dir", "--kernel-bundle-install-root",
+                     "--triton-compile-python", "--triton-compile-sglang-source", "--triton-compile-cache-dir"):
             result = subprocess.run([ARGS_PROBE, "--model", "synthetic", "--artifacts", "synthetic",
                                      flag, "/path with spaces"], capture_output=True, text=True)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            wire = json.loads(result.stdout)
-            self.assertEqual(wire[flag[2:].replace("-", "_")], "/path with spaces")
-        result = subprocess.run([ARGS_PROBE, "--model", "synthetic", "--artifacts", "synthetic",
-                                 "--kernel-bundle", "a", "--kernel-bundle-record-dir", "b"],
-                                capture_output=True, text=True)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("mutually exclusive", result.stderr)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn(flag, result.stderr)
 
     def test_conflicting_producer_and_cache_mutation(self):
         reply = dict(self.reply, provenance={"compiler": "different"})

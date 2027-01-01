@@ -151,7 +151,7 @@ NcclGroup::NcclGroup(
 #else
   if (!disable_custom_all_reduce && !flashinfer_module.empty()) {
     throw std::runtime_error(
-        "FlashInfer all-reduce requires the TVM-FFI-enabled native build");
+        "FlashInfer all-reduce requires native FlashInfer kernels");
   }
 #endif
 }
@@ -674,7 +674,7 @@ void NcclGroup::set_flashinfer_allreduce(
   (void)module;
   (void)max_tokens;
   (void)hidden_size;
-  throw std::runtime_error("FlashInfer all-reduce requires the TVM-FFI-enabled native build");
+  throw std::runtime_error("FlashInfer all-reduce requires native FlashInfer kernels");
 #endif
 }
 

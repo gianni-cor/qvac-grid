@@ -6,7 +6,7 @@ Development/release tool. Collects every artifact the kernel specs assign to
 .provenance.json), copies them into --output, and writes manifest.json with
 one format-4 record (production ABI) per file:
 
-  kernels/specs/tvm_ffi_modules.json      sglang JIT kernel modules
+  kernels/specs/kernel_modules.json      sglang JIT kernel modules
   kernels/specs/flashinfer_jit_modules.json  FlashInfer runtime recipe metadata
   kernels/specs/c10_libraries.json        sgl-kernel LibTorch operator libraries
 
@@ -64,7 +64,7 @@ def tvm_ffi_exports(library: Path) -> list[str]:
 def collect(package: str, target: str, arch_tag: str) -> list[tuple[str, dict]]:
     """(built file name, record fields) for every spec artifact of the package."""
     items = []
-    for entry in json.loads((SPECS / "tvm_ffi_modules.json").read_text())["modules"]:
+    for entry in json.loads((SPECS / "kernel_modules.json").read_text())["modules"]:
         if kernel_specs.ships(entry, package, target):
             items.append((f"{entry['output']}_{arch_tag}.so", {
                 "semantic_operation": entry["id"], "abi_family": "tvm_ffi",
@@ -79,7 +79,7 @@ def collect(package: str, target: str, arch_tag: str) -> list[tuple[str, dict]]:
     # A TP-independent entry has no rank count compiled into its ABI or
     # launch specialization. Shape-specific entries remain separate records.
     capabilities = {}
-    for name, key in [("tvm_ffi_modules.json", "modules"),
+    for name, key in [("kernel_modules.json", "modules"),
                       ("flashinfer_jit_modules.json", "modules"),
                       ("c10_libraries.json", "libraries")]:
         for entry in json.loads((SPECS / name).read_text())[key]:

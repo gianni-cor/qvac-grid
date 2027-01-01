@@ -66,7 +66,7 @@ def materialize(profile_path, output, base=None):
                 if entry['module'] in profile.get('python_modules', {}):
                     entry['kernels'] = profile['python_modules'][entry['module']]
             data['modules'].extend(profile.get('additional_python_modules', []))
-        if source.name == 'tvm_ffi_modules.json':
+        if source.name == 'kernel_modules.json':
             data['modules'] = [e for e in data['modules'] if e['id'] not in profile.get('deferred_tvm_modules', {})]
             for entry in data['modules']:
                 entry.update(profile.get('tvm_modules', {}).get(entry['id'], {}))
@@ -142,7 +142,7 @@ def packages(profile_path, specs, target, output):
             write_changed(dest/'triton_call_abis.json', content)
             data.setdefault('data_files', []).append(dict(name='triton_call_abis',
                 file='triton_call_abis.json', sha256=hashlib.sha256(content).hexdigest(), bytes=len(content)))
-        base_modules = json.loads((REPO/'kernels/specs/tvm_ffi_modules.json').read_text())['modules']
+        base_modules = json.loads((REPO/'kernels/specs/kernel_modules.json').read_text())['modules']
         deferred = profile.get('deferred_tvm_modules', {})
         deferred_files = {e['output'] + '_' for e in base_modules if e['id'] in deferred}
         # Deferred modules missing from the specs keep their default record
@@ -169,7 +169,7 @@ def packages(profile_path, specs, target, output):
         # templates: build_package replaces the sentinel digest/size from the
         # actual AOT output and its verified compiler/source provenance.
         listed = {r['file'] for r in data['kernels']}
-        for entry in json.loads((specs / 'tvm_ffi_modules.json').read_text())['modules']:
+        for entry in json.loads((specs / 'kernel_modules.json').read_text())['modules']:
             file = f"{entry['output']}_{target}a.so"
             if not kernel_specs.ships(entry, template.name, target) or file in listed:
                 continue

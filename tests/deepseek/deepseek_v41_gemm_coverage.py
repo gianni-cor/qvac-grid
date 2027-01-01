@@ -96,7 +96,7 @@ def main():
     inventory = shapes(json.loads(config.read_text()), 8)
     manifest = json.loads((package/'manifest.json').read_text())
     spec_dir = Path(os.environ.get('QVAC_GRID_KERNEL_SPECS_DIR', ROOT/'kernels/specs'))
-    specs = json.loads((spec_dir/'tvm_ffi_modules.json').read_text())['modules']
+    specs = json.loads((spec_dir/'kernel_modules.json').read_text())['modules']
     coverage(manifest, inventory, specs)
     upstream = os.environ.get('QVAC_GRID_TEST_UPSTREAM_SOURCE')
     if upstream:

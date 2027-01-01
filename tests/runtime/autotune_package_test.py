@@ -290,7 +290,7 @@ class DeviceTables(unittest.TestCase):
                 dict(name='tuning', file='tuning.json', sha256=hashlib.sha256(raw).hexdigest(),
                      bytes=len(raw))]}))
             tool = Path(__file__).resolve().parents[2] / 'tools/aot/clone_autotune_package.py'
-            version = pinned_version((tool.parents[2] / 'docker/requirements-build.lock').read_text(),
+            version = pinned_version((tool.parents[2] / 'cmake/QvacGridDependencies.cmake').read_text(),
                                      'flashinfer-python')
             cache = root / 'cache.json'
             key = "('fp8_gemm', 'CublasFp8GemmRunner', ((1, 4, 128), (1, 128, 256)), ())"

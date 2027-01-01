@@ -285,10 +285,6 @@ std::unique_ptr<GenerationRuntime> Qwen3_5ModelAdapter::create_generation_runtim
   options.random_seed = context.backend.random_seed;
   options.sampling_backend = resolve_sampling_backend(
       context.backend.sampling_backend, context.backend.enable_deterministic_inference);
-  // Triton, TileLang and CuTe DSL kernels compile at run time; the runtime's
-  // PackageKernels takes the --triton-compile-* settings from the
-  // environment make_generation_runtime exported them to
-  // (TritonCompileOptions::defaults).
   if (speculative) {
     if (Qwen3_5TextConfig::from_model_directory(context.model_directory).mtp_num_hidden_layers <= 0)
       throw std::invalid_argument("--speculative-algorithm EAGLE: " +

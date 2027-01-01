@@ -12,7 +12,7 @@ when the input is missing.
 | Path | Contents |
 |---|---|
 | `runtime/` | Scheduler, request and memory pools, radix cache and HiCache, CUDA graphs, collectives and attention data parallelism, speculative decoding (EAGLE, NGRAM, DFLASH, DSpark), HTTP serving, server arguments, source policy checks |
-| `kernels/` | AOT and runtime-compiled kernels (sgl-kernel, FlashInfer, DeepGEMM, Triton, CuTe DSL, QSA), package manifests, autotune tables |
+| `kernels/` | Native CUDA operators and reference kernels, package manifests, autotune tables |
 | `layers/` | Linear, MoE, quantization, rotary, logits and sampling layers |
 | `multimodal/` | Image and video processors, vision encoders and vision attention |
 | `qwen4_exp/`, `qwen3_5/`, `deepseek/`, `glm5_next/` | Model-specific suites ([below](#model-suites)) |
@@ -24,7 +24,7 @@ when the input is missing.
 | `CMakeLists.txt` | Test executables (`qvac_grid_test`) and tests registered with plain `add_test` |
 | `ctest_registration.cmake` | Most registrations, through `qvac_grid_ctest` |
 | `run_test.cmake` | The input wrapper that runs every `qvac_grid_ctest` test |
-| `*_test.cmake` | Script tests for the wrapper, package staging and TVM-FFI flags |
+| `*_test.cmake` | Script tests for the wrapper and native kernel flags |
 
 Tools that record reference outputs live in `tools/upstream_reference/`;
 the CI runners live in `tools/ci/`.
@@ -63,10 +63,7 @@ cmake --preset release-sm90
 cmake --build --preset release-sm90
 ```
 
-See [`docs/BUILD.md`](../docs/BUILD.md) for the toolchain. A test is
-registered only when its executable target exists in the configuration: for
-example, without `QVAC_GRID_TVM_FFI_ROOT` the server and the tests that need
-TVM-FFI are not built, so their tests are absent from `ctest -N`.
+See [`docs/BUILD.md`](../docs/BUILD.md) for the toolchain. CTest registers tests for the targets selected by the build. The CPU-only presets omit the server.
 
 Configure-time options for tests:
 
@@ -137,7 +134,7 @@ and `ci-safety` (adds Clang, `Debug`, `QVAC_GRID_SANITIZERS=ON` and
 
 | Stage | Build | CTest label | Tests |
 |---|---|---|---|
-| `fast` | `ci-cpu` | `ci_fast` | Python policy, evidence and packaging tool tests, the kernel package template, autotune table and target profile tests, the TileLang compile server, package staging, the test runner's placeholder inputs and the CI runner's own test |
+| `fast` | `ci-cpu` | `ci_fast` | Python policy, evidence and packaging tool tests, the kernel package template, autotune table and target profile tests, the TileLang compile server, native build checks, the test runner's placeholder inputs and the CI runner's own test |
 | `cpu` | `ci-cpu` | `ci_cpu` | HTTP socket, event and intake, parallel configuration, worker exit status, QSA and decode graph schedules, server environment, the SM103 DeepSeek V4.1 HC projection policies |
 | `safety` | `ci-safety` | `ci_safety` | `qvac_grid_{http,json,stream}_safety` under ASan/UBSan |
 | `fuzz` | `ci-safety` | `ci_fuzz` | `qvac_grid_fuzz_{http,json,stream}_corpus` (seed replay) and `_smoke` (bounded libFuzzer runs) |
@@ -208,15 +205,15 @@ Placeholders map to `QVAC_GRID_TEST_<NAME>`, except these:
 | `@DS_MODEL@`, `@DS41_MODEL@` | `QVAC_GRID_TEST_DEEPSEEK_MODEL`, `QVAC_GRID_TEST_DEEPSEEK_V41_MODEL` |
 | `@GDN_MTP_MANIFEST@` | `QVAC_GRID_TEST_QWEN_MANIFEST` |
 | `@DEVICE@` | `QVAC_GRID_TEST_DEVICE`, default `0` |
-| `@COMMON_OPS@` | `QVAC_GRID_TEST_COMMON_OPS`, default the `libsgl_kernel_common_ops_sm90a.so` the Qwen package's manifest records (every SM90 package lists it, so it is stored once in `<artifacts>/sm90/_shared/`), then the one in `<build>/aot/sm90/` |
+| `@COMMON_OPS@` | `QVAC_GRID_TEST_COMMON_OPS`, default the `libqvac_grid_common_ops_sm90a.so` the Qwen package's manifest records (every SM90 package lists it, so it is stored once in `<artifacts>/sm90/_shared/`), then the one in `<build>/aot/sm90/` |
 
 ### Checkpoints and packages
 
 | Variable | Points to | Read by |
 |---|---|---|
-| `QVAC_GRID_TEST_ARTIFACTS` | Package root (`<target>/<package>/`, `registry/`). The default `<build>/artifacts` holds packages when the build makes them (`QVAC_GRID_BUILD_AOT_KERNELS=ON`) or stages them (`QVAC_GRID_PACKAGE_DIR`) | Package placeholders; `qvac_grid_target_*` layer differentials |
+| `QVAC_GRID_TEST_ARTIFACTS` | Package root (`<target>/<package>/`, `registry/`). The default `<build>/artifacts` holds the native packages built with the server | Package placeholders; `qvac_grid_target_*` layer differentials |
 | `QVAC_GRID_TEST_DEVICE` | CUDA device index for single-GPU wrapper tests | `@DEVICE@` |
-| `QVAC_GRID_TEST_COMMON_OPS` | `libsgl_kernel_common_ops_sm90a.so` | Qwen4Exp kernel smokes |
+| `QVAC_GRID_TEST_COMMON_OPS` | `libqvac_grid_common_ops_sm90a.so` | Qwen4Exp kernel smokes |
 | `QVAC_GRID_TEST_QWEN_MODEL` | Qwen3.8-Flash-Next FP8 checkpoint | `qwen` model tests; with `QVAC_GRID_TEST_UPSTREAM_SOURCE` and `QVAC_GRID_TEST_UPSTREAM_VENV`, `qvac_grid_qwen4_exp_vision_tp2` (its vision tower against the reference tower) |
 | `QVAC_GRID_TEST_QWEN3_5_MODEL` | Qwen3.5-architecture checkpoint matching the build's `qwen3_5` package (BF16 for SM90) | `qwen3_5` model, multimodal and GDN backend tests |
 | `QVAC_GRID_TEST_DEEPSEEK_MODEL` | DeepSeek V4 Flash checkpoint | `deepseek` model tests, V4 data-parallel serving |
@@ -321,7 +318,6 @@ variables name where the test writes its evidence.
 | `QVAC_GRID_TEST_OUTPUT_ROOT` | Parent directory for results of some differentials and serving tests (default: current directory) |
 | `QVAC_GRID_MM_EVIDENCE_DIR`, `QVAC_GRID_MM_BOUNDARY_NATIVE`, `QVAC_GRID_MM_BOUNDARY_UPSTREAM` | Evidence directory and recorded QVAC Grid and reference inputs for multimodal differentials |
 | `QVAC_GRID_KERNEL_SPECS_DIR` | Kernel recipe directory (`kernels/specs`); registrations set it where needed, and the `qvac_grid_backend_*` differentials require it |
-| `QVAC_GRID_TRITON_COMPILE_SGLANG_SOURCE` | Source tree the Triton compile sidecar uses; set it when a test binary runs on a host other than the one that built it |
 | `QVAC_GRID_TEST_V41_HC_EVIDENCE_DIR`, `QVAC_GRID_TEST_PREFIX_CACHE_COVERAGE_OUTPUT`, `QVAC_GRID_TEST_V41_VISION_LANGUAGE_OUTPUT`, `QVAC_GRID_TEST_POLICY_CACHE` | Output directories of individual tests |
 | `QVAC_GRID_TEST_AUTOTUNE_ARCH`, `QVAC_GRID_TEST_TP`, `QVAC_GRID_TEST_VISION_TP`, `QVAC_GRID_TEST_V41_TRACE_TP`, `QVAC_GRID_TEST_VOCAB_GATHER_{WORLD,WIDTH}`, `QVAC_GRID_TEST_DP_ROW_TRANSPORT_{WORLD,WIDTH}` | Architecture, TP size or rank geometry for a parameterized test |
 | `QVAC_GRID_TEST_DEEPSEEK_V41_LOAD`, `QVAC_GRID_TEST_GPU_LOAD`, `QVAC_GRID_TEST_V41_ATTENTION_GRAPH_CONTEXT`, `QVAC_GRID_TEST_MM_ATTENTION_BACKEND`, `QVAC_GRID_TEST_GLM_VERIFY_DECODE_AUDIT` | Opt-in modes: full V4.1 checkpoint load, GPU weight load, attention graph context, vision attention backend, per-row verify audit |

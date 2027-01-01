@@ -63,69 +63,6 @@ inline at::ScalarType torch_dtype(DLDataType type) {
   throw std::invalid_argument("unsupported DLPack dtype for LibTorch allocation");
 }
 
-#ifndef QVAC_GRID_NATIVE_PACKAGES
-struct TorchManagedTensor {
-  DLManagedTensorVersioned managed{};
-  at::Tensor tensor;
-  std::vector<std::int64_t> shape;
-  std::vector<std::int64_t> strides;
-};
-
-inline void delete_torch_managed_tensor(DLManagedTensorVersioned* self) {
-  delete static_cast<TorchManagedTensor*>(self->manager_ctx);
-}
-
-inline int allocate_torch_managed_tensor(
-    DLTensor* prototype, DLManagedTensorVersioned** out, void* error_context,
-    void (*set_error)(void*, const char*, const char*)) noexcept {
-  try {
-    if (prototype == nullptr || out == nullptr || prototype->ndim < 0)
-      throw std::invalid_argument("invalid DLPack allocation prototype");
-    std::vector<std::int64_t> shape;
-    shape.assign(prototype->shape, prototype->shape + prototype->ndim);
-    at::Device device = prototype->device.device_type == kDLCUDA
-        ? at::Device(at::kCUDA, prototype->device.device_id)
-        : at::Device(at::kCPU);
-    auto* holder = new TorchManagedTensor;
-    try {
-      holder->tensor = at::empty(
-          shape, at::TensorOptions().device(device).dtype(
-                     torch_dtype(prototype->dtype)));
-      holder->shape.assign(
-          holder->tensor.sizes().begin(), holder->tensor.sizes().end());
-      holder->strides.assign(
-          holder->tensor.strides().begin(), holder->tensor.strides().end());
-      holder->managed.version = {DLPACK_MAJOR_VERSION, DLPACK_MINOR_VERSION};
-      holder->managed.manager_ctx = holder;
-      holder->managed.deleter = &delete_torch_managed_tensor;
-      holder->managed.flags = 0;
-      holder->managed.dl_tensor = {
-          .data = holder->tensor.data_ptr(),
-          .device = prototype->device,
-          .ndim = static_cast<std::int32_t>(holder->shape.size()),
-          .dtype = prototype->dtype,
-          .shape = holder->shape.data(),
-          .strides = holder->strides.data(),
-          .byte_offset = 0,
-      };
-      *out = &holder->managed;
-      return 0;
-    } catch (...) {
-      delete holder;
-      throw;
-    }
-  } catch (const std::exception& error) {
-    if (set_error) set_error(error_context, "RuntimeError", error.what());
-    return -1;
-  } catch (...) {
-    if (set_error)
-      set_error(error_context, "RuntimeError",
-                "unknown LibTorch DLPack allocation failure");
-    return -1;
-  }
-}
-
-#endif
 // Non-owning DLTensor view over a LibTorch tensor that stays alive for the
 // duration of one call.
 struct DlView {
@@ -166,7 +103,6 @@ class StreamScope final {
       cudaSetDevice(previous_device_);
       throw std::runtime_error("grid_kernel::set_stream failed for kernel call");
     }
-#ifdef QVAC_GRID_NATIVE_PACKAGES
     previous_allocator_ = grid_kernel::current.allocate;
     grid_kernel::current.allocate = [](grid_kernel::ShapeView shape, DLDataType dtype, DLDevice device) {
       auto target = device.device_type == kDLCUDA ? at::Device(at::kCUDA, device.device_id)
@@ -174,22 +110,9 @@ class StreamScope final {
       return owning_tensor(at::empty(at::IntArrayRef(shape.data(), shape.size()),
                            at::TensorOptions().device(target).dtype(torch_dtype(dtype))));
     };
-#else
-    if (TVMFFIEnvSetDLPackManagedTensorAllocator(
-            &allocate_torch_managed_tensor, 0, &previous_allocator_) != 0) {
-      grid_kernel::set_stream(kDLCUDA, device_, previous_, nullptr);
-      cudaSetDevice(previous_device_);
-      throw std::runtime_error(
-          "TVMFFIEnvSetDLPackManagedTensorAllocator failed");
-    }
-#endif
   }
   ~StreamScope() {
-#ifdef QVAC_GRID_NATIVE_PACKAGES
     grid_kernel::current.allocate = previous_allocator_;
-#else
-    TVMFFIEnvSetDLPackManagedTensorAllocator(previous_allocator_, 0, nullptr);
-#endif
     grid_kernel::set_stream(kDLCUDA, device_, previous_, nullptr);
     cudaSetDevice(previous_device_);
   }
@@ -201,11 +124,7 @@ class StreamScope final {
   int previous_device_{};
   grid_kernel::Stream current_{nullptr};
   grid_kernel::Stream previous_{nullptr};
-#ifdef QVAC_GRID_NATIVE_PACKAGES
   decltype(grid_kernel::Context::allocate) previous_allocator_{};
-#else
-  DLPackManagedTensorAllocator previous_allocator_{nullptr};
-#endif
 };
 
 }  // namespace qvac_grid::tensor_bridge

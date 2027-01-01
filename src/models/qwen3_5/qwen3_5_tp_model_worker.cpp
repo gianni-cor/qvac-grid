@@ -35,9 +35,6 @@ Qwen3_5TpModelWorker::Qwen3_5TpModelWorker(const ModelRuntimeContext &context,
     : package_(std::move(package)) {
   if (options.max_running_requests == 0)
     throw std::invalid_argument("Qwen3.5 worker needs a positive max_running_requests");
-  // The package's Triton, TileLang and CuTe DSL kernels compile at run time
-  // in PackageKernels' sidecar, set up from the server's --triton-compile-*
-  // flags (exported to the environment before the runtime was created).
   memory_trace_phase(options.device, "worker_start");
   kernels_ = std::make_shared<PackageKernels>(package_, options.device);
   tuning_ = std::make_unique<AutotuneTable>(kernels_->data("tuning"), context.parallel.local_devices);

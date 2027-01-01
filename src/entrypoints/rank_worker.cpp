@@ -1,4 +1,3 @@
-#include "qvac_grid/kernels/kernel_bundle.h"
 #include "qvac_grid/entrypoints/rank_worker.h"
 #include "qvac_grid/managers/scheduler_options.h"
 #include "qvac_grid/model_executor/model_adapter.h"
@@ -67,8 +66,6 @@ int rank_worker_main(int argc, char **argv) noexcept {
     if (process.local_ranks != 1)
       throw std::invalid_argument(
           "scheduler processes require one TP rank per process");
-    configure_kernel_bundle({process.server_args.kernel_bundle, process.server_args.kernel_bundle_record_dir,
-                             process.server_args.kernel_bundle_install_root});
     auto rank_args = process;
     return run_scheduler_process(
         std::move(process),

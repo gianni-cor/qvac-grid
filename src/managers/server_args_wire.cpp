@@ -53,12 +53,7 @@ template<class Args, class F> void fields(Args& args, F&& field) {
   field("sampling_backend", args.sampling_backend);
   field("enable_deterministic_inference", args.enable_deterministic_inference);
   field("enforce_disable_flashinfer_allreduce_fusion", args.enforce_disable_flashinfer_allreduce_fusion);
-  field("kernel_bundle", args.kernel_bundle);
-  field("kernel_bundle_record_dir", args.kernel_bundle_record_dir);
-  field("kernel_bundle_install_root", args.kernel_bundle_install_root);
-  field("triton_compile_python", args.triton_compile_python);
-  field("triton_compile_sglang_source", args.triton_compile_sglang_source);
-  field("triton_compile_cache_dir", args.triton_compile_cache_dir);
+
   field("model_path", args.model_path);
   field("artifact_directory", args.artifact_directory);
   field("host", args.host);
@@ -297,8 +292,7 @@ json::Value resolved_server_args(const ServerArgs& args) {
         "chat_parsers",
         "kernel_paths", "layer_limit", "mamba_scheduler_strategy", "cuda_graph_max_bs",
         "original_chunked_prefill_size",
-        "prefill_cuda_graph_bs", "triton_compile_python", "triton_compile_sglang_source",
-        "triton_compile_cache_dir", "kernel_bundle", "kernel_bundle_record_dir", "kernel_bundle_install_root", "launch_command",
+        "prefill_cuda_graph_bs", "launch_command",
         // Listed as omitted by runtime/server_info_schema.json.
         "speculative_moe_runner_backend"})
       if (key == internal) return;

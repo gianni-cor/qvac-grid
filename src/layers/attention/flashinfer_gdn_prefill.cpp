@@ -60,7 +60,7 @@ struct DlView {
         tensor.dtype = {kDLUInt, 8, 1};
         break;
       default:
-        throw std::invalid_argument("unsupported FlashInfer TVM-FFI dtype");
+        throw std::invalid_argument("unsupported FlashInfer kernel dtype");
     }
     tensor.shape = shape.data();
     tensor.strides = strides.data();

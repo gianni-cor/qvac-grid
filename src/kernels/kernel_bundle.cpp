@@ -2,14 +2,11 @@
 #include "qvac_grid/entrypoints/http_json.h"
 #include "qvac_grid/model_loader/kernel_manifest.h"
 #include <fstream>
-#include <mutex>
 #include <sstream>
 #include <stdexcept>
 
 namespace qvac_grid {
 namespace {
-std::mutex settings_mutex;
-KernelBundleSettings settings;
 json::Value read_json(const std::filesystem::path& path) {
   std::ifstream input(path);
   if (!input) throw std::runtime_error("cannot read kernel bundle " + path.string());
@@ -34,14 +31,6 @@ std::filesystem::path checked_path(const std::filesystem::path& root, const std:
     throw std::runtime_error("CuTe DSL runtime is forbidden in kernel bundles");
   return path;
 }
-}
-void configure_kernel_bundle(KernelBundleSettings value) {
-  if (!value.directory.empty() && !value.record_directory.empty())
-    throw std::invalid_argument("--kernel-bundle and --kernel-bundle-record-dir are mutually exclusive");
-  std::lock_guard lock(settings_mutex); settings = std::move(value);
-}
-KernelBundleSettings kernel_bundle_settings() {
-  std::lock_guard lock(settings_mutex); return settings;
 }
 std::string kernel_bundle_identity(const json::Value& request) {
   auto fields = request.object();

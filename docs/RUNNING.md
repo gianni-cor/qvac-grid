@@ -3,12 +3,15 @@
 If you still need a build, start with the [Docker quick start](BUILD.md#quick-start-h100-with-docker).
 Otherwise, check the [host requirements](#runtime-requirements) and choose a launch.
 
-Native CUDA builds use the PyTorch sampler by default. Leave
-`--sampling-backend` unset or choose `pytorch`. The FlashInfer sampler
-listed in the model tables requires a build with the FlashInfer sampling module.
-Deterministic inference always selects PyTorch.
+Grid uses the PyTorch sampler. Leave `--sampling-backend` unset or choose
+`pytorch`. Some backend names in the model tables describe reference
+configurations. A requested backend must have a matching native implementation.
+In particular, the SM90a build lacks the FlashInfer sampler and Qwen's
+FlashInfer BF16 batch prefill with head dimension 256. For Qwen3.8-27B BF16,
+use the [plain decoding launch](#qwen35) with FA3 attention and FlashInfer
+linear-attention prefill.
 
-The native MoE build supports regex and JSON Schema constraints. Ordinary
+Grid supports regex and JSON Schema constraints. Ordinary
 and DFlash decoding support temperature, top-k, top-p and min-p filtering.
 When greedy and sampled requests share a batch, greedy requests use the
 same argmax tie-breaking rule as when they run alone.
@@ -33,10 +36,9 @@ request order alongside any top-k logprobs.
 
 | Checkpoint | Launch instructions |
 |---|---|
-| DeepSeek V4.1 Flash | [Eight H100s](#deepseek-v41-flash) or [four or eight B300s](#b300) |
-| GLM-5.3-Flash | [Four or eight H100s or B300s with a DFlash2 draft](#glm-53-flash) |
-| GLM-5.3 | [Eight B300s with the checkpoint's NEXTN draft](#glm-53) |
-| Qwen3.8-27B | [Qwen3.5 architecture on H100, RTX 5090 or DGX Spark](#qwen35) |
+| DeepSeek V4.1 Flash | [Eight H100s](#deepseek-v41-flash) |
+| GLM-5.3-Flash | [Four or eight H100s with a DFlash2 draft](#glm-53-flash) |
+| Qwen3.8-27B | [Qwen3.5 architecture on H100](#qwen35) |
 | Qwen3.8-Flash-Next | [Qwen4Exp on H100](#qwen4exp-qwen38-flash-next) |
 
 After [checking readiness](#launching), send a request through the
@@ -46,80 +48,16 @@ After [checking readiness](#launching), send a request through the
 
 ## Runtime requirements
 
-In the build container, mount the checkpoint and a persistent cache as in
-the [quick start](BUILD.md#quick-start-h100-with-docker). On another host,
-provide the following.
-
-- A compatible NVIDIA GPU and driver, the checkpoint and the matching
-  [kernel package](DISTRIBUTION.md#install-the-server).
-- LibTorch, NCCL, TVM-FFI, XGrammar and the CUDA runtime on `LD_LIBRARY_PATH`.
-- `CUDA_DISABLE_PTX_JIT=1` to prevent driver compilation.
-- The build's Python environment, including `sgl-deep-gemm`, a C++ linker,
-  nvcc and the patched SGLang tree. A separate sidecar uses these to
-  compile kernels on demand. The serving process runs C++ only.
-
-### Compile sidecar
-
-| Flag | Environment variable | Default |
-|---|---|---|
-| `--triton-compile-python PATH` | `QVAC_GRID_TRITON_COMPILE_PYTHON` | The build's Python interpreter |
-| `--triton-compile-sglang-source DIR` | `QVAC_GRID_TRITON_COMPILE_SGLANG_SOURCE` | The build's selected tree, normally `third_party/sglang` |
-| `--triton-compile-cache-dir DIR` | `QVAC_GRID_TRITON_COMPILE_CACHE_DIR` | `$XDG_CACHE_HOME/qvac-grid/triton-compile`, else `~/.cache/qvac-grid/triton-compile` |
-| | `QVAC_GRID_TRITON_COMPILE_SCRIPT` | `tools/aot/triton_compile_sidecar.py` in the source tree |
-| | `QVAC_GRID_TRITON_COMPILE_TIMEOUT_SECONDS` | 1800: the longest wait for one sidecar reply |
-
-Flags override environment variables, which override build defaults.
-Keep the writable cache outside the package on persistent storage.
-
-The default source tree in `third_party/sglang` includes the
-[required patches](../patches/sglang). If you move it, point
-`--triton-compile-sglang-source` to its new location. Full checkouts
-need the same patches. Source changes invalidate the corresponding cache entries.
-
-### DeepGEMM pre-compile
-
-The first FP8 GEMM of each weight shape compiles DeepGEMM's kernel for every
-token count up to the pre-compile limit (twice `--chunked-prefill-size`
-above 8192, else 16384) on rank 0 before serving.
-`SGLANG_JIT_DEEPGEMM_PRECOMPILE=0` turns this off and
-`SGLANG_JIT_DEEPGEMM_FAST_WARMUP=1` samples the token counts. The kernels
-land in the compile cache, so later starts are fast.
+Use the SM90a build on matching hardware with the CUDA driver, LibTorch,
+NCCL and the native shared libraries listed in the [build guide](BUILD.md).
+Set `CUDA_DISABLE_PTX_JIT=1`. The server expects the matching v5 packages,
+v2 registry and model defaults from the build. No Python compilation
+environment or kernel cache is needed.
 
 ### Installed server
 
-After [installing the server](DISTRIBUTION.md#install-the-server), set
-the sidecar path and point `--artifacts` at the installed packages of the
-GPU's target. Packages are checked against the GPU the server runs on, not
-the target it was built for, so builds for several `QVAC_GRID_CUDA_ARCH`
-values can be installed into one prefix (`lib/qvac-grid/sm90`,
-`lib/qvac-grid/sm120`, ...); the registry and model defaults are found in
-the target directory's parent. Pass the target directory rather than
-`lib/qvac-grid`: a model packaged for several targets would otherwise match
-more than one manifest. For example, for a two-GPU Qwen launch on H100, run
-
-```bash
-PREFIX=/path/to/install
-export QVAC_GRID_TRITON_COMPILE_SCRIPT="$PREFIX/share/qvac-grid/tools/aot/triton_compile_sidecar.py"
-export CUDA_DISABLE_PTX_JIT=1
-"$PREFIX/bin/qvac_grid_server" --artifacts "$PREFIX/lib/qvac-grid/sm90" \
-  --model /path/to/Qwen3.8-27B --tp-size 2
-```
-
-To verify the install layout without starting a model, build
-`qvac_grid_install_registry_probe` and run
-`ctest --test-dir build-release-sm90 -R '^qvac_grid_installed_layout$' --output-on-failure`.
-
-### CuTe DSL runtime
-
-The build environment supplies `libcute_dsl_runtime.so` under
-`site-packages/nvidia_cutlass_dsl/cu13/lib/`. To use a separate copy,
-extract the pinned wheel and point `QVAC_GRID_CUTE_DSL_RUNTIME` at it.
-
-```bash
-pip download --no-deps --only-binary=:all: nvidia-cutlass-dsl-libs-cu13==4.8.0
-python3 -c 'import glob, zipfile; zipfile.ZipFile(glob.glob("nvidia_cutlass_dsl_libs_cu13-4.8.0-*.whl")[0]).extract("nvidia_cutlass_dsl/cu13/lib/libcute_dsl_runtime.so", "/opt/nvidia-cute-dsl")'
-export QVAC_GRID_CUTE_DSL_RUNTIME=/opt/nvidia-cute-dsl/nvidia_cutlass_dsl/cu13/lib/libcute_dsl_runtime.so
-```
+See [install the server](DISTRIBUTION.md#install-the-server) for the install
+layout and example command.
 
 ## Launching
 
@@ -333,7 +271,6 @@ template, and the tokenizer's `response_template`.
 |---|---|---|
 | DeepSeek V4.1 | `deepseek-v41` | `deepseekv41` |
 | Qwen3.5 and Qwen3.8 | `qwen3` | `qwen3_coder` |
-| GLM-5.3 | `glm45` | `glm47` |
 
 If detection finds no match, the parser stays off. An unsupported match
 produces a warning when the flag is omitted and a startup error with
@@ -390,37 +327,29 @@ CUDA_VISIBLE_DEVICES=0,1 CUDA_DISABLE_PTX_JIT=1 \
 ./build-release-sm90/qvac_grid_server \
   --model /path/to/Qwen3.8-27B \
   --artifacts ./build-release-sm90/artifacts \
-  --tp-size 2 --port 30000
+  --tp-size 2 --disable-model-defaults --disable-radix-cache \
+  --attention-backend fa3 --linear-attn-prefill-backend flashinfer \
+  --cuda-graph-backend-prefill disabled --cuda-graph-bs-decode 1 2 4 8 \
+  --cuda-graph-max-bs-decode 8 --max-running-requests 8 \
+  --mem-fraction-static 0.75 --max-total-tokens 16384 --context-length 8192 \
+  --chunked-prefill-size 4096 --max-mamba-cache-size 48 --port 30000
 ```
 
 The [BF16 H100 profiles](../configs/model_defaults/qwen3_5.json) enable
 NEXTN with ReplaySSM for TP1 and TP2. They set `--mamba-full-memory-ratio 2.5`.
 TP1 uses a 0.90 memory fraction. TP2 caps KV at 262,144 tokens.
-Use `--speculative-algorithm none` for plain decoding or
-`--speculative-adaptive` for adaptive steps.
 
-For NVFP4, choose the [build directory](BUILD.md#2-kernels-and-server)
-for your GPU. This example uses one RTX 5090.
+The native SM90a package lacks the fused QKVZBA split kernel requested
+by the TP1 BF16 NEXTN profile at startup. For plain decoding on one H100,
+use `--tp-size 1 --disable-model-defaults --attention-backend fa3`
+and `--linear-attn-prefill-backend flashinfer`. The two-GPU example above
+also disables the NEXTN profile.
 
-```bash
-BUILD=./build-release-sm120
-CUDA_DISABLE_PTX_JIT=1 "$BUILD/qvac_grid_server" \
-  --model /path/to/Qwen3.8-27B-NVFP4 \
-  --artifacts "$BUILD/artifacts" --tp-size 1 --port 30000
-```
+For NVFP4 on one H100 80GB HBM3, use `--tp-size 1`. The default
+profile uses FP8 KV, NEXTN, 262,144 tokens of context, four concurrent
+requests and a 0.94 static memory fraction.
 
-All four NVFP4 profiles use FP8 KV and NEXTN. The context includes four
-reserved NEXTN positions. The KV pool limits how many long requests fit
-at once.
-
-| GPU | TP | Context | Concurrent requests | Static memory fraction |
-|---|---|---|---|---|
-| RTX 5090 | 1 | 180,224 | 1 | 0.915 |
-| RTX 5090 | 2 | 262,144 | 4 | 0.92 |
-| DGX Spark (GB10) | 1 | 262,144 | 4 | 0.799 |
-| H100 80GB HBM3 | 1 | 262,144 | 4 | 0.94 |
-
-The RTX 5090 profiles disable prefill graphs. On H100, the MLP and LM head use Marlin W4A16 and the FP8 projections use
+On H100, the MLP and LM head use Marlin W4A16 and the FP8 projections use
 FlashInfer. Other SM90 GPUs need their own [autotune tables](../kernels/BUILD.md#per-gpu-autotune-tables).
 
 ### Defaults
@@ -448,7 +377,7 @@ to `slots // 5`. Decode graph buckets follow that limit.
 | `--mamba-radix-cache-strategy` | `auto`, `extra_buffer`, `no_buffer` (page size 1, non-overlap scheduling); `auto` picks `extra_buffer` with overlap scheduling and the Triton linear-attention backend, else `no_buffer`, which turns overlap off; `extra_buffer_lazy` is rejected |
 | `--max-mamba-cache-size` | any size; `--max-running-requests` is then capped to `size // 5` (`size` without the radix cache) |
 | `--enable-linear-replayssm-spec`, `--linear-replayssm-cache-len N` | off / 16; see [ReplaySSM](#replayssm-verify) |
-| `--fp4-gemm-backend` | `auto`, `marlin`, `flashinfer_cutlass`; `auto` selects Marlin W4A16 on H100 and the FlashInfer CUTLASS FP4 GEMM on RTX 5090 and DGX Spark (GB10), and each package carries only its GPU's backend |
+| `--fp4-gemm-backend` | `auto`, `marlin`, `flashinfer_cutlass`; `auto` selects Marlin W4A16 on H100 |
 | `--quantization` | `modelopt_mixed` |
 | `--sampling-backend` | `flashinfer`, `pytorch` |
 | `--tp-size` | any size that divides the checkpoint's head counts and MLP width |
@@ -478,15 +407,6 @@ the budget instead, so the pool holds fewer tokens.
 batch-invariant BF16 GEMMs, seeded PyTorch sampling and seeded MTP verify,
 with optimized all-reduces and FlashInfer prefix caching off. Unset
 attention resolves to `fa3` below SM100 and `flashinfer` from SM100.
-
-### Vision on SM12x
-
-SM12x defaults vision attention to `triton_attn`; `--mm-attention-backend`
-overrides it, and FA3 is rejected on Blackwell. The visual processor accepts
-quantized language checkpoints; the vision tower stays unquantized. A
-`language_model_only` checkpoint disables the processor and uses scalar
-rotary positions and ragged FlashInfer prefill with a paged-prefix LSE
-merge.
 
 ## Qwen4Exp (Qwen3.8-Flash-Next)
 
@@ -572,7 +492,7 @@ requests share the shard's KV pool and can queue before all slots fill.
   breakable prefill graphs and early prefill results.
 - The DP8 profile overlaps two batches at per-shard chunks of 4,096 or
   8,192 tokens. Changing the expert layout can affect memory limits.
-- Humming needs the pinned `humming-kernels` release in the sidecar.
+- Humming requires matching H100 plans and headers at build time.
   Use `--moe-runner-backend marlin` for Marlin. If you disable model
   defaults, set TP8, backend, placement and pool limits explicitly.
   Generic sizing exceeds the H100 memory budget.
@@ -593,35 +513,6 @@ default. See [chat parsers](#chat-and-sampling-defaults) for raw output.
 For [images](ARCHITECTURE.md#deepseek-v41-images), use a checkpoint with
 vision weights and keep `--image-processor-backend auto`, including with
 DSpark. The server rejects `torchvision` for this model.
-
-### B300
-
-Build the [SM103 packages](../kernels/BUILD.md#deepseek-v41-sm103-package)
-with the [B300 toolchain](BUILD.md#docker-image). The server selects
-`deepseek_v41_tp4` or `deepseek_v41_tp8` according to the visible devices.
-
-```bash
-CUDA_DISABLE_PTX_JIT=1 ./build-release-sm103/qvac_grid_server \
-  --model /path/to/DeepSeek-V4.1-Flash \
-  --artifacts ./build-release-sm103/artifacts --port 30000
-```
-
-| Visible B300s | Automatic layout | Running requests | Memory fraction |
-|---|---|---|---|
-| 4 | TP4 | 128 | 0.90 |
-| 8 | TP8, attention DP8, EP8, sharded LM head | 256 | 0.72 |
-
-Both layouts support images, use TRT-LLM MXFP4 or NVFP4 experts, and
-enable DSpark, a 524,288-token context and exact 8,192-token chunks per
-shard. Vision attention uses FlashAttention-4 through the sidecar.
-
-On eight GPUs the prefill delayer holds a prefill up to 60 ms, 2 ms for a
-lone request, so the attention-DP shards prefill together.
-
-For a single user on eight GPUs, try plain TP8 with `--attn-dp-size 1`.
-Breakable prefill graphs and early prefill results apply only without
-attention DP. For other visible counts, choose `--tp-size 4` or
-`--tp-size 8` explicitly and expose at least that many GPUs.
 
 ### Adaptive DSpark widths
 
@@ -668,26 +559,6 @@ cache. Both capture prefill graphs up to 1,024 tokens.
   or omit the draft path and pass `--speculative-algorithm none`.
   DFLASH does not support image inputs. GLM rejects video.
 
-For four or eight B300s, use `sm103/glm5_next`, built with the
-[B300 toolchain](BUILD.md#docker-image), with the NVFP4 or the block-FP8
-checkpoint (`GLM-5.3-Flash`) and the same two paths. The catalog selects:
-
-| Setting | Value |
-|---|---|
-| Layout | Attention DP and EP over all four or eight GPUs, one full LM head per rank |
-| Speculation | DFLASH, with [ReplaySSM](#replayssm-verify) KDA verify |
-| Prefill tokens per worker | 8,192 |
-| Running requests | 128 |
-| Context | 262,144 |
-| KV tokens per worker | 4,000,000 |
-| Prefix cache | off |
-| Prefill delayer | on, 60 ms, 2 ms for a lone request |
-
-- B300 uses TRT-LLM DSA and MoE, CuTe DSL NVFP4 layers and `nv_cutedsl` KDA
-  verify. The block-FP8 checkpoint runs only there, on the TRT-LLM experts.
-- For two B300s, use `--tp-size 2` and
-  `--mamba-radix-cache-strategy extra_buffer`.
-
 | Flag | Accepted |
 |---|---|
 | `--kv-cache-dtype` | `auto`, `bf16`, `bfloat16`, `fp8_e4m3` |
@@ -697,57 +568,11 @@ checkpoint (`GLM-5.3-Flash`) and the same two paths. The catalog selects:
 | `--linear-attn-verify-backend` | `triton`, `nv_cutedsl` |
 | `--fp4-gemm-backend` | `marlin`, `flashinfer_cutedsl` |
 | `--moe-runner-backend` | `humming`, `marlin`, `flashinfer_trtllm` |
-| `--quantization` | `modelopt_fp4`, `fp8` (B300) |
+| `--quantization` | `modelopt_fp4` |
 | `--sampling-backend` | `flashinfer`, `pytorch` |
 | `--ep-size` | Defaults to 4 or 8 in the corresponding attention DP profile. Use 1 for tensor-parallel routed experts. Values above 1 require attention DP. |
 | `--enable-mixed-chunk` | Ordinary decoding with chunked prefill. Decode rows share a step when the prompt chunk fits without shortening it. |
 | `--enable-deterministic-inference`, `--enable-torch-symm-mem`, `--enforce-disable-flashinfer-allreduce-fusion` | rejected |
-
-## GLM-5.3
-
-For eight B300 GPUs, with the block-FP8 checkpoint (`GLM-5.3`) or the
-ModelOpt one with NVFP4 routed experts (`GLM-5.3-NVFP4`). Both use
-`sm103/glm_moe_dsa`, built with the [B300 toolchain](BUILD.md#docker-image).
-
-```bash
-CUDA_DISABLE_PTX_JIT=1 ./build-release-sm103/qvac_grid_server \
-  --model /path/to/GLM-5.3 \
-  --artifacts ./build-release-sm103/artifacts --port 30000
-```
-
-With eight visible B300s the [catalog](../configs/model_defaults/glm_moe_dsa.json)
-selects:
-
-| Setting | Value |
-|---|---|
-| Layout | TP8, attention DP8, EP8, one full LM head per rank |
-| Speculation | NEXTN, six steps, top-k 1 |
-| Prefill tokens per shard | 8,192 |
-| Running requests | 256 |
-| Context | 524,288 |
-| Memory fraction | 0.71 |
-| Prefill delayer | on, 10 ms |
-
-- For other GPU counts pass `--tp-size` (4 or 8), and `--attn-dp-size`,
-  `--ep-size` and `--enable-dp-lm-head` as needed. `--ep-size` divides the
-  TP size and the routed expert count, with or without attention DP.
-- Prefill runs eagerly: the catalog passes `--disable-prefill-cuda-graph`,
-  and with `--disable-model-defaults` you pass it yourself.
-- With NEXTN, `--speculative-num-draft-tokens` is the step count plus one.
-  With `--enable-dp-lm-head` the draft proposes from a block-FP8 copy of the
-  LM head, about 0.9 GiB per rank; the target verifies with its BF16 head.
-- `--reasoning-parser glm45` separates the reasoning text.
-
-| Flag | Accepted |
-|---|---|
-| `--kv-cache-dtype` | `auto` (FP8 E4M3 on B300), `bf16`, `bfloat16`, `fp8_e4m3` |
-| `--attention-backend`, `--prefill-attention-backend`, `--decode-attention-backend` | `dsa` |
-| `--moe-runner-backend` | `flashinfer_trtllm` |
-| `--fp8-gemm-backend` | `deep_gemm` |
-| `--page-size` | 64 |
-| `--sampling-backend` | `flashinfer`, `pytorch` |
-| `--speculative-algorithm` | `NEXTN`, `EAGLE`, `none` |
-| `--enable-deterministic-inference`, `--enable-mixed-chunk`, prefill CUDA graphs | rejected |
 
 ## Speculative decoding
 
@@ -1039,7 +864,6 @@ last explicit bucket also runs eagerly.
 | Model | Layouts | Speculation under DP | HiCache under DP |
 |---|---|---|---|
 | GLM-5.3-Flash | TP4 with DP2 or DP4, TP8 with DP8 | NEXTN (also with HiCache); DFLASH with `--enable-dp-lm-head`, without HiCache | Yes |
-| GLM-5.3 | TP8 with DP8 | NEXTN with top-k 1, without HiCache | No |
 | DeepSeek V4.1 | TP8 with DP2, DP4 or DP8 | DSpark at attention TP 1 (`--attn-dp-size 8`) with `--enable-dp-lm-head`, without HiCache | No |
 | Qwen4Exp | TP2 with DP2, TP4 with DP2 or DP4 | NEXTN with top-k 1, without HiCache | No |
 
@@ -1125,7 +949,7 @@ tradeoff on the intended workload.
   checkpoints supply their own processor settings. The deployment
   must set `QVAC_GRID_VIDEO_LIBRARY_MANIFEST` to a JSON file with `core`,
   `custom_ops`, `core_sha256` and `custom_ops_sha256`, locating the native
-  torchcodec libraries ([build](BUILD.md#native-video-decoder-foundation));
+  torchcodec libraries ([build](BUILD.md#video-decoder-library));
   without it, or with a hash mismatch, video requests are rejected.
   `--limit-mm-data-per-request '{"video": N}'` limits videos per request.
   Requests with video bypass the preprocessing cache. Video is not

@@ -1,4 +1,3 @@
-#include "qvac_grid/kernels/kernel_bundle.h"
 #include "qvac_grid/model_executor/generation_runtime.h"
 
 #include "qvac_grid/model_loader/kernel_manifest.h"
@@ -67,8 +66,6 @@ make_generation_runtime(const ModelRuntimeContext& context) {
                             context.max_total_tokens <= context.max_sequence_length))))
     throw std::invalid_argument(
         "runtime token capacities are invalid");
-  configure_kernel_bundle({context.backend.kernel_bundle, context.backend.kernel_bundle_record_dir,
-                           context.backend.kernel_bundle_install_root});
   adapter->validate_backend_args(context.backend);
   if ((!context.backend.prefill_attention_backend.empty() ||
        !context.backend.decode_attention_backend.empty()) &&
@@ -86,18 +83,6 @@ make_generation_runtime(const ModelRuntimeContext& context) {
   manifest.verify_all(manifest_path.parent_path());
   adapter->install_package(context.artifact_directory, registry_path,
                            manifest_path, context.parallel);
-  // Every package compiles its Triton, TileLang and CuTe DSL kernels at run
-  // time. Each sidecar (TritonCompileOptions::defaults, in this process and
-  // in rank workers) resolves its settings as flag > environment > build
-  // default: a flag given here overwrites the variable; without the flag an
-  // inherited variable stays in effect.
-  const std::pair<const char*, const std::string*> compile_locations[] = {
-      {"QVAC_GRID_TRITON_COMPILE_PYTHON", &context.backend.triton_compile_python},
-      {"QVAC_GRID_TRITON_COMPILE_SGLANG_SOURCE",
-       &context.backend.triton_compile_sglang_source},
-      {"QVAC_GRID_TRITON_COMPILE_CACHE_DIR", &context.backend.triton_compile_cache_dir}};
-  for (const auto& [name, value] : compile_locations)
-    if (!value->empty()) set_environment_variable(name, *value);
   if (context.enable_torch_symm_mem && !adapter->supports_torch_symm_mem())
     throw std::invalid_argument("--enable-torch-symm-mem is not supported by the native " +
                                 entry.architecture + " runtime");

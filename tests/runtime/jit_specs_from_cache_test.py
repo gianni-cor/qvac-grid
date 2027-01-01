@@ -58,7 +58,7 @@ class JitSpecsFromCache(unittest.TestCase):
 
     def test_spec_tree_entries_round_trip(self):
         # Every SM103 V4.1 entry in the checked-in spec has the generator's shape.
-        spec = json.loads((Path(__file__).resolve().parents[2] / "kernels/specs/tvm_ffi_modules.json").read_text())
+        spec = json.loads((Path(__file__).resolve().parents[2] / "kernels/specs/kernel_modules.json").read_text())
         rows = [m for m in spec["modules"] if "deepseek_v41_tp4" in m["packages"]]
         self.assertEqual(len(rows), 52)
         for row in rows:

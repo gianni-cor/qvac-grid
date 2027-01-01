@@ -8,13 +8,7 @@ set(QVAC_GRID_KERNEL_COMPILE_THREADS 8 CACHE STRING "nvcc --threads value")
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/../../../cmake/QvacGridDependencies.cmake")
 qvac_grid_fetch_cutlass("${QVAC_GRID_DEP_CUTLASS_VERSION}" "${QVAC_GRID_DEP_CUTLASS_SHA256}" cutlass_SOURCE_DIR)
-if(QVAC_GRID_NATIVE_PACKAGES)
-  set(SGLANG_ROOT "${QVAC_GRID_KERNEL_SOURCE_ROOT}")
-  set(K "${QVAC_GRID_KERNEL_SOURCE_ROOT}/aot")
-else()
-  qvac_grid_fetch_sglang(SGLANG_ROOT)
-  set(K "${SGLANG_ROOT}/python/sglang/kernels/aot")
-endif()
+set(K "${QVAC_GRID_KERNEL_SOURCE_ROOT}/aot")
 qvac_grid_fetch_flashattention(FA)
 
 if(NOT QVAC_GRID_CUDA_ARCH STREQUAL "90a")
@@ -37,9 +31,7 @@ if(QVAC_GRID_DEP_FA3_SPLIT)
   list(FILTER FA3_GEN_SRCS EXCLUDE REGEX "flash_fwd_hdimdiff_")
   list(FILTER FA3_GEN_SRCS EXCLUDE REGEX "flash_fwd_hdim64_256_(bf16|fp16)")
 endif()
-if(QVAC_GRID_NATIVE_PACKAGES)
-  qvac_grid_register_dispatcher("${QVAC_GRID_FA3_EXTENSION}" sgl_fa3 qvac_grid_fa3 QVAC_GRID_FA3_EXTENSION)
-endif()
+qvac_grid_register_dispatcher("${QVAC_GRID_FA3_EXTENSION}" sgl_fa3 qvac_grid_fa3 QVAC_GRID_FA3_EXTENSION)
 set(QVAC_GRID_KERNEL_SOURCES "${QVAC_GRID_FA3_EXTENSION}"
   "${FA}/hopper/flash_prepare_scheduler.cu" "${FA}/hopper/flash_api.cpp"
   "${FA}/hopper/flash_fwd_combine.cu" ${FA3_GEN_SRCS})
@@ -63,7 +55,7 @@ set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
 # Reproducibility: no build-host paths in the output, no RPATH.
 set(QVAC_GRID_PREFIX_MAP
-  "-ffile-prefix-map=${SGLANG_ROOT}=sglang"
+  "-ffile-prefix-map=${QVAC_GRID_KERNEL_SOURCE_ROOT}=sglang"
   "-ffile-prefix-map=${FA}=flashattention"
   "-ffile-prefix-map=${cutlass_SOURCE_DIR}=cutlass")
 
@@ -88,7 +80,7 @@ if(QVAC_GRID_NVCC_RANDOM_SEED)
   list(APPEND QVAC_GRID_KERNEL_CUDA_FLAGS_RECORDED "--frandom-seed=<source path>")
 endif()
 qvac_grid_seed_sources(SOURCES ${QVAC_GRID_KERNEL_SOURCES}
-  PREFIXES "${SGLANG_ROOT}=sglang" "${CMAKE_CURRENT_BINARY_DIR}=registration" "${FA}=flashattention")
+  PREFIXES "${QVAC_GRID_KERNEL_SOURCE_ROOT}=sglang" "${CMAKE_CURRENT_BINARY_DIR}=registration" "${FA}=flashattention")
 target_include_directories(sgl_kernel_flash_ops PRIVATE
   "${K}/include" "${FA}/sgl_fa3/include" "${FA}/hopper" "${cutlass_SOURCE_DIR}/include"
   "${cutlass_SOURCE_DIR}/tools/util/include")
@@ -135,9 +127,7 @@ if(QVAC_GRID_DEP_FA3_SPLIT)
   set(QVAC_GRID_FA3_OUTPUT_NAME "sgl_fa3_sm${QVAC_GRID_CUDA_ARCH}")
   set(QVAC_GRID_FA3_LEGACY_NAME "sgl_fa3/_C.abi3.so")
 endif()
-if(QVAC_GRID_NATIVE_PACKAGES)
-  set(QVAC_GRID_FA3_OUTPUT_NAME "qvac_grid_fa3_sm${QVAC_GRID_CUDA_ARCH}")
-endif()
+set(QVAC_GRID_FA3_OUTPUT_NAME "qvac_grid_fa3_sm${QVAC_GRID_CUDA_ARCH}")
 set_target_properties(sgl_kernel_flash_ops PROPERTIES
   OUTPUT_NAME "${QVAC_GRID_FA3_OUTPUT_NAME}"
   LIBRARY_OUTPUT_DIRECTORY "${QVAC_GRID_AOT_OUTPUT_DIR}"
@@ -146,11 +136,9 @@ set_target_properties(sgl_kernel_flash_ops PROPERTIES
 # Provenance sidecar consumed by tools/aot/refresh_package.py: every input
 # that determines the binary (patched sources by content, dependencies by
 # version or commit).
-qvac_grid_tree_digest(QVAC_GRID_KERNEL_SOURCES_SHA256 "${SGLANG_ROOT}/.."
+qvac_grid_tree_digest(QVAC_GRID_KERNEL_SOURCES_SHA256 "${QVAC_GRID_KERNEL_SOURCE_ROOT}/.."
   "${K}/include" "${K}/csrc" "${FA}/sgl_fa3" "${FA}/hopper" "${cutlass_SOURCE_DIR}/include")
-if(QVAC_GRID_NATIVE_PACKAGES)
-  string(SHA256 QVAC_GRID_KERNEL_SOURCES_SHA256 "${QVAC_GRID_KERNEL_SOURCES_SHA256}:${QVAC_GRID_REGISTRATION_DIGEST}")
-endif()
+string(SHA256 QVAC_GRID_KERNEL_SOURCES_SHA256 "${QVAC_GRID_KERNEL_SOURCES_SHA256}:${QVAC_GRID_REGISTRATION_DIGEST}")
 list(JOIN QVAC_GRID_KERNEL_CUDA_FLAGS_RECORDED " " QVAC_GRID_KERNEL_CUDA_FLAGS_TEXT)
 file(GENERATE
   OUTPUT "${QVAC_GRID_AOT_OUTPUT_DIR}/$<TARGET_FILE_NAME:sgl_kernel_flash_ops>.provenance.json"

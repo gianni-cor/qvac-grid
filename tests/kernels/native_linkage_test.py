@@ -11,6 +11,9 @@ def check(binary, symbols=()):
     table = subprocess.check_output(["nm", "-D", binary], text=True)
     if "tvm_ffi" in dynamic or any(s in table for s in ("__tvm_ffi_", "TVMFFI", "tvm3ffi")):
         raise RuntimeError(f"{binary} still depends on TVM-FFI")
+    for line in dynamic.splitlines():
+        if "(NEEDED)" in line and any(name in line.lower() for name in ("sglang", "sgl_kernel", "sgl_fa3")):
+            raise RuntimeError(f"{binary} still links an external SGLang library: {line}")
     exports = {fields[-1] for line in table.splitlines()
                if len(fields := line.split()) >= 3 and fields[-2] in ("T", "W")}
     missing = set(symbols) - exports

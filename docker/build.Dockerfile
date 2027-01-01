@@ -12,18 +12,7 @@
 # source archives (cmake/QvacGridDependencies.cmake), so it needs network
 # access or QVAC_GRID_DEP_MIRROR.
 #
-# The same environment is the serving host's: the server's compile sidecar
-# compiles FlashInfer, DeepGEMM, Triton, TileLang and CuTe DSL kernels with
-# this venv and toolkit at run time (CuTe DSL recipes on the serving GPU).
-# The build records the image's paths (venv interpreter, /src tree, ptxas) as
-# the sidecar's defaults, so serve from this image with the repository at
-# /src, or override them (docs/RUNNING.md, Runtime requirements).
-#
-# Limits:
-# - linux/amd64 only. requirements-build.lock holds x86_64 wheels, and the
-#   server accepts TileLang's TVM runtime only with its x86_64 SHA-256.
-# - LibTorch's architecture list defaults to SM90 (9.0a); other GPUs need
-#   --build-arg QVAC_GRID_TORCH_CUDA_ARCH_LIST and -DQVAC_GRID_CUDA_ARCH.
+# The image targets Linux x86_64 and SM90a.
 #
 # Every input is pinned so that rebuilding the image gives the same toolchain:
 # - the base image by digest (bump CUDA by changing tag and digest together;
@@ -58,8 +47,7 @@ RUN mkdir /tmp/apt-nvidia \
  && rm -rf /var/lib/apt/lists/* \
  && mv /tmp/apt-nvidia/* /etc/apt/sources.list.d/ && rmdir /tmp/apt-nvidia
 
-# Python environment: the LibTorch, tvm-ffi, NCCL and XGrammar libraries the
-# server links, and the kernel compilers the run-time sidecar uses.
+# LibTorch, NCCL, XGrammar and their native libraries.
 COPY docker/requirements-build.lock /opt/qvac-grid-build/requirements-build.lock
 RUN python3.12 -m venv /opt/qvac-grid-build/venv \
  && /opt/qvac-grid-build/venv/bin/pip install --no-cache-dir --require-hashes --no-deps \
@@ -67,10 +55,11 @@ RUN python3.12 -m venv /opt/qvac-grid-build/venv \
       --extra-index-url https://pypi.org/simple \
       -r /opt/qvac-grid-build/requirements-build.lock
 
-# Source patches to the installed FlashInfer package: the run-time compile
-# reads its csrc, and its cache key hashes every installed source file.
+# Extract verified C++/CUDA sources without installing Python kernel packages.
+COPY docker/kernel_sources.py /opt/qvac-grid-build/kernel_sources.py
+RUN python3.12 /opt/qvac-grid-build/kernel_sources.py /opt/qvac-grid-build/sources
 COPY patches/flashinfer-python /opt/qvac-grid-build/patches/flashinfer-python
-RUN cd /opt/qvac-grid-build/venv/lib/python3.12/site-packages/flashinfer \
+RUN cd /opt/qvac-grid-build/sources/flashinfer \
  && for p in /opt/qvac-grid-build/patches/flashinfer-python/*.patch; do patch -p1 --forward < "$p"; done
 
 # XGrammar's C++ API for structured output: the xgrammar wheel ships
@@ -88,24 +77,19 @@ RUN mkdir -p /opt/qvac-grid-build/xgrammar && cd /tmp \
  && ln -s /opt/qvac-grid-build/venv/lib/python3.12/site-packages/xgrammar/libxgrammar_bindings.so \
       /opt/qvac-grid-build/xgrammar/libxgrammar_bindings.so
 
-# TORCH_CUDA_ARCH_LIST pins LibTorch's architecture list instead of probing the
-# local GPU. Override the build argument for the package target (for example
-# 12.0a for RTX 5090); reference runtimes inherit this value for auxiliary Torch
-# extensions, including FlashInfer autotuning timers. CUDA_DISABLE_PTX_JIT
-# makes a kernel without machine code for the GPU fail instead of being
-# compiled by the driver.
+# Pin the target for GPU-free builds.
 ARG QVAC_GRID_TORCH_CUDA_ARCH_LIST=9.0a
 ENV PATH=/opt/qvac-grid-build/venv/bin:${PATH} \
     QVAC_GRID_CUDA_ROOT=/usr/local/cuda \
     QVAC_GRID_LIBTORCH_ROOT=/opt/qvac-grid-build/venv/lib/python3.12/site-packages/torch \
-    QVAC_GRID_TVM_FFI_ROOT=/opt/qvac-grid-build/venv/lib/python3.12/site-packages/tvm_ffi \
+    QVAC_GRID_HUMMING_ROOT=/opt/qvac-grid-build/sources/humming \
     QVAC_GRID_NCCL_ROOT=/opt/qvac-grid-build/venv/lib/python3.12/site-packages/nvidia/nccl \
-    QVAC_GRID_FLASHINFER_ROOT=/opt/qvac-grid-build/venv/lib/python3.12/site-packages/flashinfer \
-    QVAC_GRID_DEEP_GEMM_ROOT=/opt/qvac-grid-build/venv/lib/python3.12/site-packages/deep_gemm \
+    QVAC_GRID_FLASHINFER_ROOT=/opt/qvac-grid-build/sources/flashinfer \
+    QVAC_GRID_DEEP_GEMM_ROOT=/opt/qvac-grid-build/sources/deep_gemm \
     QVAC_GRID_XGRAMMAR_ROOT=/opt/qvac-grid-build/xgrammar \
     TORCH_CUDA_ARCH_LIST=${QVAC_GRID_TORCH_CUDA_ARCH_LIST} \
     CUDA_DISABLE_PTX_JIT=1
 
 # The shared libraries the server links, so it starts from the image without
 # further setup.
-ENV LD_LIBRARY_PATH=${QVAC_GRID_LIBTORCH_ROOT}/lib:${QVAC_GRID_NCCL_ROOT}/lib:${QVAC_GRID_TVM_FFI_ROOT}/lib:${QVAC_GRID_XGRAMMAR_ROOT}:${QVAC_GRID_CUDA_ROOT}/lib64:${LD_LIBRARY_PATH}
+ENV LD_LIBRARY_PATH=${QVAC_GRID_LIBTORCH_ROOT}/lib:${QVAC_GRID_NCCL_ROOT}/lib:${QVAC_GRID_XGRAMMAR_ROOT}:${QVAC_GRID_CUDA_ROOT}/lib64:${LD_LIBRARY_PATH}

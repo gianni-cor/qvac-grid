@@ -62,17 +62,6 @@ struct RuntimeBackendArgs {
   bool enable_deterministic_inference = false;  // --enable-deterministic-inference
   // --enforce-disable-flashinfer-allreduce-fusion
   bool enforce_disable_flashinfer_allreduce_fusion = false;
-  // Runtime compile sidecar (tools/aot/triton_compile_sidecar.py): the
-  // interpreter, SGLang kernel sources and compile cache. A set flag wins;
-  // make_generation_runtime exports it as QVAC_GRID_TRITON_COMPILE_* for
-  // every runtime and rank worker. An empty one leaves an inherited variable,
-  // else the build default, in effect (TritonCompileOptions::defaults).
-  std::string kernel_bundle;                // --kernel-bundle: non-CuTe bundle-only lookup
-  std::string kernel_bundle_record_dir;     // --kernel-bundle-record-dir: warmup export index
-  std::string kernel_bundle_install_root;   // --kernel-bundle-install-root: installed wheel files
-  std::string triton_compile_python;         // --triton-compile-python
-  std::string triton_compile_sglang_source;  // --triton-compile-sglang-source
-  std::string triton_compile_cache_dir;      // --triton-compile-cache-dir
 };
 
 struct ModelRuntimeContext {

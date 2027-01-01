@@ -97,9 +97,6 @@ body:
       label: "⚙️ Build Preset"
       options:
         - "release-sm90"
-        - "release-sm103"
-        - "release-sm120"
-        - "release-sm121"
         - "Other (specify in additional context)"
     validations:
       required: true

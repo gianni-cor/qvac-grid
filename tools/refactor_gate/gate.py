@@ -804,7 +804,7 @@ class Gate:
             TRITON_CACHE_DIR=str(cache/'triton'), DG_JIT_CACHE_DIR=str(cache/'deep-gemm'),
             TORCH_EXTENSIONS_DIR=str(cache/'torch-extensions'),
             TORCHINDUCTOR_CACHE_DIR=str(cache/'inductor'), CUDA_CACHE_PATH=str(cache/'cuda'),
-            QVAC_GRID_TRITON_COMPILE_CACHE_DIR=str(cache/'native-triton'), **profile.get('environment',{}))
+            **profile.get('environment',{}))
     def model(self, name, profile, tp, trees):
         profile=dict(profile,spread=profile['spread'] or tp in profile.get('spread_tp',[]))
         root = self.out/f'{name}-tp{tp}'; root.mkdir()
@@ -1272,7 +1272,7 @@ def main():
     p.add_argument('--repo',type=Path,default=(HERE/'repo' if (HERE/'repo').is_dir() else HERE.parents[1]))
     p.add_argument('--root',type=Path,default=Path.home()/'gate')
     p.add_argument('--toolchain',type=Path,default=Path.home()/'ds41/toolchain')
-    p.add_argument('--build-venv', type=Path, help='Build/compile-sidecar environment; defaults to --upstream-venv')
+    p.add_argument('--build-venv', type=Path, help='Build environment (defaults to --upstream-venv)')
     p.add_argument('--upstream-venv',type=Path,default=Path.home()/f'ds41/upstream-{PIN[:9]}-venv')
     p.add_argument('--upstream-revision', default=PIN, help='Explicit oracle revision; defaults to the production pin')
     p.add_argument('--upstream-tree-manifest', type=Path, help='git ls-tree -r of the explicit oracle revision for an archive')

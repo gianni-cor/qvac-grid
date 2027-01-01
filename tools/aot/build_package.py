@@ -13,8 +13,7 @@ build. This tool writes the package the server loads:
   provenance, source and instantiation digests (refresh_package.update_record);
   the rest of the record (ABI, selectors, launch metadata) is the template's;
 * data files are copied from the template, whose records must match them, or
-  generated. Native packages read custom_all_reduce_v2.json from the target
-  specs. Legacy builds generate it from --sglang-source.
+  taken from the target specs for custom_all_reduce_v2.json.
 * the output manifest records the template it came from
   ("package_template": name and manifest SHA-256).
 
@@ -56,16 +55,6 @@ class PackageError(Exception):
     """A package cannot be built as its template describes."""
 
 
-def _custom_all_reduce_v2(sglang_source: Path, target: str) -> bytes:
-    import custom_all_reduce_v2_config
-    table = custom_all_reduce_v2_config.build_table(sglang_source, target)
-    return (json.dumps(table, indent=2) + "\n").encode()
-
-
-# Data files generated from source rather than recorded on a GPU.
-GENERATED_DATA = {"custom_all_reduce_v2.json": _custom_all_reduce_v2}
-
-
 def _write_if_different(path: Path, data: bytes) -> None:
     if not path.is_file() or path.read_bytes() != data:
         path.write_bytes(data)
@@ -85,28 +74,17 @@ def _difference(name: str, record: dict, digest: str, size: int) -> str | None:
 
 
 def build_package(template: Path, built: Path, output: Path,
-                  sglang_source: Path | None,
-                  upstream_revision: str | None = None,
-                  shared: frozenset[str] = frozenset(),
-                  native_specs: Path | None = None) -> tuple[str, list[str]]:
+                  native_specs: Path,
+                  shared: frozenset[str] = frozenset()) -> tuple[str, list[str]]:
     """Writes one package; returns its name and the files that differ from
     the template's validated hashes. Kernel files named in `shared` go to the
     target's shared directory (output's parent) instead of the package."""
     manifest_bytes = (template / "manifest.json").read_bytes()
-    manifest = json.loads(manifest_bytes)
-    if native_specs:
-        manifest = native_package.manifest(manifest)
+    manifest = native_package.manifest(json.loads(manifest_bytes))
     name = f"{template.resolve().parent.name}/{template.resolve().name}"
     target = manifest["target"]
-    revision = upstream_revision or manifest.get("upstream_sglang_commit")
-    if native_specs:
-        if native_specs.name != target:
-            raise PackageError(f"{name}: native specs do not match {target}")
-    elif not revision or manifest.get("upstream_sglang_commit") != revision:
-        raise PackageError(f"{name}: template upstream revision "
-                           f"{manifest.get('upstream_sglang_commit')} does not match "
-                           f"the runtime build revision {revision}; prepare a matching "
-                           "template with target_profile.py before packaging")
+    if native_specs.name != target:
+        raise PackageError(f"{name}: native specs do not match {target}")
 
     missing = []
     for record in manifest["kernels"]:
@@ -129,21 +107,18 @@ def build_package(template: Path, built: Path, output: Path,
         source = built / record["file"]
         provenance = json.loads(source.with_name(source.name + ".provenance.json").read_text())
         dependencies = provenance["dependencies"]
-        kernel_revision = dependencies.get("sglang")
-        if native_specs:
-            abi = dependencies.get("kernel_abi")
-            if abi is not None and abi != native_package.ABI:
-                raise PackageError(f"{name}: {source.name} incompatible kernel ABI {abi}")
-            if record["file"].startswith(("libqvac_grid_common_ops_", "libqvac_grid_fa3_")) and not abi:
-                raise PackageError(f"{name}: {source.name} missing native dispatcher ABI receipt")
-            if record["abi_kind"] == "native_cpp":
-                if not abi or "apache_tvm_ffi" in dependencies:
-                    raise PackageError(f"{name}: {source.name} missing native C++ ABI receipt")
-                if not set(record["entrypoints"]).issubset(provenance.get("symbols", [])):
-                    raise PackageError(f"{name}: {source.name} missing native C++ entrypoints")
-        elif kernel_revision is not None and kernel_revision != revision:
-            raise PackageError(f"{name}: {source.name} was built from SGLang "
-                               f"{kernel_revision}, expected {revision}")
+        if "apache_tvm_ffi" in dependencies or "sglang" in dependencies:
+            raise PackageError(f"{name}: {source.name} has legacy kernel dependencies incompatible with native C++")
+        abi = dependencies.get("kernel_abi")
+        if abi is not None and abi != native_package.ABI:
+            raise PackageError(f"{name}: {source.name} incompatible kernel ABI {abi}")
+        if record["file"].startswith(("libqvac_grid_common_ops_", "libqvac_grid_fa3_")) and not abi:
+            raise PackageError(f"{name}: {source.name} missing native dispatcher ABI receipt")
+        if record["abi_kind"] == "native_cpp":
+            if not abi:
+                raise PackageError(f"{name}: {source.name} missing native C++ ABI receipt")
+            if not set(record["entrypoints"]).issubset(provenance.get("symbols", [])):
+                raise PackageError(f"{name}: {source.name} missing native C++ entrypoints")
         provenances[record["file"]] = provenance
 
     output.mkdir(parents=True, exist_ok=True)
@@ -169,7 +144,7 @@ def build_package(template: Path, built: Path, output: Path,
     for record in manifest.get("data_files", []):
         file_name = record["file"]
         recorded = template / file_name
-        if native_specs and file_name in GENERATED_DATA:
+        if file_name == "custom_all_reduce_v2.json":
             recorded = native_specs / file_name
             if not recorded.is_file():
                 raise PackageError(f"{name}: missing native target data {recorded}")
@@ -179,23 +154,12 @@ def build_package(template: Path, built: Path, output: Path,
             if _difference(file_name, record, digest, len(data)):
                 raise PackageError(f"{name}: template record of {file_name} does not match "
                                    f"{recorded}")
-        elif file_name in GENERATED_DATA:
-            if sglang_source is None:
-                raise PackageError(f"{name}: {file_name} is generated from the pinned SGLang "
-                                   "source; pass --sglang-source")
-            data = GENERATED_DATA[file_name](sglang_source, target)
-            digest = hashlib.sha256(data).hexdigest()
-            if (diff := _difference(file_name, record, digest, len(data))):
-                differences.append(diff)
         else:
-            raise PackageError(f"{name}: data file {file_name} is neither in the template "
-                               "nor generated")
+            raise PackageError(f"{name}: missing template data {recorded}")
         _write_if_different(output / file_name, data)
         data_files.append(dict(record, sha256=digest, bytes=len(data)))
 
     result = dict(manifest)
-    if not native_specs:
-        result["upstream_sglang_commit"] = revision
     result["kernels"] = kernels
     if "data_files" in manifest:
         result["data_files"] = data_files
@@ -218,13 +182,12 @@ def build_package(template: Path, built: Path, output: Path,
     return name, differences
 
 
-def shared_kernel_files(templates: list[Path], native=False) -> frozenset[str]:
+def shared_kernel_files(templates: list[Path]) -> frozenset[str]:
     """Kernel files that more than one of a target's templates lists."""
     counts: dict[str, int] = {}
     for template in templates:
         source = json.loads((template / "manifest.json").read_text())
-        if native:
-            source = native_package.manifest(source)
+        source = native_package.manifest(source)
         for record in source["kernels"]:
             counts[record["file"]] = counts.get(record["file"], 0) + 1
     return frozenset(name for name, count in counts.items() if count > 1)
@@ -259,18 +222,11 @@ def main() -> int:
                         help="AOT output directory (<build>/aot/<target>)")
     parser.add_argument("--output", type=Path, required=True,
                         help="package directory, or the target's package root")
-    parser.add_argument("--native-specs", type=Path,
+    parser.add_argument("--native-specs", type=Path, required=True,
                         help="use Grid package ABI and target-owned data from this specs directory")
-    parser.add_argument("--sglang-source", type=Path,
-                        help="pinned SGLang source tree, for generated data files")
-    parser.add_argument("--upstream-revision",
-                        help="runtime's pinned SGLang revision; must match template and kernel receipts")
     parser.add_argument("--require-identical", action="store_true",
                         help="fail if a file differs from the template's validated hash")
     args = parser.parse_args()
-    if args.native_specs and (args.sglang_source or args.upstream_revision):
-        parser.error("--native-specs cannot be combined with legacy source options")
-
     shared: frozenset[str] = frozenset()
     if (args.template / "manifest.json").is_file():
         jobs = [(args.template, args.output)]
@@ -280,7 +236,7 @@ def main() -> int:
             print(f"error: no package templates in {args.template}", file=sys.stderr)
             return 1
         jobs = [(t, args.output / t.name) for t in templates]
-        shared = shared_kernel_files(templates, bool(args.native_specs))
+        shared = shared_kernel_files(templates)
         names = {t.name for t in templates} | {SHARED_DIRECTORY}
         if args.output.is_dir():
             for path in args.output.iterdir():
@@ -291,8 +247,7 @@ def main() -> int:
     failed = False
     for template, output in jobs:
         try:
-            name, differences = build_package(template, args.built, output, args.sglang_source,
-                                              args.upstream_revision, shared, args.native_specs)
+            name, differences = build_package(template, args.built, output, args.native_specs, shared)
         except (PackageError, ValueError) as error:
             print(f"error: {error}", file=sys.stderr)
             failed = True

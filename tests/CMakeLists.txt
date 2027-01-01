@@ -42,16 +42,14 @@ function(qvac_grid_test name source)
   endif()
 endfunction()
 
-if(QVAC_GRID_NATIVE_MOE_CUDA)
-  if(QVAC_GRID_HUMMING_ROOT)
-    qvac_grid_test(qvac_grid_native_humming_test kernels/native_humming_test.cpp LINK qvac_grid_libtorch_runtime)
-    target_include_directories(qvac_grid_native_humming_test PRIVATE ${QVAC_GRID_CUDA_INCLUDE_DIR} "${native_generated}")
-  endif()
-  qvac_grid_test(qvac_grid_native_deep_gemm kernels/native_deep_gemm_test.cpp LINK qvac_grid_libtorch_runtime)
-  target_include_directories(qvac_grid_native_deep_gemm PRIVATE "${native_generated}")
-  qvac_grid_test(qvac_grid_native_moe_test kernels/native_moe_test.cpp LINK qvac_grid_libtorch_runtime)
-  target_include_directories(qvac_grid_native_moe_test PRIVATE "${native_generated}")
+if(QVAC_GRID_HUMMING_ROOT)
+  qvac_grid_test(qvac_grid_native_humming_test kernels/native_humming_test.cpp LINK qvac_grid_libtorch_runtime)
+  target_include_directories(qvac_grid_native_humming_test PRIVATE ${QVAC_GRID_CUDA_INCLUDE_DIR} "${native_generated}")
 endif()
+qvac_grid_test(qvac_grid_native_deep_gemm kernels/native_deep_gemm_test.cpp LINK qvac_grid_libtorch_runtime)
+target_include_directories(qvac_grid_native_deep_gemm PRIVATE "${native_generated}")
+qvac_grid_test(qvac_grid_native_moe_test kernels/native_moe_test.cpp LINK qvac_grid_libtorch_runtime)
+target_include_directories(qvac_grid_native_moe_test PRIVATE "${native_generated}")
 
 set(R qvac_grid_libtorch_runtime)
 qvac_grid_test(qvac_grid_return_slot runtime/return_test.cpp LINK ${R})
@@ -466,6 +464,7 @@ add_test(NAME qvac_grid_multimodal_target_identity COMMAND ${Python3_EXECUTABLE}
   "${PROJECT_SOURCE_DIR}/tests/multimodal/identity_differential.py" $<TARGET_FILE:qvac_grid_multimodal_identity_probe>)
 set_tests_properties(qvac_grid_multimodal_target_identity PROPERTIES LABELS "cpu;multimodal;upstream" SKIP_RETURN_CODE 77 TIMEOUT 180)
 qvac_grid_test(qvac_grid_kernel_bundle_probe kernels/kernel_bundle_probe.cpp LINK ${R})
+target_sources(qvac_grid_kernel_bundle_probe PRIVATE ${PROJECT_SOURCE_DIR}/src/kernels/kernel_bundle.cpp)
 set(S "${PROJECT_SOURCE_DIR}")
 
 if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
@@ -709,7 +708,7 @@ set_tests_properties(qvac_grid_spec_worker_factory_smoke PROPERTIES LABELS "cpu;
 
 # Fault injection is linked only into this Linux test worker. Installed rank
 # workers and servers retain their unmodified production runtime.
-if(QVAC_GRID_ENABLE_QSA_AOT AND CMAKE_SYSTEM_NAME STREQUAL "Linux")
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
   qvac_grid_test(qvac_grid_speculative_retraction_replay runtime/speculative_retraction_replay.cpp LINK ${R})
   foreach(symbol IN ITEMS
       _ZN9qvac_grid17HybridPrefixCache21check_decode_capacityEl
@@ -1628,10 +1627,8 @@ foreach(kind 1 2)
     LIBRARY_OUTPUT_DIRECTORY "${PROJECT_BINARY_DIR}/aot_library_isolation")
   add_dependencies(qvac_grid_aot_library_isolation_smoke qvac_grid_aot_library_isolation_${kind})
 endforeach()
-if(QVAC_GRID_ENABLE_QSA_AOT)
-  qvac_grid_test(qvac_grid_flashinfer_gdn_prefill_smoke kernels/flashinfer_gdn_prefill_smoke.cpp
-    NO_OPT LINK ${R} qvac_grid_checkpoint)
-endif()
+qvac_grid_test(qvac_grid_flashinfer_gdn_prefill_smoke kernels/flashinfer_gdn_prefill_smoke.cpp
+  NO_OPT LINK ${R} qvac_grid_checkpoint)
 
 # Qwen4Exp model components and serving path.
 qvac_grid_test(qvac_grid_qwen_model_config_smoke qwen4_exp/qwen_model_config_smoke.cpp LINK qvac_grid_checkpoint)
@@ -1709,39 +1706,37 @@ qvac_grid_test(qvac_grid_deepseek_v4_weight_loader_smoke deepseek/deepseek_v4_we
   LINK ${R} ${CMAKE_DL_LIBS})
 qvac_grid_test(qvac_grid_deepseek_tool_prompt_parity deepseek/deepseek_tool_prompt_parity.cpp LINK ${R})
 
-# Tests that need the packaged QSA indexer and tvm-ffi modules.
-if(QVAC_GRID_ENABLE_QSA_AOT)
-  qvac_grid_test(qvac_grid_qwen_generation_smoke qwen4_exp/qwen_generation_smoke.cpp LINK ${R} QSA
-    DEPENDS qvac_grid_rank_worker)
-  qvac_grid_test(qvac_grid_model_runner_smoke runtime/model_runner_smoke.cpp LINK ${R} QSA)
-  qvac_grid_test(qvac_grid_http_response_shape_smoke runtime/http_response_shape_smoke.cpp OPT -O2
-    LINK qvac_grid_http_frontend ${R})
-  qvac_grid_test(qvac_grid_http_tool_schema_smoke runtime/http_tool_schema_smoke.cpp OPT -O2
-    LINK qvac_grid_http_frontend ${R})
-  qvac_grid_test(qvac_grid_http_backpressure_smoke runtime/http_backpressure_smoke.cpp OPT -O2
-    LINK qvac_grid_http_frontend ${R})
-  qvac_grid_test(qvac_grid_server_memory_args_smoke runtime/server_memory_args_smoke.cpp
-    LINK ${R})
-  qvac_grid_test(qvac_grid_deepseek_chat_recipe_parity deepseek/deepseek_chat_recipe_parity.cpp
-    OPT -O2 LINK qvac_grid_http_frontend ${R})
-  qvac_grid_test(qvac_grid_qsa_attn_backend_smoke runtime/qsa_attn_backend_smoke.cpp LINK ${R})
-  qvac_grid_test(qvac_grid_qwen_qsa_indexer_smoke qwen4_exp/qwen_qsa_indexer_smoke.cpp LINK ${R} QSA)
-  qvac_grid_test(qvac_grid_qwen_qsa_attention_decode_smoke qwen4_exp/qwen_qsa_attention_decode_smoke.cpp
-    LINK ${R} QSA)
-  qvac_grid_test(qvac_grid_qsa_compact_cubin_smoke kernels/qsa_compact_cubin_smoke.cpp LINK ${R} QSA)
-  qvac_grid_test(qvac_grid_qsa_decode_graph_metadata_smoke
-    kernels/qsa_decode_graph_metadata_smoke.cpp LINK ${R} QSA)
-  qvac_grid_test(qvac_grid_qsa_deterministic_topk_smoke runtime/qsa_deterministic_topk_smoke.cpp
-    LINK ${R} ${CMAKE_DL_LIBS})
-  qvac_grid_test(qvac_grid_qsa_attention_graph_pack_smoke kernels/qsa_attention_graph_pack_smoke.cpp
-    LINK ${R} QSA)
-  qvac_grid_test(qvac_grid_qsa_batch_decode_smoke kernels/qsa_batch_decode_smoke.cpp LINK ${R} QSA)
-  qvac_grid_test(qvac_grid_qsa_split_k_decode_smoke kernels/qsa_split_k_decode_smoke.cpp LINK ${R} QSA)
-  qvac_grid_test(qvac_grid_qwen_qsa_attention_prefill_smoke qwen4_exp/qwen_qsa_attention_prefill_smoke.cpp
-    LINK ${R} QSA)
-  qvac_grid_test(qvac_grid_qsa_deferred_workspace_smoke kernels/qsa_deferred_workspace_smoke.cpp
-    LINK ${R} QSA)
-endif()
+# Tests that need the packaged QSA indexer and native modules.
+qvac_grid_test(qvac_grid_qwen_generation_smoke qwen4_exp/qwen_generation_smoke.cpp LINK ${R} QSA
+  DEPENDS qvac_grid_rank_worker)
+qvac_grid_test(qvac_grid_model_runner_smoke runtime/model_runner_smoke.cpp LINK ${R} QSA)
+qvac_grid_test(qvac_grid_http_response_shape_smoke runtime/http_response_shape_smoke.cpp OPT -O2
+  LINK qvac_grid_http_frontend ${R})
+qvac_grid_test(qvac_grid_http_tool_schema_smoke runtime/http_tool_schema_smoke.cpp OPT -O2
+  LINK qvac_grid_http_frontend ${R})
+qvac_grid_test(qvac_grid_http_backpressure_smoke runtime/http_backpressure_smoke.cpp OPT -O2
+  LINK qvac_grid_http_frontend ${R})
+qvac_grid_test(qvac_grid_server_memory_args_smoke runtime/server_memory_args_smoke.cpp
+  LINK ${R})
+qvac_grid_test(qvac_grid_deepseek_chat_recipe_parity deepseek/deepseek_chat_recipe_parity.cpp
+  OPT -O2 LINK qvac_grid_http_frontend ${R})
+qvac_grid_test(qvac_grid_qsa_attn_backend_smoke runtime/qsa_attn_backend_smoke.cpp LINK ${R})
+qvac_grid_test(qvac_grid_qwen_qsa_indexer_smoke qwen4_exp/qwen_qsa_indexer_smoke.cpp LINK ${R} QSA)
+qvac_grid_test(qvac_grid_qwen_qsa_attention_decode_smoke qwen4_exp/qwen_qsa_attention_decode_smoke.cpp
+  LINK ${R} QSA)
+qvac_grid_test(qvac_grid_qsa_compact_cubin_smoke kernels/qsa_compact_cubin_smoke.cpp LINK ${R} QSA)
+qvac_grid_test(qvac_grid_qsa_decode_graph_metadata_smoke
+  kernels/qsa_decode_graph_metadata_smoke.cpp LINK ${R} QSA)
+qvac_grid_test(qvac_grid_qsa_deterministic_topk_smoke runtime/qsa_deterministic_topk_smoke.cpp
+  LINK ${R} ${CMAKE_DL_LIBS})
+qvac_grid_test(qvac_grid_qsa_attention_graph_pack_smoke kernels/qsa_attention_graph_pack_smoke.cpp
+  LINK ${R} QSA)
+qvac_grid_test(qvac_grid_qsa_batch_decode_smoke kernels/qsa_batch_decode_smoke.cpp LINK ${R} QSA)
+qvac_grid_test(qvac_grid_qsa_split_k_decode_smoke kernels/qsa_split_k_decode_smoke.cpp LINK ${R} QSA)
+qvac_grid_test(qvac_grid_qwen_qsa_attention_prefill_smoke qwen4_exp/qwen_qsa_attention_prefill_smoke.cpp
+  LINK ${R} QSA)
+qvac_grid_test(qvac_grid_qsa_deferred_workspace_smoke kernels/qsa_deferred_workspace_smoke.cpp
+  LINK ${R} QSA)
 
 qvac_grid_test(qvac_grid_local_collectives_smoke qwen3_5/local_collectives_smoke.cpp LINK ${R})
 qvac_grid_test(qvac_grid_autotune_tp_smoke qwen3_5/autotune_tp_smoke.cpp LINK ${R})
@@ -1798,20 +1793,9 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 qvac_grid_test(qvac_grid_optimized_collectives_smoke qwen3_5/optimized_collectives_smoke.cpp LINK ${R})
 qvac_grid_test(qvac_grid_custom_all_reduce_v2_smoke qwen3_5/custom_all_reduce_v2_smoke.cpp LINK ${R})
-# Standalone native builds use the recorded SM10x fixture. The legacy
-# build also exercises the upstream table generator.
+# Use the recorded SM10x fixture without an upstream checkout.
 if(Python3_FOUND)
-  if(QVAC_GRID_NATIVE_PACKAGES)
-    set(QVAC_GRID_TEST_CAR_V2_TABLE "${S}/tests/kernels/fixtures/custom_all_reduce_v2_sm103.json")
-  else()
-    set(QVAC_GRID_TEST_CAR_V2_TABLE "${CMAKE_CURRENT_BINARY_DIR}/custom_all_reduce_v2_sm103.json")
-    add_custom_command(OUTPUT "${QVAC_GRID_TEST_CAR_V2_TABLE}"
-      COMMAND "${Python3_EXECUTABLE}" "${S}/tools/aot/custom_all_reduce_v2_config.py"
-        --sglang-source "${QVAC_GRID_SGLANG_SOURCE_DIR}" --target sm103
-        --output "${QVAC_GRID_TEST_CAR_V2_TABLE}"
-      DEPENDS "${S}/tools/aot/custom_all_reduce_v2_config.py"
-      VERBATIM)
-  endif()
+  set(QVAC_GRID_TEST_CAR_V2_TABLE "${S}/tests/kernels/fixtures/custom_all_reduce_v2_sm103.json")
   add_custom_target(qvac_grid_custom_all_reduce_v2_sm103_table
     DEPENDS "${QVAC_GRID_TEST_CAR_V2_TABLE}")
   qvac_grid_test(qvac_grid_custom_all_reduce_v2_config_smoke runtime/custom_all_reduce_v2_config_smoke.cpp
@@ -2208,10 +2192,8 @@ qvac_grid_test(qvac_grid_linear_attn_backend_smoke runtime/linear_attn_backend_s
 target_sources(qvac_grid_linear_attn_backend_smoke PRIVATE
   "${S}/src/layers/attention/linear_attn_backend.cpp")
 
-if(QVAC_GRID_ENABLE_QSA_AOT)
-  qvac_grid_test(qvac_grid_flashinfer_gdn_decode_smoke kernels/flashinfer_gdn_decode_smoke.cpp LINK ${R})
-  qvac_grid_test(qvac_grid_flashinfer_gdn_mtp_smoke kernels/flashinfer_gdn_mtp_smoke.cpp LINK ${R})
-endif()
+qvac_grid_test(qvac_grid_flashinfer_gdn_decode_smoke kernels/flashinfer_gdn_decode_smoke.cpp LINK ${R})
+qvac_grid_test(qvac_grid_flashinfer_gdn_mtp_smoke kernels/flashinfer_gdn_mtp_smoke.cpp LINK ${R})
 
 qvac_grid_test(qvac_grid_gated_delta_config_smoke qwen4_exp/gated_delta_config_smoke.cpp LINK qvac_grid_checkpoint)
 
@@ -2353,9 +2335,7 @@ qvac_grid_ctest(qvac_grid_dflash_launch_args_smoke LABELS cpu runtime speculativ
 qvac_grid_test(qvac_grid_adaptive_spec_args_smoke runtime/adaptive_spec_args_smoke.cpp LINK ${R})
 qvac_grid_ctest(qvac_grid_adaptive_spec_args_smoke LABELS cpu runtime speculative)
 qvac_grid_test(qvac_grid_sampling_backend runtime/sampling_backend.cpp LINK ${R})
-if(QVAC_GRID_NATIVE_MOE_CUDA)
-  target_compile_definitions(qvac_grid_sampling_backend PRIVATE QVAC_GRID_TEST_NATIVE_SAMPLER)
-endif()
+target_compile_definitions(qvac_grid_sampling_backend PRIVATE QVAC_GRID_TEST_NATIVE_SAMPLER)
 qvac_grid_ctest(qvac_grid_sampling_backend LABELS cpu runtime sampling)
 qvac_grid_test(qvac_grid_contiguous_chain_sampling kernels/contiguous_chain_sampling.cpp LINK ${R})
 qvac_grid_ctest(qvac_grid_contiguous_chain_sampling LABELS cpu kernels speculative)
