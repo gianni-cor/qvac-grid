@@ -11307,7 +11307,5 @@
     "tiny_n_gemm_128_5120_16_1_fp32_t_true_bf16_t": "B6: T replaces this entrypoint; no P implementation is built into T packages",
     "moe_finalize_fuse_shared": "B6: T replaces this entrypoint; no P implementation is built into T packages"
   },
-  "recipe_source_revision": "qvac_grid.data.v1",
-  "reference_revision": "qvac_grid.data.v0",
   "preparation_only": true
 }

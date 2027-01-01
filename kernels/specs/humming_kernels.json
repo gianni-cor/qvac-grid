@@ -3,7 +3,6 @@
   "humming_kernels_version": "0.1.18",
   "source": "https://github.com/vllm-project/humming",
   "license": "Apache-2.0",
-  "data_revision": "qvac_grid.data.v1",
   "upstream_sources": [
     "python/sglang/srt/layers/moe/moe_runner/humming.py",
     "python/sglang/srt/layers/quantization/humming_utils.py",

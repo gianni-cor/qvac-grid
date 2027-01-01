@@ -39,7 +39,6 @@ sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
 
 REPO = Path(__file__).resolve().parents[2]
 SPECS = kernel_specs.directory()
-DATA_REVISION = "qvac_grid.data.v1"
 
 
 def sha256(path: Path) -> str:
@@ -97,7 +96,6 @@ def collect(package: str, target: str, arch_tag: str) -> list[tuple[str, dict]]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--data-revision", default=DATA_REVISION)
     parser.add_argument("--package", required=True)
     parser.add_argument("--target", required=True, help="artifact target, e.g. sm120")
     parser.add_argument("--manifest-id", required=True)
@@ -200,7 +198,6 @@ def main() -> int:
         "format_version": 4,
         "manifest_id": args.manifest_id,
         "target": args.target,
-        "data_revision": args.data_revision,
         "architectures": args.architecture,
         "kernels": records,
         "data_files": data_files,

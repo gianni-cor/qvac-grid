@@ -12,10 +12,7 @@ so the two must agree:
 * every spec entry of a package and target is listed by its template, so
   drift in either direction fails here.
 
-Both are checked for every target on the template a build packages from: a
-template at the current Grid data version as committed, any other as
-tools/aot/target_profile.py prepares it for the current Grid data version, against the
-specs that preparation writes. Further:
+Check the committed templates against the production specs for every target.
 
 * each template's manifest target matches its directory, and its recorded
   data files match their records;
@@ -29,7 +26,6 @@ import hashlib
 import json
 import re
 import sys
-import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -40,9 +36,7 @@ TEMPLATES = ROOT / "kernels" / "packages"
 sys.path.insert(0, str(ROOT / "tools" / "aot"))
 import assemble_package  # noqa: E402
 import flashinfer_runtime  # noqa: E402
-import target_profile  # noqa: E402
 
-PROFILE = SPECS / "targets" / "production.json"
 
 
 def fixed_outputs() -> set[str]:
@@ -71,12 +65,6 @@ def templates() -> list[Path]:
     return sorted(p.parent for p in TEMPLATES.glob("*/*/manifest.json"))
 
 
-def at_pin(manifest) -> bool:
-    """Templates built from an older Grid data version are not checked against the
-    current specs: their original recipes are no longer in the repository."""
-    return manifest["data_revision"] == assemble_package.DATA_REVISION
-
-
 def spec_files(package: str, target: str, specs: Path, abi_family: str | None = None) -> set[str]:
     """Files the specs in `specs` assign to package and target."""
     with patch.object(assemble_package, "SPECS", specs):
@@ -88,39 +76,17 @@ def spec_files(package: str, target: str, specs: Path, abi_family: str | None = 
 class PackageTemplates(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        # The template and specs each build packages from, by template.
-        cls._scratch = tempfile.TemporaryDirectory()
-        scratch = Path(cls._scratch.name)
-        cls.build = {}
-        prepared = scratch / "specs"
-        flashinfer_spec = flashinfer_runtime.SPEC
-        try:
-            for template in templates():
-                target = template.parent.name
-                manifest = json.loads((template / "manifest.json").read_text())
-                if at_pin(manifest):
-                    cls.build[template] = manifest, SPECS
-                    continue
-                destination = scratch / "packages" / target
-                if not destination.exists():
-                    if not prepared.exists():
-                        target_profile.materialize(PROFILE, prepared)
-                    target_profile.packages(PROFILE, prepared, target, destination)
-                cls.build[template] = (json.loads(
-                    (destination / template.name / "manifest.json").read_text()), prepared)
-        finally:
-            flashinfer_runtime.SPEC = flashinfer_spec
+        cls.build = {template: (json.loads((template / "manifest.json").read_text()), SPECS)
+                     for template in templates()}
 
-    @classmethod
-    def tearDownClass(cls):
-        cls._scratch.cleanup()
-
-    def test_preparation_targets_current_grid_data(self):
-        self.assertEqual(json.loads(PROFILE.read_text())["data_revision"],
-                         assemble_package.DATA_REVISION)
-        for template, (manifest, _) in self.build.items():
-            self.assertEqual(manifest["data_revision"], assemble_package.DATA_REVISION,
-                             str(template))
+    def test_engram_bindings_match_packaged_metadata(self):
+        bindings = list(TEMPLATES.glob("*/*/engram_config_bindings.json"))
+        self.assertTrue(bindings)
+        for path in bindings:
+            with self.subTest(path=path):
+                metadata = path.with_name("engram_metadata.json").read_bytes()
+                self.assertEqual(json.loads(path.read_text())["metadata_sha256"],
+                                 hashlib.sha256(metadata).hexdigest())
 
     def test_sm120_qwen_package_tp_contract(self):
         # These runtime-shaped modules already declare TP independence in
@@ -263,23 +229,16 @@ class PackageTemplates(unittest.TestCase):
             self.assertEqual(row["selectors"].get("tp_independent"), "true")
         recipes = {r["operation"]: r for r in manifest["flashinfer_modules"]}
         core = {"trtllm_fmha", "trtllm_fused_moe", "sampling"}
-        if at_pin(manifest):
-            # The pinned specs add recipes; equality with them is checked below.
-            self.assertLessEqual(core, set(recipes))
-        else:
-            self.assertEqual(set(recipes), core)
+        self.assertLessEqual(core, set(recipes))
         operations = {r["semantic_operation"] for r in manifest["kernels"]}
         self.assertTrue({"speculative_tree", "speculative_sampling_4_True"} <= operations)
-        if at_pin(manifest):
-            self.assertEqual(manifest["flashinfer_modules"],
-                             flashinfer_runtime.runtime_records("glm5_next", "sm103"),
-                             "manifest recipes differ from the sidecar's pinned recipes")
+        self.assertEqual(manifest["flashinfer_modules"],
+                         flashinfer_runtime.runtime_records("glm5_next", "sm103"),
+                         "manifest recipes differ from the sidecar's pinned recipes")
         self.assertIn("__tvm_ffi_trtllm_fp4_block_scale_moe",
                       recipes["trtllm_fused_moe"]["entrypoints"])
-        # Preparation for the current Grid data version adds the Triton call ABIs.
         self.assertEqual({d["name"] for d in manifest["data_files"]},
-                         {"custom_all_reduce_v2", "tuning", "kernel_dispatch"}
-                         | ({"triton_call_abis"} if at_pin(manifest) else set()))
+                         {"custom_all_reduce_v2", "tuning", "kernel_dispatch", "triton_call_abis"})
         policy = json.loads((TEMPLATES / "sm103/glm5_next/kernel_dispatch.json").read_text())
         self.assertEqual(policy["hc_prenorm"], {
             "header": "deep_gemm/impls/sm100_tf32_hc_prenorm_gemm.cuh",
@@ -288,8 +247,6 @@ class PackageTemplates(unittest.TestCase):
         self.assertEqual(policy["mqa_logits"], {"abi": "umma"})
         tuning = json.loads((TEMPLATES / "sm103/glm5_next/tuning.json").read_text())
         self.assertEqual(tuning["provenance"]["target"], "sm103")
-        self.assertEqual(tuning["provenance"]["data_revision"],
-                         manifest["data_revision"])
         keys = [(r["kernel"], tuple(r["key"])) for r in tuning["tables"][0]["triton"]]
         self.assertTrue(keys, "default single-token KDA reroute needs recorded tuning")
         self.assertEqual(len(keys), len(set(keys)), "ambiguous Triton tuning key")
@@ -306,34 +263,26 @@ class PackageTemplates(unittest.TestCase):
         # Selection of the router GEMM's split stays device-derived.
         router = [r for r in manifest["kernels"] if r["selectors"].get("n") == "288"
                   and r["selectors"].get("k") == "4096"]
-        if at_pin(manifest):
-            # At the pin one tiny_gemm module holds every legal schedule and
-            # the server chooses with the device's cluster occupancy.
-            router, = router
-            self.assertEqual(router["selectors"]["operation_family"], "tiny_gemm")
-            clusters = {s[1] for s in json.loads(router["selectors"]["mma_schedules"])}
-            self.assertGreaterEqual(clusters, {2, 3})
-            self.assertIn("tiny_gemm_schedule_probe",
-                          {r["semantic_operation"] for r in manifest["kernels"]})
-        else:
-            # The earlier tiny-GEMM selector fits N/split in one SM wave.
-            # Devices with 144-287 SMs select split=2 here; 96-143 SMs select
-            # split=3. Retain both specializations.
-            router_splits = {r["selectors"].get("n_split") for r in router}
-            self.assertGreaterEqual(router_splits, {"2", "3"})
+        # One tiny_gemm module holds every legal schedule and
+        # the server chooses with the device's cluster occupancy.
+        router, = router
+        self.assertEqual(router["selectors"]["operation_family"], "tiny_gemm")
+        clusters = {s[1] for s in json.loads(router["selectors"]["mma_schedules"])}
+        self.assertGreaterEqual(clusters, {2, 3})
+        self.assertIn("tiny_gemm_schedule_probe",
+                      {r["semantic_operation"] for r in manifest["kernels"]})
         # Pooled DSA decode needs the DeepSeek V4 top-k plan/transform module.
         # Its persistent grids must match the recorded probe.
         records = {r["semantic_operation"]: r for r in manifest["kernels"]}
         topk = records["sgl_kernel_jit_dpsk_v4_topk_v2_true"]
         self.assertIn("sgl_kernel_jit_occupancy_cluster_probe", records)
         self.assertIn("__tvm_ffi_topk_plan", topk["entrypoints"])
-        if at_pin(manifest):
-            spec = json.loads((SPECS / "kernel_modules.json").read_text())
-            module = next(m for m in spec["modules"] if m["id"] == "dpsk_v4_topk_v2_true")
-            flags = module["extra_cuda_cflags"] + module["extra_cuda_cflags_by_target"]["sm103"]
-            for shape, selector in (("C8_OCC2", "c8_occ2"), ("C16_OCC1", "c16_occ1")):
-                value = topk["selectors"]["max_active_clusters_" + selector]
-                self.assertIn("-DSGL_TOPK_V2_MAX_" + shape + "=" + value, flags)
+        spec = json.loads((SPECS / "kernel_modules.json").read_text())
+        module = next(m for m in spec["modules"] if m["id"] == "dpsk_v4_topk_v2_true")
+        flags = module["extra_cuda_cflags"] + module["extra_cuda_cflags_by_target"]["sm103"]
+        for shape, selector in (("C8_OCC2", "c8_occ2"), ("C16_OCC1", "c16_occ1")):
+            value = topk["selectors"]["max_active_clusters_" + selector]
+            self.assertIn("-DSGL_TOPK_V2_MAX_" + shape + "=" + value, flags)
 
     def test_flashinfer_tables_have_device_stamps(self):
         for template in templates():

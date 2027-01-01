@@ -5,9 +5,8 @@ from one build. The supported target is SM90a. Serving requires no Python
 environment, compile sidecar, source checkout or writable kernel cache.
 
 The server checks the Grid kernel ABI in the v2 registry and v5 package
-manifests. Each package lists its file hashes and a data revision shared with
-its versioned policy files. Rebuild older packages and the registry together
-before upgrading the server. No SGLang checkout is required.
+manifests. Grid checks each packaged file against the size and SHA-256 digest
+recorded in its manifest. No SGLang checkout is required.
 
 ## Install the server
 

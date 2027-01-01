@@ -2360,6 +2360,5 @@
   ],
   "entry_count": 292,
   "format_version": 1,
-  "generator": "tools/generate_model_registry.py",
-  "data_revision": "qvac_grid.data.v1"
+  "generator": "tools/generate_model_registry.py"
 }

@@ -5097,14 +5097,14 @@
     {
       "name": "target_reference_recordings",
       "file": "target-reference-recordings.json",
-      "sha256": "a7c6c2275ee4b9a41d8fe51a1a62fa6efcee89ca63505433b81212c00b04a60a",
-      "bytes": 698
+      "sha256": "25b0da06e085e541ddfa2349b020f616fbc50913bb7cacc5674920166d166096",
+      "bytes": 658
     },
     {
       "name": "target_inductor_recordings",
       "file": "target-inductor-recordings.json",
-      "sha256": "0d86c9dd72bae135510709ca16bb3a79467b5f93f391abc77d2355b52f23490a",
-      "bytes": 2681
+      "sha256": "071b59f8008c23a6fb8eed54d1d907db6983f01928d1e5a832164a92f8c70ba9",
+      "bytes": 2641
     },
     {
       "name": "mxfp4_reference",
@@ -5141,7 +5141,6 @@
     ]
   },
   "target": "sm90",
-  "data_revision": "qvac_grid.data.v1",
   "flashinfer_modules": [
     {
       "operation": "sampling",
@@ -5183,7 +5182,7 @@
     },
     {
       "operation": "flashinfer_globaltimer",
-      "recipe_sha256": "b2971283542ad5349dee212c818ade13a61c0f5e22c8a7032c0f943fde7dd0cb",
+      "recipe_sha256": "3177942357b8b5170374398b1b5ddb2dfae988abd4774b4fbe42883db25aad8f",
       "abi_kind": "cuda_driver",
       "entrypoints": [
         "_get_globaltimer_timestamp"
@@ -5203,22 +5202,13 @@
       }
     }
   ],
-  "reference_revision": "qvac_grid.data.v0",
   "preparation_only": false,
-  "reference_data_revisions": {
-    "target-reference-recordings.json": "qvac_grid.data.v1",
-    "target-inductor-recordings.json": "qvac_grid.data.v1",
-    "mxfp4_tuning.json": "qvac_grid.data.v1",
-    "mxfp4-reference.json": "qvac_grid.data.v1"
-  },
   "target_preparation": {
-    "data_revision": "qvac_grid.data.v1",
     "recording_cells": 1,
     "source": {
       "tree_sha256": "26198edc3649974dfa36b11a2df38b02f264a8ee4bd542e11422a2f753eb77ca",
       "files": 12540
     },
     "final_qualification": "B12"
-  },
-  "qualification_revision": "qvac_grid.data.v1"
+  }
 }

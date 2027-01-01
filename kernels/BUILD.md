@@ -34,8 +34,8 @@ to exercise a deployed configuration.
 [CUDA source extractor](../docker/kernel_sources.py) specify the external
 archives and digests. The [vendored code](../third_party/README.md) supplies
 licensed C++ and CUDA inputs including the NGRAM corpus. Grid verifies the native source inventory and individual file hashes.
-Package compatibility uses Grid's kernel ABI. The data revision groups
-policies recorded together. An SGLang checkout is optional for comparisons. The build uses LibTorch's DLPack declarations.
+Package compatibility uses Grid's kernel ABI. The manifest records file
+sizes and SHA-256 digests for integrity checks. An SGLang checkout is optional for comparisons. The build uses LibTorch's DLPack declarations.
 
 ## Kernel families
 

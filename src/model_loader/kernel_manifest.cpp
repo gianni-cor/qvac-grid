@@ -101,7 +101,6 @@ KernelManifest KernelManifest::from_json(std::string_view contents) {
   result.target_ = root.at("target").string();
   if (required_string(root, "kernel_abi") != native_abi)
     throw std::runtime_error("Unsupported Grid kernel ABI");
-  result.data_revision_ = required_string(root, "data_revision");
   result.architectures_ = string_array(root, "architectures");
   // A package whose Triton kernels are compiled at run time ships no Triton
   // cubins (docs/ARCHITECTURE.md, Triton kernels).

@@ -1,11 +1,9 @@
 {
  "provenance": {
-  "data_revision": "qvac_grid.data.v1",
   "target": "sm103",
   "gpu": "NVIDIA B300 SXM6 AC",
   "evidence": "b300-host:<work>/sm103/runs",
   "flashinfer_autotune": {
-   "data_revision": "qvac_grid.data.v1",
    "description": "Recorded at the build's SGLang commit with FlashInfer 0.7.4 on a B300 node (Confidential Computing on; FlashInfer times the MoE and MXFP8 candidates inside CUDA graphs). Upstream reference servers ran with FlashInfer autotuning through startup, an 8-prompt greedy probe and 32 requests at concurrency 16; every rank's cache was identical to rank 0's. The rank-0 caches listed under sources were merged in that order, first wins per shape: the winning runner's name is not part of the comparison, so a later re-tune of a shape is dropped (the table's _source records the merged cache). tools/aot/clone_autotune_package.py imported the merged cache into the prepared template; its rows keep only the package's runners and MoE operations. DeepSeek V4.1 Flash at eight GPUs: TP8 with DSpark (chunked prefill 8192, static memory fraction 0.8), then attention DP8 + EP8 with DSpark and the DP LM head (the B300 TP8 catalog layout), then the further caches of the first TP8 run (it shares the cache directory and ran out of memory at CUDA graph capture after saving larger-M MXFP8 and FP4 MoE buckets). The last source tuned the CuTe DSL MXFP8 GEMMs that the reference servers do not reach at every bucket: the attention-DP shapes (N x K 4608x5120 and 5120x2304) and 32768x1280 and 5120x8192 above M 2048. It ran FlashInfer's mm_mxfp8 (backend cute-dsl, bf16 output, operands from mxfp8_quantize with swizzled scales) under autotune over the 21 hybrid M buckets from 1 to 8192.",
    "sources": [
     {

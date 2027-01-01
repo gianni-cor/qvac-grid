@@ -51,8 +51,8 @@ def materialize(profile_path, output, base=None):
         if source.name.startswith('.'):
             continue
         original = json.loads(source.read_text())
-        if original.get('recipe_source_revision') == profile['data_revision']:
-            # Already promoted recipes are copied without applying the migration twice.
+        if original.get('preparation_only'):
+            # Prepared recipes already include the additional modules.
             content = source.read_bytes()
             write_changed(output / source.name, content)
             hashes[source.name] = hashlib.sha256(content).hexdigest()
@@ -78,46 +78,35 @@ def materialize(profile_path, output, base=None):
         if source.name == 'flashinfer_jit_modules.json':
             for entry in data['modules']:
                 entry.update(profile.get('flashinfer_modules', {}).get(entry['id'], {}))
-        data['recipe_source_revision'] = profile['data_revision']
-        # Existing capture records are evidence about P, never a qualification
-        # of the new recipe source revision.
-        data['reference_revision'] = profile['reference_revision']
-        data['preparation_only'] = True
-        content = (json.dumps(data, indent=2) + '\n').encode()
+        if data == original:
+            content = source.read_bytes()
+        else:
+            data['preparation_only'] = True
+            content = (json.dumps(data, indent=2) + '\n').encode()
         write_changed(output / source.name, content)
         hashes[source.name] = hashlib.sha256(content).hexdigest()
     receipt = dict(profile_sha256=hashlib.sha256(profile_path.read_bytes()).hexdigest(),
-                   data_revision=profile['data_revision'], recipes=hashes,
+                   recipes=hashes,
                    abi_handoffs={**profile.get('abi_handoffs', {}), **profile.get('schema_changes', {}),
                                  **profile.get('runtime_abi_handoffs', {}), **profile.get('deferred_tvm_modules', {})})
     write_changed(output / 'target-profile.json', (json.dumps(receipt, indent=2) + '\n').encode())
     return receipt
 
 
-def restamp_package_data(profile, package, dest, data):
-    """Stamp retained or replaced package data with the target revision."""
+def replace_package_data(profile, package, dest, data):
+    """Update package file records for explicit policy replacements."""
     for name, change in profile.get('package_data', {}).get(package, {}).items():
         record = next(r for r in data['data_files'] if r['name'] == name)
         path = dest / record['file']
-        if 'replace' in change:
-            value = dict(change['replace'])
-            content = (json.dumps(value, sort_keys=True) + '\n').encode()
-        else:
-            if not change.get('restamp'):
-                raise ValueError(f'{package}/{name}: package_data needs restamp or replace')
-            value = json.loads(path.read_text())
-            if value.get('data_revision') != profile['reference_revision']:
-                raise ValueError(f'{package}/{name} is not stamped with the reference revision')
-            value['data_revision'] = profile['data_revision']
-            content = (json.dumps(value, separators=(',', ':')) + '\n').encode()
-        if value.get('data_revision') != profile['data_revision']:
-            raise ValueError(f'{package}/{name} must be stamped with the target revision')
+        if 'replace' not in change:
+            raise ValueError(f'{package}/{name}: package_data needs a replacement')
+        content = (json.dumps(change['replace'], sort_keys=True) + '\n').encode()
         write_changed(path, content)
         record.update(sha256=hashlib.sha256(content).hexdigest(), bytes=len(content))
 
 
 def packages(profile_path, specs, target, output):
-    """Build-only templates; captured P tuning/reference data keeps its stamp."""
+    """Prepare incomplete templates and preserve production packages as shipped."""
     import flashinfer_runtime
     if output.resolve().is_relative_to((REPO / 'kernels/packages').resolve()):
         raise ValueError('target templates must be separate from production packages')
@@ -130,11 +119,9 @@ def packages(profile_path, specs, target, output):
         shutil.copytree(template, dest, dirs_exist_ok=True)
         path = dest / 'manifest.json'
         data = json.loads(path.read_text())
-        if data['data_revision'] == profile['data_revision']:
+        if data.get('preparation_only') is False:
             # Production templates already contain the target ABI and measured data.
             continue
-        data['data_revision'] = profile['data_revision']
-        data['reference_revision'] = profile['reference_revision']
         data['preparation_only'] = True
         data['pending_abi_migration'] = profile.get('deferred_tvm_modules', {})
         if profile.get('triton_call_abis'):
@@ -162,7 +149,7 @@ def packages(profile_path, specs, target, output):
                 record['symbol'] = profile['abi_handoffs'].get(record['symbol'], record['symbol'])
                 record['entrypoints'] = [profile['abi_handoffs'].get(x, x) for x in record['entrypoints']]
                 record['selectors']['library'] = 'sgl_fa3'
-        restamp_package_data(profile, template.name, dest, data)
+        replace_package_data(profile, template.name, dest, data)
         # Every TVM-FFI module the target specs assign to this package and
         # target that the template does not list was added after the
         # template's revision and has no qualified binary. These are build
@@ -191,17 +178,15 @@ def packages(profile_path, specs, target, output):
         path.write_text(json.dumps(data, indent=2) + '\n')
 
 
-def registry(profile_path, upstream, output):
+def registry(upstream, output):
     """Refresh source provenance for existing registrations only, in isolation."""
     if output.resolve().is_relative_to((REPO/'registry').resolve()):
         raise ValueError('target registry must be separate from production registry')
-    profile = json.loads(profile_path.read_text())
     data = json.loads((REPO / 'registry/models.json').read_text())
     for entry in data['entries']:
         path = upstream/'python'/Path(*entry['upstream_module'].split('.')).with_suffix('.py')
         entry['source_sha256'] = hashlib.sha256(path.read_bytes()).hexdigest()
-    data.update(data_revision=profile['data_revision'],
-        reference_revision=profile['reference_revision'], preparation_only=True)
+    data['preparation_only'] = True
     output.parent.mkdir(parents=True, exist_ok=True)
     write_changed(output, (json.dumps(data, indent=2, sort_keys=True)+'\n').encode())
 
@@ -223,4 +208,4 @@ if __name__ == '__main__':
     if a.registry_output:
         if not a.upstream_source:
             p.error('--registry-output requires --upstream-source')
-        registry(a.profile, a.upstream_source, a.registry_output)
+        registry(a.upstream_source, a.registry_output)

@@ -434,7 +434,6 @@
     }
   ],
   "provenance": {
-    "data_revision": "qvac_grid.data.v0",
     "gpu": "NVIDIA H100 80GB HBM3",
     "evidence": "h100-node-b:<work>/codex-glmk/g3",
     "sources": [
@@ -452,13 +451,11 @@
       }
     ],
     "unquantized_moe": {
-      "data_revision": "qvac_grid.data.v1",
       "method": "T get_moe_configs up/down for every packaged key",
       "source_sha256": "b669102fc149afa6b2ad3f55ec0ab6930526836cffd420ba7e78b0cecd0cad7b",
       "gpu": "NVIDIA H100 80GB HBM3"
     },
     "tp8": {
-      "data_revision": "qvac_grid.data.v0",
       "gpu": "NVIDIA H100 80GB HBM3",
       "command": "tests/glm5_next/kda_fixture.py <work>/kda-tp8-r5 --shape 8 128 128",
       "evidence": "h100-node-a:<work>/kda-tp8-r5",
@@ -474,7 +471,6 @@
       ]
     },
     "attention_dp": {
-      "data_revision": "qvac_grid.data.v1",
       "gpu": "NVIDIA H100 80GB HBM3",
       "evidence": "h100-node-a:<work>/evidence",
       "command": "tests/glm5_next/kda_fixture.py <work>/evidence/run41-tuning-attntp<N> --shape <checkpoint-heads/attention-tp> 128 128 --upstream-tree-manifest <T-tree-manifest>",

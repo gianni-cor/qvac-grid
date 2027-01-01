@@ -117,9 +117,6 @@ class KernelManifest final {
   [[nodiscard]] const std::vector<RuntimeModuleRecord>& flashinfer_modules() const noexcept { return flashinfer_modules_; }
   [[nodiscard]] const RuntimeModuleRecord* find_flashinfer_module(std::string_view operation) const;
   [[nodiscard]] const RuntimeModuleRecord& flashinfer_module(std::string_view operation) const;
-  [[nodiscard]] const std::string& data_revision() const noexcept {
-    return data_revision_;
-  }
   [[nodiscard]] const std::vector<std::string>& architectures() const noexcept {
     return architectures_;
   }
@@ -165,7 +162,6 @@ class KernelManifest final {
   std::string manifest_id_;
   std::string target_;
   bool triton_runtime_compile_ = false;
-  std::string data_revision_;
   std::vector<std::string> architectures_;
   std::vector<KernelArtifactRecord> artifacts_;
   std::vector<PackageDataFile> data_files_;

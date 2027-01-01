@@ -2,7 +2,6 @@
   "format_version": 4,
   "manifest_id": "qwen3-5-nvfp4-sm121-tp1-v1",
   "target": "sm121",
-  "data_revision": "qvac_grid.data.v1",
   "architectures": [
     "Qwen3_5ForConditionalGeneration",
     "Qwen3_5ForCausalLM"
@@ -1113,7 +1112,7 @@
     },
     {
       "operation": "flashinfer_globaltimer",
-      "recipe_sha256": "9f3f027031bb422c6ec7320f4e8ad17152eeefc23657158a1d94f508c64efa0d",
+      "recipe_sha256": "5a0b98d651f152c874da03c234f9ec70302c9b207873716f2b0fd97fbf7d3354",
       "abi_kind": "cuda_driver",
       "entrypoints": [
         "_get_globaltimer_timestamp"
@@ -1141,14 +1140,5 @@
       "selectors": {}
     }
   ],
-  "reference_revision": "qvac_grid.data.v0",
-  "preparation_only": false,
-  "qualification_revision": "qvac_grid.data.v1",
-  "reference_data_revisions": {
-    "tuning.json": {
-      "flashinfer": "qvac_grid.data.v1",
-      "triton": "qvac_grid.data.v1"
-    },
-    "serving.json": "qvac_grid.data.v1"
-  }
+  "preparation_only": false
 }

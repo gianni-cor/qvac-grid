@@ -84,9 +84,9 @@ the package target must both match the device.
 Grid uses the `qvac_grid.cuda.v2` ABI. The [importer](../tools/aot/native_package.py)
 converts the shared registry and package templates at build time. The v2
 registry identifies architectures and supported manifests. The v5 manifest
-uses the ABI for runtime compatibility and records `data_revision` for
-model policy tables that verify their own origin. Registry and package
-formats must match.
+records the kernel ABI and the size and SHA-256 digest of each packaged file.
+Grid checks the registry and manifest formats, verifies file integrity and
+validates each model policy against its own format.
 
 The common and FA3 libraries register their Torch schemas under
 `qvac_grid::` and `qvac_grid_fa3::`. CMake generates the registration units

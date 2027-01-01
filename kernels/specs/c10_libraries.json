@@ -61,7 +61,5 @@
       "tp_independent": true,
       "note": "Separate sgl-fa3 wheel; B6 migrates callers from sgl_kernel."
     }
-  ],
-  "recipe_source_revision": "qvac_grid.data.v1",
-  "reference_revision": "qvac_grid.data.v1"
+  ]
 }

@@ -43,7 +43,7 @@ def main():
     for name in ['config.json', 'tokenizer.json', 'tokenizer_config.json', 'special_tokens_map.json', 'added_tokens.json']:
         path = checkpoint / name
         inputs[name] = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
-    output = dict(format_version=1, data_revision="qvac_grid.data.v1", input_sha256=inputs,
+    output = dict(format_version=1, input_sha256=inputs,
                   source_identity={k: v for k, v in identity.items() if k != "revision"},
                   layer_ids=list(layout.layer_ids), max_ngram_size=layout.max_ngram_size,
                   n_heads=layout.n_heads, compressed_vocab_size=config.engram_compressed_vocab_size,

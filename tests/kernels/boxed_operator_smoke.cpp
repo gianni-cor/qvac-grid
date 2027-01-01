@@ -21,7 +21,7 @@ int main() {
     qvac_grid::FlashAttentionOps fa3(std::unique_ptr<qvac_grid::AotLibrary>{});
     for (const std::string name : {QVAC_GRID_COMMON_NAMESPACE, QVAC_GRID_FA3_NAMESPACE}) {
       const std::string record = R"({"format_version":5,"manifest_id":"abi-test","target":"sm90",
-        "architectures":["Test"],"kernel_abi":"qvac_grid.cuda.v2","data_revision":"test",
+        "architectures":["Test"],"kernel_abi":"qvac_grid.cuda.v2",
         "triton_runtime_compile":true,"kernels":[{
         "instantiation_arguments":[],"threads_per_block":0,"cluster_size":1,)"
         R"("file":"test.so","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",

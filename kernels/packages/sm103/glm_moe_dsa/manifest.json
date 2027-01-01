@@ -2,7 +2,6 @@
   "format_version": 4,
   "manifest_id": "glm_moe_dsa_sm103",
   "target": "sm103",
-  "data_revision": "qvac_grid.data.v1",
   "architectures": [
     "GlmMoeDsaForCausalLM"
   ],
@@ -1338,8 +1337,8 @@
     {
       "name": "tuning",
       "file": "tuning.json",
-      "sha256": "e086ab83c95e781155b4af3e0663c1a8652f7a30876c84bfb4e51843b9d950d1",
-      "bytes": 34433
+      "sha256": "a76dd1e1707159bb2b244f3fd4b3ca477cee02682ad412890d2f63d9796ecfaf",
+      "bytes": 34352
     },
     {
       "name": "kernel_dispatch",
@@ -1429,7 +1428,7 @@
     },
     {
       "operation": "flashinfer_globaltimer",
-      "recipe_sha256": "59d0291d09c54b89245a4109cf7a8d8fa4771ddf49a54f7a39675974d1c378ec",
+      "recipe_sha256": "cf046706d29032146205d6dc798a9bb5edb28bf805b5302892d129f04d865ade",
       "abi_kind": "cuda_driver",
       "entrypoints": [
         "_get_globaltimer_timestamp"
@@ -1463,12 +1462,5 @@
   "provenance": {
     "note": "SM103 package for GLM-5.3 (block-FP8 and ModelOpt NVFP4 experts) at TP4 and TP8, with the world-size 4 and 8 collectives."
   },
-  "reference_revision": "qvac_grid.data.v0",
-  "preparation_only": false,
-  "qualification_revision": "qvac_grid.data.v1",
-  "reference_data_revisions": {
-    "tuning.json": {
-      "flashinfer": "qvac_grid.data.v1"
-    }
-  }
+  "preparation_only": false
 }

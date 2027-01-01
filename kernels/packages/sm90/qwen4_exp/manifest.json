@@ -9,7 +9,6 @@
   "model_types": [
     "qwen4_exp"
   ],
-  "data_revision": "qvac_grid.data.v1",
   "sgl_kernel_version": "0.4.6.post1",
   "triton_version": "3.8.0",
   "kernels": [
@@ -3849,20 +3848,20 @@
     {
       "name": "target_reference_recordings",
       "file": "target-reference-recordings.json",
-      "sha256": "21b08117b53b9c366fcd121ae76c837989d3f49977507c7a583241d9e605fd8b",
-      "bytes": 2398
+      "sha256": "bfd4fa947a4b39fd3575aae342f62a76b8c0ba4b68249ac7dc3363db5d8c1643",
+      "bytes": 2358
     },
     {
       "name": "tuning_reference",
       "file": "tuning-reference.json",
-      "sha256": "30e073b15e7b1e4116ae22b3e727c5b4840935deb588a0b1119d2bed43cc3fc3",
-      "bytes": 444
+      "sha256": "b91bc3e56e68c7ad0065c5a8f5997b4b73d1564642d1f8f7b9b01a8dd5b333cd",
+      "bytes": 310
     },
     {
       "name": "target_inductor_recordings",
       "file": "target-inductor-recordings.json",
-      "sha256": "fac54fcc829e8e4621132750c3d53271d46e35ec647cbb7e95db00b292498926",
-      "bytes": 8375
+      "sha256": "f5c6d03549542301407f3083b42cb478c17ca47932a6d93b202a4e747c0f8a91",
+      "bytes": 8335
     }
   ],
   "flashinfer_modules": [
@@ -3906,7 +3905,7 @@
     },
     {
       "operation": "flashinfer_globaltimer",
-      "recipe_sha256": "b2971283542ad5349dee212c818ade13a61c0f5e22c8a7032c0f943fde7dd0cb",
+      "recipe_sha256": "3177942357b8b5170374398b1b5ddb2dfae988abd4774b4fbe42883db25aad8f",
       "abi_kind": "cuda_driver",
       "entrypoints": [
         "_get_globaltimer_timestamp"
@@ -3925,24 +3924,13 @@
       "selectors": {}
     }
   ],
-  "reference_revision": "qvac_grid.data.v0",
   "preparation_only": false,
-  "reference_data_revisions": {
-    "target-reference-recordings.json": "qvac_grid.data.v1",
-    "tuning.json": {
-      "flashinfer": "qvac_grid.data.v1",
-      "triton": "qvac_grid.data.v1"
-    },
-    "target-inductor-recordings.json": "qvac_grid.data.v1"
-  },
   "target_preparation": {
-    "data_revision": "qvac_grid.data.v1",
     "recording_cells": 2,
     "source": {
       "tree_sha256": "26198edc3649974dfa36b11a2df38b02f264a8ee4bd542e11422a2f753eb77ca",
       "files": 12540
     },
     "final_qualification": "B12"
-  },
-  "qualification_revision": "qvac_grid.data.v1"
+  }
 }

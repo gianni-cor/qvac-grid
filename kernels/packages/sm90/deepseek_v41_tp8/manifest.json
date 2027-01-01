@@ -2,7 +2,6 @@
   "format_version": 4,
   "manifest_id": "deepseek-v41-sm90-tp8",
   "target": "sm90",
-  "data_revision": "qvac_grid.data.v1",
   "architectures": [
     "DeepseekV41ForCausalLM"
   ],
@@ -6041,26 +6040,26 @@
     {
       "name": "dspark_stream_policy",
       "file": "dspark_stream_policy.json",
-      "sha256": "e1767ab84f2656499c1706af769bffcee923324a9ea5f968471c468c273679cb",
-      "bytes": 401
+      "sha256": "bf592a4b8621fb7758cb9d2b361425d14ddaf0044dc7c5caa3e240caaedbc675",
+      "bytes": 320
     },
     {
       "name": "mhc_stream_policy",
       "file": "mhc_stream_policy.json",
-      "sha256": "7db0d966e0cd9d76f8850f8569159496eb78cd9c5a4dc4a609cc72ace1daee55",
-      "bytes": 428
+      "sha256": "1043a4828135353c659db9bef1e08ec2d74551d02f22cbf0c95f5c0d7ef3dc0e",
+      "bytes": 347
     },
     {
       "name": "engram_config_bindings",
       "file": "engram_config_bindings.json",
-      "sha256": "88e4772cb82a5e20e69267a50d1a55a7895611ee04e01d5d84964397644b62ac",
+      "sha256": "cb6fa4f619ee58b748ffe7b7a0187497acd6d296a9b802aa8638e6db6565db82",
       "bytes": 189
     },
     {
       "name": "engram_metadata",
       "file": "engram_metadata.json",
-      "sha256": "fbfc2ac4064377e65ceee5deb3c4114266905bf8a72656b65c9355eb9dd47872",
-      "bytes": 747083
+      "sha256": "012b56d81737170a382a68745bedc2399fd8afccf08d166d2177274716a7b14a",
+      "bytes": 747047
     },
     {
       "name": "custom_all_reduce_v2",
@@ -6089,14 +6088,14 @@
     {
       "name": "target_inductor_recordings",
       "file": "target-inductor-recordings.json",
-      "sha256": "0d86c9dd72bae135510709ca16bb3a79467b5f93f391abc77d2355b52f23490a",
-      "bytes": 2681
+      "sha256": "071b59f8008c23a6fb8eed54d1d907db6983f01928d1e5a832164a92f8c70ba9",
+      "bytes": 2641
     },
     {
       "name": "target_reference_recordings",
       "file": "target-reference-recordings.json",
-      "sha256": "da41ce5437891c06d70a6aa0e9afb6fbe94cbedac39339fb75b988e3ffb72466",
-      "bytes": 699
+      "sha256": "907e63b320ddacde61c9cfd82fc81db092e908888088f69139c2d10ba3c278b2",
+      "bytes": 659
     },
     {
       "name": "engram_reference",
@@ -6165,7 +6164,7 @@
     },
     {
       "operation": "flashinfer_globaltimer",
-      "recipe_sha256": "b2971283542ad5349dee212c818ade13a61c0f5e22c8a7032c0f943fde7dd0cb",
+      "recipe_sha256": "3177942357b8b5170374398b1b5ddb2dfae988abd4774b4fbe42883db25aad8f",
       "abi_kind": "cuda_driver",
       "entrypoints": [
         "_get_globaltimer_timestamp"
@@ -6173,21 +6172,13 @@
       "selectors": {}
     }
   ],
-  "reference_revision": "qvac_grid.data.v0",
   "preparation_only": false,
-  "reference_data_revisions": {
-    "target-inductor-recordings.json": "qvac_grid.data.v1",
-    "target-reference-recordings.json": "qvac_grid.data.v1",
-    "engram-reference.json": "qvac_grid.data.v1"
-  },
   "target_preparation": {
-    "data_revision": "qvac_grid.data.v1",
     "recording_cells": 1,
     "source": {
       "tree_sha256": "26198edc3649974dfa36b11a2df38b02f264a8ee4bd542e11422a2f753eb77ca",
       "files": 12540
     },
     "final_qualification": "B12"
-  },
-  "qualification_revision": "qvac_grid.data.v1"
+  }
 }

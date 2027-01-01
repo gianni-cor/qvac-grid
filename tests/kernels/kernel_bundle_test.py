@@ -143,7 +143,7 @@ class BundleTest(unittest.TestCase):
         (original / "manifest.json").write_text(json.dumps(dict(
             format_version=5, manifest_id="alias-test", target="sm90",
             architectures=["Qwen4ExpForConditionalGeneration"],
-            kernel_abi="qvac_grid.cuda.v2", data_revision="test", triton_runtime_compile=True,
+            kernel_abi="qvac_grid.cuda.v2", triton_runtime_compile=True,
             kernels=[dict(file="ours.so", sha256="old", bytes=12,
                           architecture="Qwen4ExpForConditionalGeneration", sm_target="sm90",
                           dtype="mixed", tensor_parallel_size=1, forward_mode="all",

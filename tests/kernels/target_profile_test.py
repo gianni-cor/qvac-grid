@@ -116,9 +116,8 @@ class TargetProfileTest(unittest.TestCase):
             self.assertTrue(set(direct) <= set(record['entrypoints']), package)
 
     def test_promoted_registry_and_package_closure(self):
-        pin = assemble_package.DATA_REVISION
         registry = json.loads((REPO/'registry/models.json').read_text())
-        self.assertEqual(registry['data_revision'], pin)
+        self.assertNotIn('data_revision', registry)
         ids = {entry.get('aot_manifest_id') for entry in registry['entries']}
         ids.update(x for entry in registry['entries'] for x in entry.get('aot_manifest_ids', []))
         packages = REPO/'kernels/packages'
@@ -127,17 +126,13 @@ class TargetProfileTest(unittest.TestCase):
         for path in [*packages.glob('sm90/*/manifest.json'), *sm103,
                      packages/'sm121/qwen3_5/manifest.json']:
             manifest = json.loads(path.read_text())
-            self.assertEqual(manifest['data_revision'], pin)
-            self.assertEqual(manifest['qualification_revision'], pin)
+            self.assertNotIn('data_revision', manifest)
             self.assertFalse(manifest['preparation_only'])
             self.assertNotIn('pending_abi_migration', manifest)
             self.assertIn(manifest['manifest_id'], ids)
         for path in sm103:
-            # Re-recorded on a B300 at the pin, not carried over from an older revision.
-            manifest = json.loads(path.read_text())
             table, = json.loads((path.parent/'tuning.json').read_text())['tables']
             self.assertTrue(table['_metadata']['gpu'].startswith('NVIDIA B300'))
-            self.assertEqual(manifest['reference_data_revisions']['tuning.json']['flashinfer'], pin)
         package = packages/'sm121/qwen3_5'
         manifest = json.loads((package/'manifest.json').read_text())
         rope = next(r for r in manifest['kernels']
@@ -149,8 +144,6 @@ class TargetProfileTest(unittest.TestCase):
         self.assertGreater(rope['bytes'], 0)
         table, = json.loads((package/'tuning.json').read_text())['tables']
         self.assertEqual(table['_metadata']['gpu'], 'NVIDIA GB10')
-        self.assertEqual(manifest['reference_data_revisions']['tuning.json'],
-                         {'flashinfer': pin, 'triton': pin})
         profiles = json.loads((REPO/'tools/refactor_gate/profiles.json').read_text())
         self.assertTrue(profiles)
         self.assertTrue(all('oracle_revision' not in p for p in profiles.values()))
@@ -179,11 +172,10 @@ class TargetProfileTest(unittest.TestCase):
             self.skipTest('upstream source missing')
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory)/'registry.json'
-            profile = REPO/'kernels/specs/targets/production.json'
-            target_profile.registry(profile, Path(source), output)
+            target_profile.registry(Path(source), output)
             actual = json.loads(output.read_text())
             production = json.loads((REPO/'registry/models.json').read_text())
-            self.assertEqual(actual['data_revision'], json.loads(profile.read_text())['data_revision'])
+            self.assertNotIn('data_revision', actual)
             self.assertTrue(actual['preparation_only'])
             for before, after in zip(production['entries'], actual['entries']):
                 self.assertEqual({k: v for k, v in before.items() if k != 'source_sha256'},
@@ -293,16 +285,11 @@ class TargetProfileTest(unittest.TestCase):
             sampling = next(e for e in manifest['flashinfer_modules'] if e['operation'] == 'sampling')
             self.assertEqual(sampling['selectors']['rng_offset'], 'pre_increment')
             self.assertEqual(json.loads((out/'compiler_releases.json').read_text())['sgl_deep_gemm_version'], '0.2.8')
-            upstream = json.loads(profile.read_text())['data_revision']
             for path, content in before.items():
-                d = json.loads((out/path.name).read_text())
-                if json.loads(content).get('reference_revision') == upstream:
-                    # References recorded again at the profile revision: copied as they are.
-                    self.assertEqual((out/path.name).read_bytes(), content)
-                    self.assertNotIn('preparation_only', d)
-                    continue
-                self.assertEqual(d['reference_revision'], json.loads(profile.read_text())['reference_revision'])
-                self.assertTrue(d['preparation_only'])
+                generated = (out/path.name).read_bytes()
+                self.assertEqual(receipt['recipes'][path.name], hashlib.sha256(generated).hexdigest())
+                if generated != content:
+                    self.assertTrue(json.loads(generated)['preparation_only'])
             libraries = json.loads((out/'c10_libraries.json').read_text())['libraries']
             fa3 = next(x for x in libraries if x['id'] == 'sgl_fa3')
             self.assertEqual(fa3['entrypoints'], ['sgl_fa3::fwd', 'sgl_fa3::get_scheduler_metadata'])
@@ -337,13 +324,7 @@ class TargetProfileTest(unittest.TestCase):
 
     @staticmethod
     def older_template_repo(root, profile, stale=3, lacking=('hicache_tma', 'transfer_mamba')):
-        """A repository root whose sm103/glm5_next template predates the pin.
-
-        The committed template records the build's revision, which preparation
-        copies unchanged. This one carries the profile's reference revision,
-        `stale` records of deferred modules and none of the `lacking`
-        operations, as a template from that revision would.
-        """
+        """Simulate a template missing operations and retaining deferred modules."""
         (root/'kernels').mkdir(parents=True)
         (root/'kernels/specs').symlink_to(REPO/'kernels/specs')
         template = root/'kernels/packages/sm103/glm5_next'
@@ -351,10 +332,7 @@ class TargetProfileTest(unittest.TestCase):
         data = json.loads((template/'manifest.json').read_text())
         settings = json.loads(profile.read_text())
         deferred = sorted(settings['deferred_tvm_modules'])
-        for key in ('qualification_revision', 'reference_data_revisions', 'preparation_only',
-                    'pending_abi_migration', 'reference_revision'):
-            data.pop(key, None)
-        data['data_revision'] = settings['reference_revision']
+        data['preparation_only'] = True
         kernels = [r for r in data['kernels'] if r['semantic_operation'] not in lacking
                    and r['file'].removeprefix('libqvac_grid_jit_').rsplit('_', 1)[0] not in deferred]
         kernels += [dict(kernels[0], file=f'libqvac_grid_jit_{module}_sm103a.so',

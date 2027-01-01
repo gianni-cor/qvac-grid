@@ -34,7 +34,7 @@ def main():
             command += ['--upstream-tree-manifest', manifest]
         subprocess.run(command, check=True)
         metadata = json.loads(output.read_text())
-        assert metadata['data_revision'] == 'qvac_grid.data.v1'
+        assert metadata['format_version'] == 1
         assert json.loads(identity.read_text()) == expected
         for name, digest in metadata['input_sha256'].items():
             path = Path(checkpoint) / name

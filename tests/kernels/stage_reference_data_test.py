@@ -20,8 +20,7 @@ class StageTests(unittest.TestCase):
         self.package.mkdir()
         data = self.package / 'abi.json'
         data.write_text('{}')
-        self.manifest = dict(preparation_only=True, data_revision='grid-test',
-                             reference_revision='old', kernels=[], data_files=[dict(
+        self.manifest = dict(preparation_only=True, kernels=[], data_files=[dict(
                                  file=data.name, bytes=data.stat().st_size, sha256=staging.digest(data))])
         self.save_manifest()
         self.recording = self.root / 'recording'
@@ -42,14 +41,15 @@ class StageTests(unittest.TestCase):
     def stage(self):
         return staging.stage(self.package, self.root / 'output', 'target', [self.recording])
 
-    def test_snapshot_keeps_old_qualification_and_survives_incremental_build(self):
+    def test_snapshot_tracks_recording_and_survives_incremental_build(self):
         result = self.stage()
         output = self.root / 'output'
-        self.assertEqual(result['reference_revision'], 'old')
+        self.assertEqual(result['reference_revision'], 'target')
         (self.package / 'abi.json').write_text('{"new": true}')
         manifest = json.loads((output / 'manifest.json').read_text())
         staging.verify(output, manifest)
-        self.assertEqual(manifest['reference_data_revisions']['target-reference-recordings.json'], 'grid-test')
+        recording = json.loads((output / 'target-reference-recordings.json').read_text())
+        self.assertEqual(recording['cells'][0]['source'], self.receipt['source'])
         self.assertNotEqual((output / 'abi.json').stat().st_ino, (self.package / 'abi.json').stat().st_ino)
         with self.assertRaisesRegex(ValueError, 'already exists'):
             self.stage()

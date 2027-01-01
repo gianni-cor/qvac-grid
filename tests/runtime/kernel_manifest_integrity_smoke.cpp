@@ -42,7 +42,7 @@ int main() {
       "manifest_id": "integrity-test-v5",
       "target": "sm90",
       "architectures": ["DeepseekV4ForCausalLM"],
-      "kernel_abi":"qvac_grid.cuda.v2", "data_revision":"test", "triton_runtime_compile":true,
+      "kernel_abi":"qvac_grid.cuda.v2", "triton_runtime_compile":true,
       "kernels": [{
         "file": "test.so",
         "sha256": "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881",

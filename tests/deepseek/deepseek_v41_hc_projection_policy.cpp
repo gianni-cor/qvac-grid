@@ -13,12 +13,11 @@ int main(int argc,char** argv) {
     std::ifstream file(argv[1]);
     if(!file)return 77;
     std::ostringstream text;text<<file.rdbuf();
-    const std::string revision="qvac_grid.data.v1";
     using Backend=DeepseekHcProjectionPolicy::Backend;
     const auto backend=[](const DeepseekHcProjectionPolicy& p,std::int64_t rows)->int {
       const auto* r=p.select(rows);return r ? static_cast<int>(r->backend) : -1;
     };
-    const auto policy=deepseek_parse_hc_projection_policy(text.str(),revision);
+    const auto policy=deepseek_parse_hc_projection_policy(text.str());
     const auto tf32=static_cast<int>(Backend::deepgemm_tf32),bf16=static_cast<int>(Backend::bf16x3);
     // SM103: plain below 32, bf16x3 (64 slices, BLOCK_M 64) to 256, DeepGEMM TF32
     // to 4095, bf16x3 to 65536, then TF32.
@@ -34,17 +33,17 @@ int main(int argc,char** argv) {
        backend(hopper,65537)!=-1 || hopper.uses(Backend::deepgemm_tf32))
       throw std::runtime_error("Hopper HC projection dispatch differs");
     int refused=0;
-    try{(void)deepseek_parse_hc_projection_policy(text.str(),"other-revision");}catch(const std::exception&){++refused;}
     for(const auto invalid:{
-          R"({"format_version":1,"data_revision":"qvac_grid.data.v1","plain_fused_sinkhorn":true,"ranges":[{"backend":"unknown","min_rows":32}]})",
-          R"({"format_version":1,"data_revision":"qvac_grid.data.v1","plain_fused_sinkhorn":true,"ranges":[{"backend":"deepgemm_tf32_hc_prenorm","min_rows":32},{"backend":"deepgemm_tf32_hc_prenorm","min_rows":64}]})",
-          R"({"format_version":1,"data_revision":"qvac_grid.data.v1","plain_fused_sinkhorn":false,"ranges":[{"backend":"hc_mix_stats_bf16x3","min_rows":16,"max_rows":64,"block_m":64}]})",
-          R"({"format_version":1,"data_revision":"qvac_grid.data.v1","plain_fused_sinkhorn":true,"ranges":[{"backend":"hc_mix_stats_bf16x3","min_rows":32,"max_rows":256,"block_m":64,"slices":32}]})"})
-      try{(void)deepseek_parse_hc_projection_policy(invalid,revision);}catch(const std::exception&){++refused;}
+          R"({"format_version":2,"plain_fused_sinkhorn":true,"ranges":[]})",
+          R"({"format_version":1,"plain_fused_sinkhorn":true,"ranges":[{"backend":"unknown","min_rows":32}]})",
+          R"({"format_version":1,"plain_fused_sinkhorn":true,"ranges":[{"backend":"deepgemm_tf32_hc_prenorm","min_rows":32},{"backend":"deepgemm_tf32_hc_prenorm","min_rows":64}]})",
+          R"({"format_version":1,"plain_fused_sinkhorn":false,"ranges":[{"backend":"hc_mix_stats_bf16x3","min_rows":16,"max_rows":64,"block_m":64}]})",
+          R"({"format_version":1,"plain_fused_sinkhorn":true,"ranges":[{"backend":"hc_mix_stats_bf16x3","min_rows":32,"max_rows":256,"block_m":64,"slices":32}]})"})
+      try{(void)deepseek_parse_hc_projection_policy(invalid);}catch(const std::exception&){++refused;}
     if(refused!=5)throw std::runtime_error("invalid HC projection policy was accepted");
     // The SM100 policy uses 64 bf16x3 slices and BLOCK_M 64 up to 256 rows.
     const auto decode=deepseek_parse_hc_projection_policy(
-        R"({"format_version":1,"data_revision":"qvac_grid.data.v1","plain_fused_sinkhorn":true,"ranges":[{"backend":"hc_mix_stats_bf16x3","min_rows":32,"max_rows":256,"block_m":64,"slices":64},{"backend":"deepgemm_tf32_hc_prenorm","min_rows":257}]})",revision);
+        R"({"format_version":1,"plain_fused_sinkhorn":true,"ranges":[{"backend":"hc_mix_stats_bf16x3","min_rows":32,"max_rows":256,"block_m":64,"slices":64},{"backend":"deepgemm_tf32_hc_prenorm","min_rows":257}]})");
     if(backend(decode,256)!=bf16 || decode.fused_combine_all_rows || decode.select(256)->slices!=64 || backend(decode,257)!=tf32 ||
        policy.select(4096)->slices!=16)
       throw std::runtime_error("HC projection slices differ");

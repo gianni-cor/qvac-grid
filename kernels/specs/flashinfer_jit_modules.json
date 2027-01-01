@@ -579,7 +579,5 @@
     "sm120": "12.0f",
     "sm121": "12.1a"
   },
-  "recipe_source_revision": "qvac_grid.data.v1",
-  "reference_revision": "qvac_grid.data.v0",
   "preparation_only": true
 }

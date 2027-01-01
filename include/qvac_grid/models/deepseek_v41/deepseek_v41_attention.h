@@ -19,7 +19,7 @@ struct DeepseekV41DraftAttentionStreamPolicy {
   }
 };
 DeepseekV41DraftAttentionStreamPolicy deepseek_v41_parse_draft_attention_stream_policy(
-    std::string_view payload,std::string_view upstream,bool separate_qkv);
+    std::string_view payload,bool separate_qkv);
 at::Tensor deepseek_v41_precompute_freqs(const DeepseekV4ModelConfig&,
     std::int64_t layer_id, const at::Device& device);
 // The grouped output absorb o [T, G, D] x wo_a [G, R, D] -> [T, G, R]: an

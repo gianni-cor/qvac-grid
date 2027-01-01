@@ -1,5 +1,4 @@
 {
-  "data_revision": "qvac_grid.data.v1",
   "source_dir": "python/sglang/kernels/jit/csrc/ngram_corpus",
   "sha256": {
     "ngram.cpp": "b7300b2911647871022f10a49cdd37736f84778bf96736234bec51a307c1a8f0",

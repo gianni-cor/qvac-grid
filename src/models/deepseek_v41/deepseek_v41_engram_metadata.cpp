@@ -20,8 +20,8 @@ std::unique_ptr<DeepseekV41EngramHistory> deepseek_v41_load_engram_history(
   const auto path=package.artifact_path_for_data(record);
   if(sha256_file(path)!=record.sha256)throw std::runtime_error("V4.1 Engram metadata SHA-256 mismatch");
   const auto m=read_json(path);
-  if(m.at("format_version").integer()!=1 || m.at("data_revision").string()!=package.manifest().data_revision())
-    throw std::invalid_argument("V4.1 Engram metadata format or data revision mismatch");
+  if(m.at("format_version").integer()!=1)
+    throw std::invalid_argument("V4.1 Engram metadata format mismatch");
   for(const auto* name:{"config.json","tokenizer.json","tokenizer_config.json","special_tokens_map.json","added_tokens.json"}) {
     const auto& expected=m.at("input_sha256").at(name);
     const auto input=checkpoint/name;

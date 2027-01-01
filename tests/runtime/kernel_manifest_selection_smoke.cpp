@@ -32,7 +32,7 @@ int main() {
       "manifest_id": "deepseek-v4-flash-sm90-tp4-v5",
       "target": "sm90",
       "architectures": ["DeepseekV4ForCausalLM"],
-      "kernel_abi":"qvac_grid.cuda.v2", "data_revision":"test", "triton_runtime_compile":true,
+      "kernel_abi":"qvac_grid.cuda.v2", "triton_runtime_compile":true,
       "kernels": [{
         "file": "dsv4_attention_decode_b8_tp4.cubin",
         "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
@@ -123,7 +123,7 @@ int main() {
       "manifest_id": "legacy",
       "target": "sm90",
       "architectures": ["Qwen4ExpForConditionalGeneration"],
-      "kernel_abi":"qvac_grid.cuda.v2", "data_revision":"test", "triton_runtime_compile":true,
+      "kernel_abi":"qvac_grid.cuda.v2", "triton_runtime_compile":true,
       "kernels": [{
         "file": "legacy.cubin",
         "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",

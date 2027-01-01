@@ -33,5 +33,5 @@ struct DeepseekHcProjectionPolicy {
   static DeepseekHcProjectionPolicy hopper();
 };
 DeepseekHcProjectionPolicy deepseek_parse_hc_projection_policy(
-    std::string_view payload,std::string_view upstream);
+    std::string_view payload);
 }  // namespace qvac_grid

@@ -100,8 +100,6 @@ def inspect(model=None, package=None, server=None, build=None):
                 raise ValueError('configured build templates are required')
             from native_package import manifest as native_manifest
             template = native_manifest(json.loads((template_root/package.name/'manifest.json').read_text()))
-            if manifest.get('data_revision') != template['data_revision']:
-                raise ValueError('package data revision differs from the selected template')
             expected = {k['file']: k for k in template['kernels']}
             report['provenance_basis'] = 'configured build receipts, not last validated binary hashes'
             stale, missing, corrupt = [], [], []

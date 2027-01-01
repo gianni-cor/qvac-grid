@@ -19,9 +19,9 @@ DeepseekHcProjectionPolicy DeepseekHcProjectionPolicy::hopper() {
   return {{{Backend::bf16x3,32,4095,64},{Backend::bf16x3,4096,65536,128}},false};
 }
 DeepseekHcProjectionPolicy deepseek_parse_hc_projection_policy(
-    std::string_view payload,std::string_view data_revision) {
+    std::string_view payload) {
   const auto p=json::parse(payload);
-  if(p.at("format_version").integer()!=1 || p.at("data_revision").string()!=data_revision)
+  if(p.at("format_version").integer()!=1)
     throw std::invalid_argument("unsupported HC projection package policy");
   DeepseekHcProjectionPolicy policy;
   policy.plain_fused_sinkhorn=p.at("plain_fused_sinkhorn").boolean();

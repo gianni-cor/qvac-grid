@@ -33,9 +33,9 @@ def test_packages(directory):
     for template in templates:
         source = json.loads(template.read_text())
         assert "upstream_sglang_commit" not in source
-        assert source["data_revision"].startswith("qvac_grid.data.")
+        assert "data_revision" not in source
         package = native.manifest(source)
-        assert package["data_revision"] == source["data_revision"]
+        assert "data_revision" not in package
         assert "upstream_sglang_commit" not in package
         assert all(not row["semantic_operation"].startswith("sgl_kernel_jit_")
                    for row in package["kernels"])
@@ -43,7 +43,7 @@ def test_packages(directory):
         for row in package["kernels"]:
             if row["abi_kind"] == "native_cpp":
                 assert all(name.startswith("qvac_grid_call_") for name in row["entrypoints"])
-        check_package(directory, models, dict(package, data_revision="another-data-release"))
+        check_package(directory, models, package)
     check_package(directory, models, dict(package, kernel_abi="unknown"), "Unsupported Grid kernel ABI")
     check_package(directory, dict(models, kernel_abi="unknown"), package, "registry kernel ABI")
     check_package(directory, models, dict(package, triton_runtime_compile=False), "triton_runtime_compile")

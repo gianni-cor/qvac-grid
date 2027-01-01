@@ -2,7 +2,6 @@
   "format_version": 4,
   "manifest_id": "qwen3-5-nvfp4-sm120-tp1-tp2-v1",
   "target": "sm120",
-  "data_revision": "qvac_grid.data.v1",
   "architectures": [
     "Qwen3_5ForConditionalGeneration",
     "Qwen3_5ForCausalLM"
@@ -1210,8 +1209,8 @@
     {
       "name": "fp4_gemm_policy",
       "file": "fp4_gemm_policy.json",
-      "sha256": "4a5340f95c7b7729dd58bac85f06863afcd088c045c323cacfe8045b88b8cb0c",
-      "bytes": 7987
+      "sha256": "59c54b3826c7d1778edd1307ac313c29125fb5cf5d7ebf0798ad6e47fec47292",
+      "bytes": 7947
     },
     {
       "name": "serving",
@@ -1346,7 +1345,7 @@
     },
     {
       "operation": "flashinfer_globaltimer",
-      "recipe_sha256": "57edb530aa11eb082994262671fbcc77387bfb35834045d2816fe05bc2276027",
+      "recipe_sha256": "7b0bcb36c9a627faaf3a3e8339cc3475c8a022db75969cd91ff80d1dabf58191",
       "abi_kind": "cuda_driver",
       "entrypoints": [
         "_get_globaltimer_timestamp"
@@ -1374,14 +1373,5 @@
       "selectors": {}
     }
   ],
-  "reference_revision": "qvac_grid.data.v0",
-  "preparation_only": false,
-  "reference_data_revisions": {
-    "tuning.json": {
-      "flashinfer": "qvac_grid.data.v1",
-      "triton": "qvac_grid.data.v1"
-    },
-    "fp4_gemm_policy.json": "qvac_grid.data.v1"
-  },
-  "qualification_revision": "qvac_grid.data.v1"
+  "preparation_only": false
 }

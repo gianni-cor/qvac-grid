@@ -7124,27 +7124,27 @@
     },
     {
       "file": "tuning.json",
-      "bytes": 11432,
-      "sha256": "c05e44c726dfe05eb0d1e205d01f92e01faeb668a4984161068463545d17171e",
+      "bytes": 11258,
+      "sha256": "bcc2cddd67b42a44449ba23b81df997cbee6cd9f9ad4ac61dc449f77c24f37f1",
       "name": "tuning"
     },
     {
       "name": "target_reference_recordings",
       "file": "target-reference-recordings.json",
-      "sha256": "4c23bddd12cbbaa379c3a6b8607e36d6a925dffc1a96372f21b063b7e7a6745a",
-      "bytes": 5670
+      "sha256": "ba5e18863581776bc45d2f307f09cfe4793439ee23e28277a7be3d53bab1f4e1",
+      "bytes": 5630
     },
     {
       "name": "target_inductor_recordings",
       "file": "target-inductor-recordings.json",
-      "sha256": "0e3495eb12a59e2fe8edc3c4a452a1de61b0d50465dde14c0912079a11c5872d",
-      "bytes": 2682
+      "sha256": "1855c5ef0e7f2f08a44a05bbd1a1a661a36cc4928baf02c80a8bb866f3e4a748",
+      "bytes": 2642
     },
     {
       "name": "tuning_reference",
       "file": "tuning-reference.json",
-      "sha256": "456e3e7f83d95dcba03e8faa364e9d5aa9c103be328b59ebdc0ac056b4bc1d25",
-      "bytes": 10110
+      "sha256": "27c0fc329c6f8c6be0a8b022e9782740f7ce431fd4fca2f770769d918f9b674c",
+      "bytes": 9932
     },
     {
       "name": "defaults_reference",
@@ -7155,7 +7155,6 @@
   ],
   "manifest_id": "glm5_next_moe_component_sm90",
   "target": "sm90",
-  "data_revision": "qvac_grid.data.v1",
   "flashinfer_modules": [
     {
       "operation": "sampling",
@@ -7209,25 +7208,13 @@
   "provenance": {
     "note": "Pinned GLM target kernels and shared topology-selected collectives; G5 qualification pending."
   },
-  "reference_revision": "qvac_grid.data.v0",
   "preparation_only": false,
-  "reference_data_revisions": {
-    "target-reference-recordings.json": "qvac_grid.data.v1",
-    "target-inductor-recordings.json": "qvac_grid.data.v1",
-    "tuning.json": {
-      "triton": "qvac_grid.data.v1",
-      "provenance": "qvac_grid.data.v0",
-      "unquantized_moe": "qvac_grid.data.v1"
-    }
-  },
   "target_preparation": {
-    "data_revision": "qvac_grid.data.v1",
     "recording_cells": 2,
     "source": {
       "tree_sha256": "26198edc3649974dfa36b11a2df38b02f264a8ee4bd542e11422a2f753eb77ca",
       "files": 12540
     },
     "final_qualification": "B12"
-  },
-  "qualification_revision": "qvac_grid.data.v1"
+  }
 }

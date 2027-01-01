@@ -1,11 +1,5 @@
 {
-  "data_revision": "qvac_grid.data.v1",
   "base_manifest_sha256": "d5b4ef89d915aae4fe93fcded85ce82d8383fa052b446bf80234218a698205b6",
-  "sections": {
-    "triton": "qvac_grid.data.v1",
-    "provenance": "qvac_grid.data.v0",
-    "unquantized_moe": "qvac_grid.data.v1"
-  },
   "inputs": [
     {
       "name": "tuning-run26-glm-kda",

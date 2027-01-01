@@ -10,7 +10,5 @@
     "uint64_t*"
   ],
   "threads_per_block": 1,
-  "note": "Unmodified upstream globaltimer device function; build-only extraction removes the Python/Torch host binding. Diagnostic timestamps work in confidential-computing modes where CUDA event timing is unreliable.",
-  "recipe_source_revision": "qvac_grid.data.v1",
-  "reference_revision": "qvac_grid.data.v1"
+  "note": "Unmodified upstream globaltimer device function; build-only extraction removes the Python/Torch host binding. Diagnostic timestamps work in confidential-computing modes where CUDA event timing is unreliable."
 }

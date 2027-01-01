@@ -17,7 +17,7 @@ void write_manifest(const fs::path& directory, const std::string& id, int tp) {
   std::ofstream(directory / "manifest.json") << R"({
     "format_version": 5, "manifest_id": ")" << id << R"(", "target": "sm103",
     "architectures": ["TestForCausalLM"],
-    "kernel_abi":"qvac_grid.cuda.v2", "data_revision":"test", "triton_runtime_compile":true,
+    "kernel_abi":"qvac_grid.cuda.v2", "triton_runtime_compile":true,
     "kernels": [{
       "file": "test_tp)" << tp << R"(.so", "sha256": ")" << std::string(64, 'a') << R"(",
       "abi_kind":"native_cpp", "entrypoints":["qvac_grid_call_test"],

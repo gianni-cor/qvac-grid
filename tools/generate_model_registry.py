@@ -160,7 +160,6 @@ def main() -> int:
 
     payload = {
         "format_version": 1,
-        "data_revision": "qvac_grid.data.v1",
         "generator": "tools/generate_model_registry.py",
         "entry_count": len(entries),
         "entries": [entries[name] for name in sorted(entries)],

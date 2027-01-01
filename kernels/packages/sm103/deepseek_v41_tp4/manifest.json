@@ -2,7 +2,6 @@
   "format_version": 4,
   "manifest_id": "deepseek-v41-sm103-tp4",
   "target": "sm103",
-  "data_revision": "qvac_grid.data.v1",
   "architectures": [
     "DeepseekV41ForCausalLM"
   ],
@@ -2388,20 +2387,20 @@
     {
       "name": "dspark_stream_policy",
       "file": "dspark_stream_policy.json",
-      "sha256": "07a0e8182fa7f5ec6a9854bc0481d7d96839bb11169bd271ba97af056c4f35cb",
-      "bytes": 264
+      "sha256": "b08045c7c934ff30bb553fe2d853130c090320f10c1dbe5c4cf80f98ba05f3ac",
+      "bytes": 226
     },
     {
       "name": "engram_config_bindings",
       "file": "engram_config_bindings.json",
-      "sha256": "88e4772cb82a5e20e69267a50d1a55a7895611ee04e01d5d84964397644b62ac",
+      "sha256": "cb6fa4f619ee58b748ffe7b7a0187497acd6d296a9b802aa8638e6db6565db82",
       "bytes": 189
     },
     {
       "name": "engram_metadata",
       "file": "engram_metadata.json",
-      "sha256": "fbfc2ac4064377e65ceee5deb3c4114266905bf8a72656b65c9355eb9dd47872",
-      "bytes": 747083
+      "sha256": "012b56d81737170a382a68745bedc2399fd8afccf08d166d2177274716a7b14a",
+      "bytes": 747047
     },
     {
       "name": "kernel_dispatch",
@@ -2418,20 +2417,20 @@
     {
       "name": "mhc_projection_policy",
       "file": "mhc_projection_policy.json",
-      "sha256": "ae0c14b8705dd52a687ebbec9b956fdaab58a0725fb3ba134555168e652d6fc6",
-      "bytes": 630
+      "sha256": "9f594a7d66dfb308dae5379cb56624ef43a302dac73c9dd659ff884e965d1e80",
+      "bytes": 592
     },
     {
       "name": "mhc_stream_policy",
       "file": "mhc_stream_policy.json",
-      "sha256": "a97c8774fced6134fd2bb6b78466703f4a83a7955869bb86f1656b4d41506c81",
-      "bytes": 305
+      "sha256": "afeab29611ec721f662ab7f05d0057a130ea3bf87d2f0cbee655e941f61b3788",
+      "bytes": 267
     },
     {
       "name": "tuning",
       "file": "tuning.json",
-      "bytes": 69789,
-      "sha256": "2f2bbc2b3fd00b28011ec57c88b7dcc1b49d1d774e3ae29f6582eb2bba093e18"
+      "bytes": 69708,
+      "sha256": "0e0b740b8840897e0022ff60ba3a440e7d2457a9195b9b90f3b2653674a96515"
     },
     {
       "name": "triton_call_abis",
@@ -2482,7 +2481,7 @@
     },
     {
       "operation": "flashinfer_globaltimer",
-      "recipe_sha256": "59d0291d09c54b89245a4109cf7a8d8fa4771ddf49a54f7a39675974d1c378ec",
+      "recipe_sha256": "cf046706d29032146205d6dc798a9bb5edb28bf805b5302892d129f04d865ade",
       "abi_kind": "cuda_driver",
       "entrypoints": [
         "_get_globaltimer_timestamp"
@@ -2506,13 +2505,5 @@
   "provenance": {
     "note": "SM103 package build for DeepSeek V4.1 Flash TP4: upstream the reference source B300 JIT module set (target-only and DSpark), FlashMLA _C_legacy sm_103a, CUDA 13.2; serving qualification belongs to the B2 stage."
   },
-  "reference_revision": "qvac_grid.data.v0",
-  "preparation_only": false,
-  "qualification_revision": "qvac_grid.data.v1",
-  "reference_data_revisions": {
-    "tuning.json": {
-      "flashinfer": "qvac_grid.data.v1"
-    },
-    "mhc_projection_policy.json": "qvac_grid.data.v1"
-  }
+  "preparation_only": false
 }

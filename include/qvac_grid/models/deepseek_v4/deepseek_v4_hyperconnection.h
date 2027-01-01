@@ -58,7 +58,7 @@ struct DeepseekHcStreamPolicy {
 
 };
 DeepseekHcStreamPolicy deepseek_parse_hc_stream_policy(
-    std::string_view payload,std::string_view upstream,bool compensated);
+    std::string_view payload,bool compensated);
 // One DeepSeek boundary, selected by hc_pre_from_prev_sublayer. The pre/post
 // convention and the pre-from-previous convention use distinct kernels.
 class DeepseekV4Hyperconnection final {

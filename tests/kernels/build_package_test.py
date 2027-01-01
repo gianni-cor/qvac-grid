@@ -23,7 +23,6 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 TOOL = ROOT / "tools" / "aot" / "build_package.py"
 KERNELS = {"libk_one_sm90a.so": b"kernel one", "libk_two_sm90a.so": b"kernel two"}
-REVISION = "a" * 40
 
 
 def sha(data: bytes) -> str:
@@ -55,7 +54,6 @@ class Fixture:
         (self.specs / "custom_all_reduce_v2.json").write_bytes(car)
         self.manifest = {
             "format_version": 5, "kernel_abi": "qvac_grid.cuda.v2", "manifest_id": "test-pkg", "target": "sm90",
-            "data_revision": REVISION,
             "architectures": ["TestForCausalLM"],
             "kernels": [{"file": name, "sha256": sha(data), "bytes": len(data),
                          "semantic_operation": name.split("_sm90a")[0],
@@ -154,7 +152,7 @@ class BuildPackage(unittest.TestCase):
         result = self.fx.run()
         self.assertEqual(result.returncode, 0, result.stderr)
         output = json.loads((self.fx.output / "manifest.json").read_text())
-        self.assertEqual(output["data_revision"], REVISION)
+        self.assertNotIn("data_revision", output)
         self.assertEqual(output["reference_revision"], "b" * 40)
         self.assertTrue(output["preparation_only"])
 

@@ -33,7 +33,7 @@ class AssembleOnly(unittest.TestCase):
             kept = {"file": "libkept_sm90a.so", "semantic_operation": "kept"}
             existing = {
                 "format_version": 4, "manifest_id": "old-id", "target": "sm90",
-                "data_revision": "old", "architectures": ["A"],
+                "architectures": ["A"],
                 "reference_revision": "r", "qualification_revision": "q",
                 "kernels": [kept], "data_files": [{"name": "serving", "file": "serving.json"}],
                 "triton_runtime_compile": True, "flashinfer_modules": [{"operation": "sampling"}],
@@ -53,6 +53,7 @@ class AssembleOnly(unittest.TestCase):
                 self.assertEqual(assemble_package.main(), 0)
             manifest = json.loads((output / "manifest.json").read_text())
         self.assertEqual(manifest["manifest_id"], "new-id")
+        self.assertNotIn("data_revision", manifest)
         self.assertEqual((manifest["reference_revision"], manifest["qualification_revision"]),
                          ("r", "q"))
         self.assertEqual(manifest["flashinfer_modules"], existing["flashinfer_modules"])

@@ -6953,8 +6953,8 @@
     {
       "name": "tuning",
       "file": "tuning.json",
-      "bytes": 121732,
-      "sha256": "acff3e4a182eaf2055b82fdc157d52bb8bc91531511afb7b59381162bcecfe39"
+      "bytes": 121569,
+      "sha256": "8bf6abc9da0037d95d0bafa1503e30731085d022685f10c4a40693bbc0c7f451"
     },
     {
       "name": "kernel_dispatch",
@@ -6971,7 +6971,6 @@
   ],
   "manifest_id": "glm5_next_sm103",
   "target": "sm103",
-  "data_revision": "qvac_grid.data.v1",
   "flashinfer_modules": [
     {
       "operation": "batch_prefill_bf16_bf16_hd128_swa",
@@ -7044,13 +7043,5 @@
   "provenance": {
     "note": "SM103 package build; serving qualification belongs to B2g."
   },
-  "reference_revision": "qvac_grid.data.v0",
-  "preparation_only": false,
-  "qualification_revision": "qvac_grid.data.v1",
-  "reference_data_revisions": {
-    "tuning.json": {
-      "flashinfer": "qvac_grid.data.v1",
-      "triton": "qvac_grid.data.v1"
-    }
-  }
+  "preparation_only": false
 }

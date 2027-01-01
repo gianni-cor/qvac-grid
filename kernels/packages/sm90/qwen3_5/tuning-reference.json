@@ -1,5 +1,4 @@
 {
-  "data_revision": "qvac_grid.data.v1",
   "source": {
     "source_file": "<work>/bumpprep/sglang/python/sglang/kernels/ops/attention/fla/chunk_fwd.py",
     "source_sha256": "2cbb787b5f88e480a5cbd0ec87f0c6f2ad8ff0072ead5a78f6a227ee6beb78af",
@@ -50,11 +49,5 @@
       "path": "<work>/bump-backend/b12a/tuning-run22-qwen3_5/tuning.json",
       "sha256": "f84c7fb79aa593d36ac810ade7c90ef4c1700cc931ac9509dfc2cad5dcea90bc"
     }
-  ],
-  "sections": {
-    "flashinfer": "qvac_grid.data.v1",
-    "triton": "qvac_grid.data.v1",
-    "triton_attention": "qvac_grid.data.v1",
-    "vision_triton_attention": "qvac_grid.data.v1"
-  }
+  ]
 }

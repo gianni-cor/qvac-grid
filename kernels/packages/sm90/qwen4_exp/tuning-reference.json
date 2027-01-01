@@ -1,13 +1,8 @@
 {
-  "data_revision": "qvac_grid.data.v1",
   "source": {
     "files": 12540,
     "tree_sha256": "26198edc3649974dfa36b11a2df38b02f264a8ee4bd542e11422a2f753eb77ca"
   },
   "receipt_sha256": "fbbd52c99154789ad6c58d9fb6ac31f0dbb5abc1f4b6330b82c7e27b324f4867",
-  "base_manifest_sha256": "4b64506966c425ddc7a016042faef67958d21d64c5e67a5d25d1921eba406f15",
-  "sections": {
-    "flashinfer": "qvac_grid.data.v1",
-    "triton": "qvac_grid.data.v1"
-  }
+  "base_manifest_sha256": "4b64506966c425ddc7a016042faef67958d21d64c5e67a5d25d1921eba406f15"
 }

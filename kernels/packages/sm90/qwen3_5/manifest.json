@@ -2,7 +2,6 @@
   "format_version": 4,
   "manifest_id": "qwen3-5-sm90-anytp-v1",
   "target": "sm90",
-  "data_revision": "qvac_grid.data.v1",
   "architectures": [
     "Qwen3_5ForConditionalGeneration",
     "Qwen3_5ForCausalLM"
@@ -3651,14 +3650,14 @@
     {
       "name": "tuning_reference",
       "file": "tuning-reference.json",
-      "sha256": "29dd72e8bda5aa227ee9451bf74d7b3abab6901acb5510441859ef3ccdb3b195",
-      "bytes": 1939
+      "sha256": "dcd162dfee148dbe38bf0b39af8db3f5c630a6c6c8420ad3ed9a6f5228577a04",
+      "bytes": 1708
     },
     {
       "name": "target_inductor_recordings",
       "file": "target-inductor-recordings.json",
-      "sha256": "d978984f56f542623c857f091dbe31a5e612ed5ef58578eafa39607dbf8392e9",
-      "bytes": 2683
+      "sha256": "7d57bca376742a714b666be1189e99f89b52bbb57a51c17f471c19aa45b6b6db",
+      "bytes": 2643
     },
     {
       "name": "defaults_reference",
@@ -3669,8 +3668,8 @@
     {
       "name": "target_reference_recordings",
       "file": "target-reference-recordings.json",
-      "sha256": "de48b78a768f2487f632277c1fd1159db3bc88c5bd781b3ff75a8629a6a404fd",
-      "bytes": 4702
+      "sha256": "13f357b3f8b3b1641677456736e947898483fe07a870ca525eebaff24b645d2d",
+      "bytes": 4662
     }
   ],
   "triton_runtime_compile": true,
@@ -3772,7 +3771,7 @@
     },
     {
       "operation": "flashinfer_globaltimer",
-      "recipe_sha256": "b2971283542ad5349dee212c818ade13a61c0f5e22c8a7032c0f943fde7dd0cb",
+      "recipe_sha256": "3177942357b8b5170374398b1b5ddb2dfae988abd4774b4fbe42883db25aad8f",
       "abi_kind": "cuda_driver",
       "entrypoints": [
         "_get_globaltimer_timestamp"
@@ -3800,26 +3799,13 @@
       "selectors": {}
     }
   ],
-  "reference_revision": "qvac_grid.data.v0",
   "preparation_only": false,
-  "reference_data_revisions": {
-    "tuning.json": {
-      "flashinfer": "qvac_grid.data.v1",
-      "triton": "qvac_grid.data.v1",
-      "triton_attention": "qvac_grid.data.v1",
-      "vision_triton_attention": "qvac_grid.data.v1"
-    },
-    "target-inductor-recordings.json": "qvac_grid.data.v1",
-    "target-reference-recordings.json": "qvac_grid.data.v1"
-  },
   "target_preparation": {
-    "data_revision": "qvac_grid.data.v1",
     "recording_cells": 4,
     "source": {
       "tree_sha256": "26198edc3649974dfa36b11a2df38b02f264a8ee4bd542e11422a2f753eb77ca",
       "files": 12540
     },
     "final_qualification": "B12"
-  },
-  "qualification_revision": "qvac_grid.data.v1"
+  }
 }
