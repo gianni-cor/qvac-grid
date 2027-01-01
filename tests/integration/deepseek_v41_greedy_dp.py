@@ -23,14 +23,27 @@ def main():
     prompts = json.loads(Path(corpus).read_text())
     sampling = dict(temperature=0, max_new_tokens=32, ignore_eos=True)
 
-    def generate(prompt, rank, params=sampling):
+    def generate(prompt, rank, params=sampling, on_first_token=None):
         payload = dict(input_ids=prompt, sampling_params=params, routed_dp_rank=rank)
+        if on_first_token:
+            payload["stream"] = True
         request = urllib.request.Request(
             url + "/generate", data=json.dumps(payload).encode(),
             headers={"Content-Type": "application/json"},
         )
         with urllib.request.urlopen(request, timeout=120) as response:
-            result = json.load(response)
+            if on_first_token:
+                result = None
+                for line in response:
+                    if not line.startswith(b"data: ") or b"[DONE]" in line:
+                        continue
+                    result = json.loads(line[6:])
+                    if on_first_token and result["output_ids"]:
+                        on_first_token()
+                        on_first_token = None
+                assert result is not None
+            else:
+                result = json.load(response)
         assert result["meta_info"]["dp_rank"] == rank, result["meta_info"]
         tokens = result["output_ids"]
         assert len(tokens) == params["max_new_tokens"], result
@@ -51,6 +64,23 @@ def main():
 
     check(prompts[0]["input_ids"], range(ranks))
     print(f"Identical greedy tokens across {ranks} attention ranks")
+
+    # Start a peer prefill after the first token, while the first shard is
+    # decoding. Simultaneous submissions can instead land in one prefill.
+    if info["context_length"] >= 1024 + sampling["max_new_tokens"]:
+        short, long = repeated(0, 64), repeated(1, 1024)
+        expected = [generate(short, 0), generate(long, 1)]
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            for rank in (0, 1):
+                peers = []
+
+                def start_peer():
+                    peers.append(pool.submit(generate, long, 1 - rank))
+
+                actual = generate(short, rank, on_first_token=start_peer)
+                assert len(peers) == 1
+                assert [actual, peers[0].result()] == expected, (rank, actual, expected)
+        print("Identical greedy tokens during staggered prefill and decode")
 
     # Repeated input creates tied scores at the sparse indexer's top-k cutoff.
     # Hold the owner fixed to isolate selection from the expert reduction.

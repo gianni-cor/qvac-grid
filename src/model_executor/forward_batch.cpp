@@ -490,6 +490,7 @@ void ForwardBatch::init_mlp_sync_fields(const ScheduleBatch &batch,
   validate_mlp_sync_counts(batch);
   global_forward_mode = batch.global_forward_mode;
   is_extend_in_batch = batch.is_extend_in_batch;
+  dp_decode_partition = batch.dp_decode_partition;
   can_run_decode_cuda_graph = batch.can_run_decode_cuda_graph;
   can_run_dp_prefill_cuda_graph = batch.can_run_dp_prefill_cuda_graph;
   dp_prefill_cuda_graph_max_prefix_len = batch.dp_prefill_cuda_graph_max_prefix_len;

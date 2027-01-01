@@ -1698,6 +1698,16 @@ batched GEMM into a strided token-major `[T, G, R]` destination that `wo_b`
 reads directly, producing the einsum's exact values
 (`qvac_grid_deepseek_v41_wo_a_token_major`).
 
+### Concurrent prefill and decode
+
+When some attention shards prefill while others decode, DeepSeek V4.1
+runs the two groups in separate forwards. Packing decode rows with prompt
+tokens can change greedy outputs. The scheduler uses the existing MLP sync
+to identify decode rows and their CUDA graph votes. All ranks run prefill
+first and decode second, with idle ranks participating in both collectives.
+Each request advances once. Uniform prefill and decode steps still use one
+forward.
+
 ### Two-batch overlap
 
 DeepSeek V4.1 can overlap communication and computation during eager

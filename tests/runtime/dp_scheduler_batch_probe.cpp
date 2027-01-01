@@ -12,6 +12,34 @@ template<class T> Value array(const T& values) {
   for (auto value : values) a.emplace_back(static_cast<std::int64_t>(value));
   return Value(std::move(a));
 }
+void check_decode_partition() {
+  MLPSyncBatchRow prefill, decode, idle;
+  prefill.local_forward_mode = ForwardMode::EXTEND;
+  prefill.num_tokens = 1;  // A short final chunk is still a prefill.
+  prefill.num_tokens_for_logprob = 1;
+  prefill.is_extend_in_batch = true;
+  prefill.can_run_decode_cuda_graph = false;
+  decode.local_forward_mode = ForwardMode::DECODE;
+  decode.num_tokens = decode.num_tokens_for_logprob = 2;
+  // Two TP ranks per shard. Only leader rows contribute counts and votes.
+  SchedulerDPAttnAdapter adapter(ParallelTopology(6, 3), [&](const auto& local) {
+    return std::vector<MLPSyncBatchRow::Wire>{
+        prefill.to_wire(), idle.to_wire(), decode.to_wire(), idle.to_wire(), local, idle.to_wire()};
+  }, true, false);
+  std::optional<ScheduleBatch> batch;
+  for (bool graph : {true, false}) {
+    decode.can_run_decode_cuda_graph = graph;
+    (void)adapter.prepare_mlp_sync_batch(batch);
+    if (!batch || batch->can_run_decode_cuda_graph || !batch->dp_decode_partition ||
+        batch->dp_decode_partition->tokens != std::vector<std::int64_t>{0, 2, 0} ||
+        batch->dp_decode_partition->can_run_cuda_graph != graph)
+      throw std::runtime_error("incorrect mixed-step decode partition on idle peer");
+  }
+  prefill = idle;
+  (void)adapter.prepare_mlp_sync_batch(batch);
+  if (batch->dp_decode_partition)
+    throw std::runtime_error("decode-only step retained a stale partition");
+}
 Value run(const Value& test) {
   std::optional<ScheduleBatch> batch;
   if (!test.at("mode").is_null()) {
@@ -155,6 +183,10 @@ int main(int argc, char** argv) {
   try {
     std::string line;
     const std::string_view mode = argc > 1 ? argv[1] : "";
+    if (mode == "--decode-partition") {
+      check_decode_partition();
+      return 0;
+    }
     while (std::getline(std::cin, line)) {
       const auto test = json::parse(line);
       std::cout << http_json::serialize_json(mode == "--prefill-vote" ? prefill_vote(test)

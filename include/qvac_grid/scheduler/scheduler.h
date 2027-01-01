@@ -196,6 +196,13 @@ struct ResourceRelease {
   bool insert = false;
 };
 
+// Decode-only view of a step where other attention shards are prefilling.
+// Each decode token also contributes one logprob row.
+struct DpDecodePartition {
+  std::vector<std::int64_t> tokens;
+  bool can_run_cuda_graph = true;
+};
+
 // Scheduler-owned lifecycle and forward inputs of a batch.
 // Optional tensor inputs use shared ownership to keep this header CPU-only.
 struct ScheduleBatch {
@@ -255,6 +262,7 @@ struct ScheduleBatch {
   bool has_grammar = false;
   bool is_prefill_only = false;
   bool is_extend_in_batch = false;
+  std::optional<DpDecodePartition> dp_decode_partition;
   bool can_run_decode_cuda_graph = false;
   std::int64_t decode_cuda_graph_token_width = 1;
   std::int64_t decode_cuda_graph_bucket_size = 0;

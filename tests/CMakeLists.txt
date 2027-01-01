@@ -1057,6 +1057,8 @@ add_test(NAME qvac_grid_dp_boundary_differential COMMAND ${Python3_EXECUTABLE}
 set_tests_properties(qvac_grid_dp_boundary_differential PROPERTIES
   LABELS "cpu;runtime;distributed;layers;upstream" SKIP_RETURN_CODE 77 TIMEOUT 120)
 qvac_grid_test(qvac_grid_dp_scheduler_batch_probe runtime/dp_scheduler_batch_probe.cpp LINK ${R})
+add_test(NAME qvac_grid_dp_decode_partition COMMAND qvac_grid_dp_scheduler_batch_probe --decode-partition)
+set_tests_properties(qvac_grid_dp_decode_partition PROPERTIES LABELS "cpu;runtime;distributed" TIMEOUT 60)
 add_test(NAME qvac_grid_dp_scheduler_batch_differential COMMAND ${Python3_EXECUTABLE}
   "${S}/tests/runtime/dp_scheduler_batch_differential.py" $<TARGET_FILE:qvac_grid_dp_scheduler_batch_probe>)
 set_tests_properties(qvac_grid_dp_scheduler_batch_differential PROPERTIES

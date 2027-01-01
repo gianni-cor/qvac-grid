@@ -92,6 +92,7 @@ struct ForwardBatch {
   bool return_logprob = false;
   bool is_prefill_only = false;
   bool is_extend_in_batch = false;
+  std::optional<DpDecodePartition> dp_decode_partition;
   bool can_run_decode_cuda_graph = false;
   std::optional<std::int64_t> tbo_split_seq_index;
   bool can_run_tbo() const { return tbo_split_seq_index.has_value(); }

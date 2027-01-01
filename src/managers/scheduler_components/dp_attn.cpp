@@ -216,6 +216,22 @@ MLPSyncBatchInfo SchedulerDPAttnAdapter::prepare_mlp_sync_batch(
                                prefill_vote_);
   auto info = MLPSyncBatchInfo::synchronize(topology_, local, exchange_);
   apply(info, local, batch);
+  if (batch && !info.any_shutting_down) {
+    batch->dp_decode_partition.reset();
+    // Use the existing leader votes. An extend shard will be idle during
+    // isolated decode, so only decode and idle shards vote on its graph.
+    if (require_mlp_tp_gather_ && info.is_extend_in_batch &&
+        std::any_of(info.tp0_info.begin(), info.tp0_info.end(), [](const auto& row) {
+          return static_cast<ForwardMode>(row[5]) == ForwardMode::DECODE;
+        })) {
+      auto& decode = batch->dp_decode_partition.emplace();
+      for (const auto& row : info.tp0_info) {
+        const auto mode = static_cast<ForwardMode>(row[5]);
+        decode.tokens.push_back(mode == ForwardMode::DECODE ? row[0] : 0);
+        if (!is_extend(mode)) decode.can_run_cuda_graph &= row[2] != 0;
+      }
+    }
+  }
   return info;
 }
 

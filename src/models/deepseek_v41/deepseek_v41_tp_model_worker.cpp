@@ -499,6 +499,39 @@ std::size_t DeepseekV41TpModelWorker::decode_cuda_graph_node_count(const DecodeG
 void DeepseekV41TpModelWorker::invalidate_decode_cuda_graphs() {
   if(auto* graphs=dynamic_cast<CudaGraphRunner*>(runner_->decode_graph_runner()))graphs->invalidate();
 }
+namespace {
+// A decode row packed into a peer's prefill uses different MoE reductions
+// from a standalone decode. Keep both sets of rows batched, with every rank
+// entering the same two forwards in order, even when it has no local work.
+ModelRunnerOutput forward_partitioned(ModelRunner& runner, ForwardBatch& batch) {
+  auto decode = std::move(batch.dp_decode_partition.value());
+  ScheduleBatch prefill_step;
+  prefill_step.is_extend_in_batch = true;
+  prefill_step.global_num_tokens = batch.global_num_tokens_cpu;
+  prefill_step.global_num_tokens_for_logprob = batch.global_num_tokens_for_logprob_cpu;
+  for (std::size_t i = 0; i < decode.tokens.size(); ++i) {
+    if (decode.tokens[i] == 0) continue;
+    prefill_step.global_num_tokens->at(i) = 0;
+    prefill_step.global_num_tokens_for_logprob->at(i) = 0;
+  }
+  ScheduleBatch decode_step;
+  decode_step.global_num_tokens = decode.tokens;
+  decode_step.global_num_tokens_for_logprob = std::move(decode.tokens);
+  decode_step.can_run_decode_cuda_graph = decode.can_run_cuda_graph;
+
+  const bool local_decode = batch.forward_mode == ForwardMode::DECODE;
+  auto idle = ForwardBatch::init_new(local_decode ? prefill_step : decode_step, batch.device);
+  batch.init_mlp_sync_fields(local_decode ? decode_step : prefill_step, batch.input_ids.size(0));
+  if (local_decode) {
+    (void)runner.forward(idle);
+    return runner.forward(batch);
+  }
+  auto output = runner.forward(batch);
+  (void)runner.forward(idle);
+  return output;
+}
+}  // namespace
+
 ModelRunnerOutput DeepseekV41TpModelWorker::forward(ForwardBatch& batch) {
   if(batch.forward_mode==ForwardMode::EXTEND && info_.engram_history_width && !batch.engram_history.defined())
     throw std::invalid_argument("V4.1 extend requires scheduler predecessor history");
@@ -508,7 +541,8 @@ ModelRunnerOutput DeepseekV41TpModelWorker::forward(ForwardBatch& batch) {
       batch.extend_prefix_lens_cpu.value().at(i);
     if(length!=prefix)throw std::invalid_argument("V4.1 batch prefix disagrees with committed request length");
   }
-  auto result=runner_->forward(batch);
+  auto result = batch.dp_decode_partition ? forward_partitioned(*runner_, batch)
+                                          : runner_->forward(batch);
   for(std::size_t i=0;i<batch.req_pool_indices_cpu.size();++i)
     cache_->commit(rows_.at(batch.req_pool_indices_cpu[i]),batch.seq_lens_cpu.at(i));
   return result;
