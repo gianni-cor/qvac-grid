@@ -258,9 +258,7 @@ void mhc_mix(const Tensor& dot, const Tensor& sq, const Tensor& r, const Tensor&
   }
   if (!n) return;
   auto mix = mix4<false>;
-  switch (h) {
 #include "mix4.inc"
-  }
   mix<<<n, h ? 288 : 32, 0, stream(dot)>>>(
       dot.data_ptr<float>(), sq.defined() ? sq.data_ptr<float>() : nullptr, h ? bf(r) : nullptr,
       scale.data_ptr<float>(), base.data_ptr<float>(), weight.defined() ? bf(weight) : nullptr,

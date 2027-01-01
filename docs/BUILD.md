@@ -292,8 +292,9 @@ Profile names are relative to `kernels/specs/sm90/models/`. Matching
 [device overrides](../kernels/specs/README.md#device-tuning) are included automatically.
 Add `-DQVAC_GRID_NATIVE_PROFILES=glm.json` to build just the GLM
 specializations, or `'-DQVAC_GRID_NATIVE_PROFILES=glm.json;deepseek.json'`
-for two profiles. The list selects native specializations only. The regular
-AOT shared libraries and model packages are still required.
+for two profiles. Native workers require the served architecture to appear
+in a selected profile's `architectures` list. The regular AOT shared libraries
+and model packages are still required.
 
 For native MoE the generator builds a small C++20 host tool with the
 configured C++ compiler. It uses the runtime's SM90 layout enumeration and
@@ -305,8 +306,10 @@ for shared memory. CMake isolates its FP32 transpose in the build tree.
 
 Run `ctest --test-dir build-moe-sm90 -R '^qvac_grid_native_deep_gemm$'`
 with the selected SM90 packages under `$QVAC_GRID_TEST_ARTIFACTS/sm90`
-(default `build-moe-sm90/artifacts/sm90`). The combined native MoE test
-uses all three profiles.
+(default `build-moe-sm90/artifacts/sm90`). The native MoE test runs shared checks and the cases
+for each selected profile. The Humming test exercises every linked plan
+matching the current CUDA device name and SM count. It skips when no plan
+matches.
 
 GLM uses a 64-token CUDA KDA prefill for bounded gates and 128-wide
 states. The recurrent path handles short batches, checkpoint tracking

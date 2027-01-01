@@ -45,7 +45,8 @@ int main(int argc, char** argv) {
     matched = H == 4096 && S == 4 && B == 128;
   });
   if (!matched || !shapes::separate(4096, 64) || shapes::separate(4096, 65)) return 1;
-  if (argc != 2) return 1;
+  if (argc != 2 && argc != 3) return 1;
+  if (argc == 3 && !shapes::select_model(argv[2])) return 1;
   std::ifstream file(argv[1]);
   tuning.assign(std::istreambuf_iterator<char>(file), {});
   int sms;

@@ -119,12 +119,11 @@ void norm(const Tensor& x, const Tensor& w, const Tensor& out, double eps, const
             reinterpret_cast<const Values8*>(bf(x)), reinterpret_cast<const Values8*>(bf(w)),
             reinterpret_cast<Values8*>(bf(out)), x.stride(0) / 8, out.stride(0) / 8, eps);
       };
-      switch (width) {
 #include "rms.inc"
-        default:
-          rms_vectors<<<x.size(0), width / 8, 0, stream(x)>>>(
-              reinterpret_cast<const Values8*>(bf(x)), reinterpret_cast<const Values8*>(bf(w)),
-              reinterpret_cast<Values8*>(bf(out)), width, x.stride(0) / 8, out.stride(0) / 8, eps);
+      {
+        rms_vectors<<<x.size(0), width / 8, 0, stream(x)>>>(
+            reinterpret_cast<const Values8*>(bf(x)), reinterpret_cast<const Values8*>(bf(w)),
+            reinterpret_cast<Values8*>(bf(out)), width, x.stride(0) / 8, out.stride(0) / 8, eps);
       }
       C10_CUDA_KERNEL_LAUNCH_CHECK();
       return;

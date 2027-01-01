@@ -109,7 +109,7 @@ at::Tensor apply_nvfp4_marlin(const at::Tensor& input, const Nvfp4MarlinWeights&
     // CTAs. Native BF16 inference uses Marlin's ordered FP32 reduction
     // through the existing scratch buffer, rounding only the final sum.
 #ifdef QVAC_GRID_NATIVE_MOE_CUDA
-    const bool atomic = pn < native_shapes::marlin_max_n_exclusive && pk >= native_shapes::marlin_min_k &&
+    const bool atomic = pn < native_shapes::thresholds().marlin_max_n_exclusive && pk >= native_shapes::thresholds().marlin_min_k &&
                         input.scalar_type() == at::kHalf;
 #else
     const bool atomic = pn < 2048 && pk >= 2048 && (major >= 9 || input.scalar_type() == at::kHalf);
@@ -128,7 +128,7 @@ at::Tensor apply_nvfp4_marlin(const at::Tensor& input, const Nvfp4MarlinWeights&
 #ifdef QVAC_GRID_NATIVE_MOE_CUDA
       // Keep the 16-row K partition on partial wide BF16 tiles. Each
       // launch writes its own output slice and reuses the same workspace.
-      if (pn >= native_shapes::marlin_max_n_exclusive && pk >= native_shapes::marlin_min_k &&
+      if (pn >= native_shapes::thresholds().marlin_max_n_exclusive && pk >= native_shapes::thresholds().marlin_min_k &&
           input.scalar_type() == at::kBFloat16 && rows < nvfp4_marlin_tile_rows)
         rows = std::min<int64_t>(rows, 16);
 #endif

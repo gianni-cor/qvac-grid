@@ -1,4 +1,6 @@
 {
+  "architectures": ["DeepseekV4ForCausalLM", "DeepseekV4ForCausalLMDSpark", "DeepseekV41ForCausalLM"],
+  "vector_reduce": {"top_k": 6, "packed": true, "indexed": true},
   "deep_gemm": "deep_gemm_deepseek.json",
   "routing": {"top_k": 6, "min_slots": 33, "slots": 4096, "experts": 64, "wide_slots": 2048, "wide_experts": 256},
   "rms_striped": [

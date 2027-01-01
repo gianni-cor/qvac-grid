@@ -294,9 +294,11 @@ threshold and narrow Marlin limits.
 | [Qwen](sm90/models/qwen.json) | GDN prefill and shifted RMSNorm width ranges |
 
 To add a model using existing operators, create `models/<model>.json` and
-list its filename in `profiles`. Specify only the operators it
-needs. Selection uses operand shapes and layout. The profile filename is
-never sent to the serving process.
+list its filename in `profiles`. Set `architectures` to a nonempty array
+of architecture names from the model registry. Each name belongs to one
+profile. The rank worker selects that profile before starting the scheduler.
+Profiles may use the same shapes with different settings, even when compiled
+into the same binary. A worker rejects architectures omitted from the build.
 
 ### Device tuning
 
@@ -323,22 +325,25 @@ those defaults. Builds without shape overrides generate no extra device
 lookups. If no shape matches, the operator can use its existing general
 implementation only within its supported domain. Unsupported layouts
 are rejected. Each override must reference a selector in its own model
-profile. Models sharing a selector also share its tuning at runtime. Define
-each override once per device and shape. Overlapping prefixes at equal SM
-counts are rejected for shape tuning and for otherwise identical Humming
-selectors.
+profile. Define each override once per device, model and shape. Overlapping
+prefixes at equal SM counts are rejected for shape tuning and for otherwise
+identical Humming selectors within one model.
 
 The selector families below accept device settings, as does `ordered_mla`
 (keyed by `heads`, `latent_dim`, `width`). `kv_page` defines a template layout
-and has no device settings. Keep layout declarations, DeepGEMM recipes,
-striped reductions and projection templates in `models/`.
+and has no device settings. Keep layout declarations and DeepGEMM recipes
+in `models/`. Both the model file and device override may contain a
+`thresholds` object with any subset of `norm_thread_boundaries`,
+`mhc_vector_min_rows`, `marlin_min_k`, `marlin_max_n_exclusive` and
+`marlin_min_slices`. The remaining values come from the model or target
+defaults. Changes to reduction order require numerical validation.
 
 ### Selecting variants
 
 The following families accept an object or an array of objects. Entries
 can also live in separate profiles. Exact matches take precedence over an
-entry that omits an optional key. Identical entries are shared. Conflicting
-entries with the same selector fail configuration.
+entry that omits an optional key. Duplicate selectors within a profile,
+unknown fields and invalid template settings fail configuration.
 
 | Family | Required selector | Optional selector | SM90 implementation |
 |---|---|---|---|
@@ -348,6 +353,11 @@ entries with the same selector fail configuration.
 | `kv_page` | `head_dim`, `rotary_dim`, `scale_group` | | The FP8 prefix must contain whole scale groups and end on a BF16 boundary. |
 | `pool` | | `pool_size` | Width 128, 64 tokens per page. The ordered selector supports 512 pools and at most 2²⁰ score columns. |
 | `ordered_bf16` | `input_width`, `output_width` | | Under the no-split-K cuBLASLt policy, pad BF16 matrices with `min_input_rows <= rows < min_rows` up to `min_rows`. Router and index projections exclude single vectors. The qualified MLA output projection includes them. |
+| `vector_reduce` | `top_k` | | Boolean `packed` and `indexed` select the aligned vector kernel for each layout. |
+| `rms_striped` | `width` | | `threads` is 32 or 64. Each thread handles whole eight-element vectors. |
+| `mix4_striped` | `width` | | `splits`, `prefetch_splits`, `prefetch_rows` and `steps` select the residual mixing kernels. Staged data and split tiles must fit shared memory. |
+| `shifted_rms` | `min_exclusive` | | `max_width` sets the inclusive upper bound. |
+| `hc_columns`, `hc_tensor` | `width` | | Split lists and launch thresholds can be tuned per device. |
 | `routing` | `top_k` | `local_experts` | Bounds count route slots, equal to token rows times top-k. Narrow and wide permutation kernels have separate capacities. |
 | `mhc_prenorm` | `width` | | Optional fixed `splits` count for the unfused pre-norm projection across eager and graph batches. |
 | `mhc` | `width` | | `ffn_rows` limits GLM FFN fusion. `fused_rows` limits shared fusion. `switch_rows` selects the split count. |
@@ -358,6 +368,7 @@ policy.
 
 ```json
 {
+  "architectures": ["ExampleForCausalLM"],
   "kda": [
     {"head_dim": 128, "chunk_tokens": 64, "min_packed_tokens": 8, "max_tokens": 4096, "graph_max_seqs": 128},
     {"head_dim": 128, "heads": 12, "chunk_tokens": 32, "min_packed_tokens": 8, "max_tokens": 4096, "graph_max_seqs": 96}
@@ -381,13 +392,15 @@ eight and fit the 6144-element tile.
 - `hc_tensor` and `hc_columns` use the hidden width before concatenating four
   residual streams. The tensor path uses 1024-element stripes and the column
   path requires an integral number of 256-element blocks per split. Each width
-  has one projection policy. Reuse an existing entry for an identical shape.
+  has one projection policy per model.
 - Each profile builds independently. Select one or more files listed in
   `profiles` with the CMake cache variable `QVAC_GRID_NATIVE_PROFILES`.
   Unselected model files are never read by the generator. Shared templates
   are instantiated once for each distinct argument tuple.
 - `hc_columns` generates every adaptive mHC prenorm split reachable for
-  its width and the target SM counts. `hc_tensor` uses its `tf32_splits`.
+  its width and the target SM counts. Fixed `mhc_prenorm` splits are
+  compiled separately and must be listed in the matching `hc_columns`
+  entry for the same model and device. `hc_tensor` uses its `tf32_splits`.
 - `deep_gemm` references a shape recipe such as
   [DeepSeek](sm90/models/deep_gemm_deepseek.json) or [GLM](sm90/models/deep_gemm_glm.json).
   For each dense `fp8_block32` pair of `n` and `k`, the generator enumerates
@@ -403,7 +416,9 @@ eight and fit the 6144-element tile.
   `quant_method`, `top_k`, `experts`, and the compiled `n` and `k`. Optional
   `pad_n` and `pad_k` are subtracted for matching. `ordered_stream_k` selects
   slice-ordered reduction. Keep the tile configurations, bounds and input
-  quantization intervals together. The generator assigns launch indices.
+  quantization intervals together. Each plan keeps its launch indices and
+  scheduling bounds. CMake compiles each distinct GEMM specialization once
+  across all plans, including plans for different devices.
 - For a new architecture, supply `kernels/native/<target>/build.cmake` and
   matching specs. Set `target` in `native.json` to that directory name.
   The generator loads `kernels/native/<target>/specializations.py` for

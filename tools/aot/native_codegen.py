@@ -20,7 +20,24 @@ def read_spec(directory, name):
     path = directory / name
     if not path.resolve().is_relative_to(directory.resolve()):
         raise ValueError(f"spec outside {directory}: {name!r}")
-    value = json.loads(path.read_text())
+
+    def unique(pairs):
+        result = {}
+        for key, item in pairs:
+            if key in result:
+                raise ValueError(f"{path}: duplicate field {key!r}")
+            result[key] = item
+        return result
+
+    value = json.loads(path.read_text(), object_pairs_hook=unique)
     if not isinstance(value, dict):
         raise ValueError(f"expected an object in {path}")
     return value
+
+
+def check_fields(label, obj, allowed):
+    if not isinstance(obj, dict):
+        raise ValueError(f"{label} must be an object")
+    unknown = obj.keys() - set(allowed)
+    if unknown:
+        raise ValueError(f"unknown {label} fields {sorted(unknown)}")

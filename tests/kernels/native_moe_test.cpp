@@ -1,3 +1,4 @@
+#include "qvac_grid/layers/hyperconnection/mhc_splits.h"
 #include "qvac_grid/kernels/native_gdn.h"
 #include "qvac_grid/kernels/autotune_table.h"
 #include "qvac_grid/layers/attention/kda_kernel_dispatcher.h"
@@ -161,13 +162,14 @@ void compare(const char* label, const Tensor& actual, const Tensor& ref, double 
 }  // namespace
 
 int main(int argc, char** argv) try {
-  if (!qvac_grid::native_shapes::kda(128, 2) ||
-      !qvac_grid::native_shapes::projection(20480) ||
-      !qvac_grid::native_shapes::gdn(128, 16)) {
-    std::cout << "QVAC_GRID_TEST_SKIPPED: combined KDA, HC and GDN profiles required\n";
+  namespace shapes = qvac_grid::native_shapes;
+  const bool glm = shapes::kda(128, 2) && shapes::mhc_prenorm(4096) && shapes::pool(4);
+  const bool deepseek = shapes::projection(20480) && shapes::indexer(32, 128);
+  if (argc == 2 && !glm) {
+    std::cout << "QVAC_GRID_TEST_SKIPPED: GLM projection profile required\n";
     return 0;
   }
-  check_linked_gdn_prefill();
+  if (shapes::gdn(128, 16)) check_linked_gdn_prefill();
   using namespace qvac_grid::native_moe;
   at::manual_seed(7);
   const auto f = at::TensorOptions().device(at::kCUDA).dtype(at::kFloat);
@@ -255,6 +257,7 @@ int main(int argc, char** argv) try {
     compare("indexed", out, (gathered.to(at::kFloat) * (masked * 2.5f)).sum(1).to(at::kBFloat16), 0.03125);
   }
   for (int h : {4096, 5120}) {
+    if (!qvac_grid::native_shapes::mhc(h)) continue;
     const int n = h == 5120 ? 129 : 7, splits = 4;
     auto x = at::randn({n, h}, b), r = at::randn({n, 4, h}, b);
     auto p = at::rand({n, 4}, f), c = at::rand({n, 4, 4}, f);
@@ -424,7 +427,7 @@ int main(int argc, char** argv) try {
     compare("draft_sample", chosen[1], candidates[1].select(1, 8));
     compare("draft_prob", prob.sum(-1), at::ones({2, 7}, f));
   }
-  {
+  if (glm) {
     auto i32 = f.dtype(at::kInt), i64 = f.dtype(at::kLong);
     auto pages = at::tensor({4, 5, 6, 7, 8, 9, 10, 11}, i32).view({2, 4});
     auto offsets = at::tensor({0, 1}, i32), sizes = at::ones({2}, i32);
@@ -558,7 +561,7 @@ int main(int argc, char** argv) try {
                   "in-place query RoPE rounding or stride mismatch");
     }
   }
-  {
+  if (glm) {
     const int n = 8, h = 2, d = 128;
     auto i32 = f.dtype(at::kInt), i64 = f.dtype(at::kLong);
     auto seq = at::tensor({0, n}, i32), slots = at::ones({1}, i32), rows = at::zeros({1}, i32);
@@ -713,7 +716,7 @@ int main(int argc, char** argv) try {
     auto g = at::sigmoid(at::sign(dot) * at::sqrt(at::clamp_min(at::abs(dot), 1.e-6)));
     compare("engram_gate", gated[0], (xf + g * kv.narrow(1, 4, 1))[0].to(at::kBFloat16), 0.016);
   }
-  {
+  if (deepseek) {
     auto i32 = f.dtype(at::kInt), i64 = f.dtype(at::kLong), u = f.dtype(at::kByte);
     auto tbl = at::arange(16, i32).view({2, 8}), map = at::arange(16, i64) * 3;
     auto slot = at::ones({1}, i64), lens = at::tensor({3}, i32), out = at::empty({1, 4}, i32);
@@ -943,21 +946,14 @@ int main(int argc, char** argv) try {
     auto& gemm = kernels.deep_gemm();
     auto r = at::randn({8, 16384}, b) * 0.1;
     auto fn = at::randn({24, 16384}, f) * 0.1;
-    for (auto split : {2, 8, 33, 64}) {
+    const auto fixed = qvac_grid::native_shapes::mhc_prenorm(4096)->splits;
+    for (auto split : {fixed, int(qvac_grid::mhc_pre_num_splits(r.size(0), r.size(1), gemm.num_sms()))}) {
       auto hc = gemm.hc_prenorm(r, fn, split);
       compare("DeepGEMM HC dot", hc.dot.sum(0), at::mm(r.to(at::kFloat), fn.t()), 0.02);
       compare("DeepGEMM HC square", hc.square_sum.sum(0), r.to(at::kFloat).square().sum(1), 0.02);
     }
-    for (auto split : {8, 16}) {
-      auto input = at::randn({129, 20480}, b) * 0.1;
-      auto weights = at::randn({24, 20480}, f) * 0.1;
-      auto high = at::bitwise_and(weights.view(at::kInt), -8192).view(at::kFloat);
-      auto hi = gemm.hc_prenorm(input, high, split);
-      auto lo = gemm.hc_prenorm(input, weights - high, split);
-      compare("DeepSeek compensated HC dot", (hi.dot + lo.dot).sum(0),
-              at::mm(input.to(at::kFloat), weights.t()), 0.0001);
-      compare("DeepSeek HC square", hi.square_sum.sum(0), input.to(at::kFloat).square().sum(1), 0.002);
-    }
+  }
+  if (deepseek) {
     for (int split : {16, 64}) {
       auto input = at::randn({129, 20480}, b) * 0.1;
       auto weights = at::randn({24, 20480}, f) * 0.1;
@@ -1004,21 +1000,8 @@ int main(int argc, char** argv) try {
                     "HC decode stats mismatch for rows=", rows, ", split=", split);
       }
     }
-    // Exercise every kernel selected at startup for the full-width DeepSeek
-    // shared expert projections as well as a representative attention GEMM.
-    gemm.set_fp8_precompile(qvac_grid::deep_gemm_precompile_m_list(8192, false));
-    for (auto [n, k] : {std::pair{1280, 5120}, std::pair{4608, 5120}, std::pair{5120, 2304}}) {
-      auto rhs = (at::randn({n, k}, b) * 0.1).to(at::kFloat8_e4m3fn);
-      for (int rows : {16, 128, 512}) {
-        auto lhs = (at::randn({rows, k}, b) * 0.1).to(at::kFloat8_e4m3fn);
-        auto y = gemm.fp8_gemm(lhs, at::ones({k / 32, rows}, f).t(), rhs,
-                               at::ones({n / 32, k / 32}, f), 32);
-        auto ref = at::mm(lhs.to(at::kFloat), rhs.to(at::kFloat).t()).to(at::kBFloat16);
-        compare("DeepGEMM FP8", y, ref, 0.03125);
-      }
-    }
   }
-  {
+  if (glm) {
     // Force a partial tile, two empty sequences and a non-aligned start.
     // The short reference calls use the FP32 token-by-token recurrence.
     constexpr int n = 355, h = 2, d = 128;
@@ -1076,7 +1059,7 @@ int main(int argc, char** argv) try {
   }
   // Compare the short-grid projections and async residual loads with
   // identical rows in a larger grid. Preserve FP32 sums and BF16 outputs.
-  for (int splits : {4, 8, 64}) {
+  if (glm) for (int splits : {4, 8, 64}) {
     constexpr int n = 137, h = 4096;
     auto r = at::randn({n, 4, h}, b), w = at::randn({h}, b);
     auto dot = at::randn({splits, n, 24}, f), sq = at::rand({splits, n}, f) * 256;

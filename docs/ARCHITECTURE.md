@@ -154,9 +154,11 @@ The [model profiles](../kernels/specs/README.md#experimental-native-cuda)
 describe supported shapes and tuning for each operator. The generator combines
 them into one registry per target. Each target has architecture defaults in
 `native.json`, model profiles in `models/` and optional device tuning in
-`devices/<device>/`. A device override matches the CUDA name prefix, SM count
-and a shape defined by the corresponding model profile. Untuned shapes keep
-their architecture policy. Humming requires an explicit matching plan.
+`devices/<device>/`. Each rank worker binds its registry architecture to one
+compiled profile before scheduler startup. A device override matches the
+CUDA name prefix, SM count and a selector within that profile. Untuned
+shapes keep their model defaults. Humming requires an explicit matching
+plan for that model and device.
 The generated `native_shapes.h` supplies the same dimensions and split
 policies to the C++ model code and CUDA launchers. Projection, reduction and Engram kernels specialize on width at
 compile time. At runtime the launchers match actual dimensions, row counts,

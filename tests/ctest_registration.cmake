@@ -75,13 +75,13 @@ endfunction()
 
 if(TARGET qvac_grid_native_humming_test)
   qvac_grid_ctest(qvac_grid_native_humming_test GPUS 1 TIMEOUT 120
-    LABELS gpu kernels deepseek moe
+    LABELS gpu kernels deepseek glm5_next moe
     ENV CUDA_DISABLE_PTX_JIT=1 CUDA_CACHE_DISABLE=1 QVAC_GRID_TRITON_COMPILE_PYTHON=/nonexistent)
   set_tests_properties(qvac_grid_native_humming_test PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
 qvac_grid_ctest(qvac_grid_native_moe_test GPUS 1 TIMEOUT 90
-  LABELS gpu kernels deepseek glm5_next
+  LABELS gpu kernels deepseek glm5_next qwen
   ENV CUDA_CACHE_DISABLE=1 QVAC_GRID_TRITON_COMPILE_PYTHON=/nonexistent)
 
 qvac_grid_ctest(qvac_grid_native_moe_test NAME qvac_grid_native_glm_projections GPUS 1 TIMEOUT 90

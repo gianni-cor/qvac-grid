@@ -64,7 +64,7 @@ bool ordered_nvfp4(const Tensor& x, const Tensor& weight, const Tensor& scales,
                   const Tensor& scratch) {
   const auto m = x.size(0), k = x.size(1), n = out.size(1);
   if (x.scalar_type() != at::kBFloat16 || !x.is_contiguous() ||
-      k < native_shapes::marlin_min_k || (m > 64 && m % 64)) return false;
+      k < native_shapes::thresholds().marlin_min_k || (m > 64 && m % 64)) return false;
   const int tm = std::min<int64_t>(64, (m + 15) / 16 * 16);
   const int tn = tm == 16 ? 128 : 256, tk = tm == 16 ? 128 : 64;
   if (n % tn || k % tk) return false;
@@ -73,7 +73,7 @@ bool ordered_nvfp4(const Tensor& x, const Tensor& weight, const Tensor& scales,
   // For full row tiles in wide projections, assign each dot product to
   // one CTA. Balancing K stripes over the SM count moves the cut points
   // when a different number of rows precedes the same request.
-  const bool wide = n >= native_shapes::marlin_max_n_exclusive;
+  const bool wide = n >= native_shapes::thresholds().marlin_max_n_exclusive;
   if (wide && m > 16 && m < 64) return false;
   const int sms = locks.numel();
   const int stripe = (tiles * kt + sms - 1) / sms;
@@ -82,7 +82,7 @@ bool ordered_nvfp4(const Tensor& x, const Tensor& weight, const Tensor& scales,
   // Irregular stripes can straddle two columns and need regular Marlin.
   int slices = 1;
   if (!wide || m <= 16) {
-    if (kt % stripe || kt / stripe < (wide ? 2 : native_shapes::marlin_min_slices)) return false;
+    if (kt % stripe || kt / stripe < (wide ? 2 : native_shapes::thresholds().marlin_min_slices)) return false;
     slices = kt / stripe;
   }
   const c10::cuda::CUDAGuard guard(x.device());

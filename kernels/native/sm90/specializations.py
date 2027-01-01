@@ -5,10 +5,19 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from native_codegen import positive, read_spec, write
+from native_codegen import check_fields, positive, read_spec, write
 
 
 def validate(rows):
+    for r in rows("mix4_striped"):
+        # mix4 stages four residuals and a weight row in BF16, the
+        # 25-column split tile, squares and reduction scratch in FP32.
+        for prefetch, key in ((False, "splits"), (True, "prefetch_splits")):
+            for parts in r[key]:
+                staged = 10 * positive(r["width"]) if prefetch else 16
+                shared = staged + 4 * (25 * positive(parts) + 1024 + 24 + 4 + 8)
+                if shared > 232448:
+                    raise ValueError(f"mix4_striped exceeds SM90 shared memory: {shared} bytes")
     for r in rows("gdn"):
         if r["head_dim"] != 128 or r["min_value_heads"] < 17:
             raise ValueError("incompatible gdn SM90 prefill tile")
@@ -64,6 +73,8 @@ def generate_deep_gemm(devices, profiles, rows, root, output, cxx):
                 if split > row["width"] * 4 // 64:
                     raise ValueError("invalid TF32 projection split")
                 requests.add(("prenorm", sms, split, 4 * row["width"]))
+        for row in rows("mhc_prenorm"):
+            requests.add(("prenorm", sms, positive(row["splits"]), 4 * row["width"]))
         for row in columns:
             requests.add(("prenorm", sms, 0, 4 * row["width"]))
 
@@ -76,12 +87,14 @@ def generate_deep_gemm(devices, profiles, rows, root, output, cxx):
         for device in devices:
             sms = positive(device["sms"])
             for shape in recipe.get("fp8_block32", []):
+                check_fields("fp8_block32", shape, ("n", "k"))
                 n, k = positive(shape["n"]), positive(shape["k"])
                 if n % 8 or k % 32 or sms % 2:
                     raise ValueError("invalid SM90 block-32 GEMM dimensions or SM count")
                 requests.add(("fp8", sms, n, k))
             if "mqa" in recipe:
                 mqa = recipe["mqa"]
+                check_fields("mqa", mqa, ("heads", "exact_schedule_rows"))
                 exact = positive(mqa["exact_schedule_rows"])
                 if exact % 32 or not mqa["heads"]:
                     raise ValueError("invalid SM90 MQA schedule interval or head list")

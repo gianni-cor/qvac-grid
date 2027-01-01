@@ -1,6 +1,8 @@
 #include "qvac_grid/layers/moe/native_humming.h"
 #include "qvac_grid/utils/json.h"
 
+#include "native_shapes.h"
+
 #include <stdexcept>
 #include <string>
 
@@ -31,6 +33,7 @@ json::Value native_plan(const std::string& entry_json, int sms) {
   static const auto plans = json::parse(native_tuning());
   const V* selected = nullptr;
   for (const auto& [name, candidate] : plans.object()) {
+    if (!native_shapes::matches(candidate.at("profile").integer())) continue;
     if (candidate.at("input_limit").number() != entry.at("input_limit").number() ||
         candidate.at("sms").integer() != sms ||
         !entry.at("device_name").string().starts_with(candidate.at("device_prefix").string()) ||

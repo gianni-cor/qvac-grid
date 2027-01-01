@@ -254,7 +254,7 @@ void mhc_post(const Tensor& x, const Tensor& r, const Tensor& post, const Tensor
               combine.numel() == n * 16 && out.sizes() == r.sizes());
   if (!n) return;
   const auto* policy = native_shapes::mhc(h);
-  const int vector_rows = policy ? policy->vector_min_rows : native_shapes::mhc_vector_min_rows;
+  const int vector_rows = policy ? policy->vector_min_rows : native_shapes::thresholds().mhc_vector_min_rows;
   if (n >= vector_rows && h % 8 == 0 && aligned8(x) && aligned8(r) && aligned8(out)) {
     post_vectors<<<n * ((h + 1023) / 1024), 128, 0, stream(r)>>>(
         reinterpret_cast<const Values8*>(bf(x)), reinterpret_cast<const Values8*>(bf(r)),

@@ -28,7 +28,7 @@ __global__ void weighted_rows(const BF* down, const int* routes, const float* we
 }
 
 // Keep all 16-byte pieces of a routed row close in launch order. This
-// matters when sampling six unrelated rows from a large packed tensor.
+// matters when sampling unrelated rows from a large packed tensor.
 
 template <bool Packed, bool Shared, int K>
 __global__ void weighted_vectors(const Values8* down, const int* routes, const float* weights,
@@ -73,15 +73,17 @@ void reduce_experts(const Tensor& down, const Tensor& routes, const Tensor& weig
   if (!out.numel()) return;
   const dim3 grid(out.size(0), (out.size(1) + 255) / 256);
   auto launch = [&]<bool P, bool S>() {
-    if ((routes.size(1) == 6 || (P && routes.size(1) == 8)) &&
+    const auto* policy = native_shapes::vector_reduce(routes.size(1));
+    if (policy && (P ? policy->packed : policy->indexed) &&
         out.size(1) % 8 == 0 && aligned8(down) && aligned8(out) &&
         (!S || aligned8(shared))) {
       const auto stride = out.size(1) / 8;
-      auto reduce = routes.size(1) == 6 ? weighted_vectors<P, S, 6> : weighted_vectors<P, S, 8>;
-      reduce<<<out.size(0) * ((stride + 127) / 128), 128, 0, stream(out)>>>(
-          reinterpret_cast<const Values8*>(bf(down)), routes.data_ptr<int>(), weights.data_ptr<float>(),
-          reinterpret_cast<Values8*>(bf(out)), S ? reinterpret_cast<const Values8*>(bf(shared)) : nullptr,
-          scale, stride, down.numel() / out.size(1));
+      native_shapes::dispatch_vector_reduce(routes.size(1), [&]<int K>() {
+        weighted_vectors<P, S, K><<<out.size(0) * ((stride + 127) / 128), 128, 0, stream(out)>>>(
+            reinterpret_cast<const Values8*>(bf(down)), routes.data_ptr<int>(), weights.data_ptr<float>(),
+            reinterpret_cast<Values8*>(bf(out)), S ? reinterpret_cast<const Values8*>(bf(shared)) : nullptr,
+            scale, stride, down.numel() / out.size(1));
+      });
       return;
     }
     weighted_rows<P, S><<<grid, 256, 0, stream(out)>>>(

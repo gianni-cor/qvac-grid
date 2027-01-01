@@ -8,7 +8,7 @@ import re
 import struct
 import sys
 
-from native_codegen import positive, read_spec, write
+from native_codegen import check_fields, positive, read_spec, write
 
 
 @lru_cache(maxsize=None)
@@ -27,7 +27,7 @@ def load_backend(target):
 
 
 # Only tuning fields of registered shapes can vary by device. New layouts
-# and template arguments belong to the architecture's model profiles.
+# belong to the architecture's model profiles.
 SELECTORS = {
     "gdn": ("head_dim", "key_heads"),
     "kda": ("head_dim", "heads"),
@@ -38,7 +38,18 @@ SELECTORS = {
     "routing": ("top_k", "local_experts"),
     "mhc_prenorm": ("width",),
     "mhc": ("width",),
+    "vector_reduce": ("top_k",),
+    "rms_striped": ("width",),
+    "mix4_striped": ("width",),
+    "hc_tensor": ("width",),
+    "hc_columns": ("width",),
+    "shifted_rms": ("min_exclusive",),
+    "thresholds": (),
 }
+
+
+THRESHOLDS = ("mhc_vector_min_rows", "marlin_min_k", "marlin_max_n_exclusive",
+              "marlin_min_slices", "norm_thread_boundaries")
 
 
 def entries(profile, key):
@@ -61,6 +72,7 @@ def collect(profiles):
 
 
 def device_profiles(root, device, profiles, registered):
+    check_fields("device", device, ("device_prefix", "sms", "overrides", "plans"))
     prefix = device["device_prefix"]
     positive(device["sms"])
     if not isinstance(prefix, str) or not prefix:
@@ -80,7 +92,7 @@ def device_profiles(root, device, profiles, registered):
             unknown = override.keys() - SELECTORS.keys() - {"humming"}
             if unknown:
                 raise ValueError(f"{filename}: unsupported device settings {sorted(unknown)}")
-            overrides[path.name] = (directory, override, profiles[path.name])
+            overrides[path.name] = (directory, override, registered.index(path.name) + 1)
 
     # Iterate in profile order so a filtered build keeps its usual launch indices.
     for name in profiles:
@@ -91,6 +103,7 @@ def device_profiles(root, device, profiles, registered):
 def generate(root, output, cxx="c++", *selected):
     spec = read_spec(root, "native.json")
     backend = load_backend(spec["target"])
+    check_fields("native", spec, ("target", "profiles", "devices", *THRESHOLDS))
     output.mkdir(parents=True, exist_ok=True)
     names = selected or spec["profiles"]
     if not names or len(set(names)) != len(names) or any(
@@ -98,26 +111,48 @@ def generate(root, output, cxx="c++", *selected):
         raise ValueError(f"expected distinct profiles from native.json, got {names!r}")
     models = root / "models"
     profiles = {name: read_spec(models, name) for name in names}
+    defaults = {k: spec[k] for k in THRESHOLDS}
+    architectures = {}
+    indexed = {}
     for name, profile in profiles.items():
-        if "humming" in profile:
-            raise ValueError(f"{name}: Humming plans belong in a device override")
-    rows = collect(profiles.values())
+        check_fields(name, profile, (*SELECTORS, "architectures", "deep_gemm", "kv_page"))
+        ident = spec["profiles"].index(name) + 1
+        indexed[ident] = profile
+        aliases = profile.get("architectures")
+        if not isinstance(aliases, list) or not aliases:
+            raise ValueError(f"{name}: expected nonempty architectures")
+        for alias in aliases:
+            if not isinstance(alias, str) or not alias or alias in architectures:
+                raise ValueError(f"{name}: invalid or duplicate architecture {alias!r}")
+            architectures[alias] = ident
+        if "thresholds" in profile:
+            check_fields("thresholds", profile["thresholds"], THRESHOLDS)
+        profile["thresholds"] = defaults | profile.get("thresholds", {})
+        for row in entries(profile, "ordered_bf16"):
+            # Existing profiles keep the original single-vector GEMV.
+            row.setdefault("min_input_rows", 2)
     devices = spec.get("devices", [])
     targets = [(d, list(device_profiles(root, d, profiles, spec["profiles"]))) for d in devices]
-    tuning = device_tuning(targets)
-    generate_shapes(spec, rows, output, tuning, backend)
-    generate_rms(rows("rms_striped"), output)
-    generate_mix(rows("mix4_striped"), output)
+    tuning = device_tuning(targets, indexed)
+    patched = [{family: list(changes.values())}
+               for _, _, policies in tuning for family, changes in policies.items()]
+    rows = collect([*profiles.values(), *patched])
+    cases = policy_cases(indexed, tuning)
+    generate_shapes(architectures, rows, output, tuning, cases)
+    backend.validate(rows)
+    generate_rms(cases("rms_striped"), output)
+    generate_mix(cases("mix4_striped"), output)
     generate_humming(targets, output)
     backend.generate_deep_gemm(devices, profiles.values(), rows, models, output, cxx)
 
 
-def device_tuning(targets):
+def device_tuning(targets, profiles):
     """Match partial overrides against their own model before merging registries."""
     tuning = []
     for device, overrides in targets:
         changes = {}
-        for directory, override, model in overrides:
+        for directory, override, ident in overrides:
+            model = profiles[ident]
             for family, keys in SELECTORS.items():
                 for patch in entries(override, family):
                     key = tuple(patch.get(k) for k in keys)
@@ -126,9 +161,9 @@ def device_tuning(targets):
                     if base is None or any(k in patch and type(patch[k]) is not int for k in keys):
                         raise ValueError(f"{directory}: unknown {family} selector {key}")
                     policies = changes.setdefault(family, {})
-                    if key in policies:
+                    if (ident, key) in policies:
                         raise ValueError(f"duplicate device {family} selector {key}")
-                    policies[key] = base | patch
+                    policies[ident, key] = base | patch
         if not changes:
             continue
         prefix, sms = device["device_prefix"], device["sms"]
@@ -139,72 +174,106 @@ def device_tuning(targets):
     return tuning
 
 
-def generate_shapes(spec, base_rows, output, tuning, backend):
-    def rows(family):
-        return base_rows(family) + [row for _, _, changes in tuning
-                                   for row in changes.get(family, {}).values()]
+def policy_cases(profiles, tuning):
+    """Build mutually exclusive model/device guards, including for template dispatch."""
+    variants = {}
+    for ident, model in profiles.items():
+        base = {}
+        for family, keys in SELECTORS.items():
+            for row in entries(model, family):
+                key = tuple(positive(row[k]) if k in row else None for k in keys)
+                if (family, key) in base:
+                    raise ValueError(f"duplicate {family} selector {key}")
+                base[family, key] = row
+        for index, (_, _, changes) in enumerate([("", 0, {}), *tuning]):
+            effective = {pair: changes.get(pair[0], {}).get((ident, pair[1]), row)
+                         for pair, row in base.items()}
+            for (family, key), row in effective.items():
+                if family == "mhc_prenorm" and row.get("splits") not in effective.get(
+                        ("hc_columns", key), {}).get("splits", []):
+                    raise ValueError("fixed mHC prenorm requires a matching column split")
+                if family == "hc_tensor" and ("hc_columns", key) in base:
+                    raise ValueError(f"duplicate projection width {key}")
+                if index and row == base[family, key]:
+                    continue
+                guard = f"::qvac_grid::native_shapes::matches({ident})"
+                if index:
+                    guard += f" && ::qvac_grid::native_shapes::device_matches({index})"
+                else:
+                    for i, (_, _, patches) in enumerate(tuning, 1):
+                        if patches.get(family, {}).get((ident, key), row) != row:
+                            guard += f" && !::qvac_grid::native_shapes::device_matches({i})"
+                variants.setdefault(family, []).append((guard, row))
+        for row in entries(model, "kv_page"):
+            variants.setdefault("kv_page", []).append((f"matches({ident})", row))
+    return lambda family: variants.get(family, [])
 
-    backend.validate(rows)
-    lines = ["#pragma once", "namespace qvac_grid::native_shapes {"]
+
+def generate_shapes(architectures, rows, output, tuning, cases):
+    lines = ["#pragma once", "#include <string_view>", "#include <type_traits>",
+             "namespace qvac_grid::native_shapes {",
+             "// The rank worker binds once, before creating any scheduler threads.",
+             "// Standalone kernel probes can enumerate the entire build.",
+             "inline int active_model = 0;",
+             "inline bool select_model(std::string_view architecture) {"]
+    for alias, ident in architectures.items():
+        lines.append(f"  if (architecture == {json.dumps(alias)}) {{ active_model = {ident}; return true; }}")
+    lines += ["  return false;", "}",
+              "inline constexpr bool matches(int id) {",
+              "  return std::is_constant_evaluated() || !active_model || active_model == id;", "}"]
 
     if tuning:
-        lines[1:1] = ["#include <string_view>", "#include <type_traits>"]
         lines += ["#define QVAC_GRID_NATIVE_DEVICE_TUNING 1",
                   "int current_device_policy();",
                   "inline constexpr int device_policy(std::string_view name, int sms) {"]
         for index, (prefix, sms, _) in enumerate(tuning, 1):
             lines.append(f"  if (sms == {sms} && name.starts_with({json.dumps(prefix)})) return {index};")
-        lines += ["  return 0;", "}"]
+        lines += ["  return 0;", "}",
+                  "inline constexpr bool device_matches(int id) {",
+                  "  return !std::is_constant_evaluated() && current_device_policy() == id;", "}"]
 
-    # Emit exact matches before a shape's optional wildcard. Equal entries
-    # shared by profiles were coalesced by rows(). Never use profile order
-    # to resolve conflicting policies.
     def selector(family, fields, optional=None):
         keys = SELECTORS[family]
         name = "".join(word.title() for word in family.split("_"))
         args = ", ".join("long long " + k for k in keys)
         lines.append(f"struct {name} {{ int {', '.join(fields)}; }};")
-        cases = {}
-        for row in base_rows(family):
-            key = tuple(positive(row[k]) if k != optional or k in row else None for k in keys)
-            if key in cases:
-                raise ValueError(f"duplicate {family} selector {key}")
-            cases[key] = ", ".join(str(positive(row[k])) for k in fields)
         body = []
-        fallback = "nullptr"
-        for i, (key, values) in enumerate(sorted(cases.items(), key=lambda item: None in item[0])):
-            test = " && ".join(f"{k} == {v}" for k, v in zip(keys, key) if v is not None)
-            lines.append(f"inline constexpr {name} {family}_{i}{{{values}}};")
-            for index, (_, _, changes) in enumerate(tuning, 1):
-                override = changes.get(family, {}).get(key)
-                if override is None:
-                    continue
-                unknown = override.keys() - set(keys) - set(fields)
-                if unknown:
-                    raise ValueError(f"unknown {family} fields {sorted(unknown)}")
-                args_override = ", ".join(str(positive(override[k])) for k in fields)
-                label = f"{family}_{i}_device_{index}"
-                lines.append(f"inline constexpr {name} {label}{{{args_override}}};")
-                condition = f"{test} && " if test else ""
-                body.append(f"  if ({condition}!std::is_constant_evaluated() && "
-                            f"current_device_policy() == {index}) return &{label};")
-            if test:
-                body.append(f"  if ({test}) return &{family}_{i};")
+        # Exact selectors precede optional wildcards within each model.
+        ordered = sorted(cases(family), key=lambda item: optional not in item[1])
+        for i, (guard, row) in enumerate(ordered):
+            check_fields(family, row, (*keys, *fields))
+            missing = set((*keys, *fields)) - row.keys() - {optional}
+            if missing:
+                raise ValueError(f"incompatible {family} policy: missing {sorted(missing)}")
+            tests = [f"{k} == {positive(row[k])}" for k in keys if k != optional or k in row]
+            if family == "vector_reduce":
+                if any(type(row[k]) is not bool for k in fields):
+                    raise ValueError("vector_reduce layouts must be boolean")
+                values = ", ".join(json.dumps(row[k]) for k in fields)
             else:
-                fallback = f"&{family}_{i}"
-        body.append(f"  return {fallback};")
-        lines.extend([f"inline constexpr const {name}* {family}({args}) {{", *body, "}"])
+                values = ", ".join(str(positive(row[k])) for k in fields)
+            lines.append(f"inline constexpr {name} {family}_{i}{{{values}}};")
+            test = " && ".join([*tests, guard])
+            body.append(f"  if ({test}) return &{family}_{i};")
+        lines.extend([f"inline constexpr const {name}* {family}({args}) {{", *body, "  return nullptr;", "}"])
 
     def dispatch(family, keys, source=None):
         args = ", ".join("long long " + k for k in keys)
         lines.append(f"template<class F> inline bool dispatch_{family}({args}, F launch) {{")
-        variants = dict.fromkeys(tuple(positive(row[k]) for k in keys) for row in rows(source or family))
-        for key in variants:
+        variants = {}
+        for guard, row in cases(source or family):
+            key = tuple(positive(row[k]) for k in keys)
+            variants.setdefault(key, []).append(guard)
+        for key, guards in variants.items():
             test = " && ".join(f"{k} == {v}" for k, v in zip(keys, key))
+            if family == "kv_page":
+                test += " && (" + " || ".join(guards) + ")"
             params = ", ".join(map(str, key))
             lines.append(f"  if ({test}) {{ launch.template operator()<{params}>(); return true; }}")
         lines.extend(["  return false;", "}"])
 
+    selector("vector_reduce", ["packed", "indexed"])
+    dispatch("vector_reduce", ["top_k"])
     selector("gdn", ["min_value_heads", "max_prefill_chunk"], "key_heads")
     selector("kda", ["chunk_tokens", "min_packed_tokens", "max_tokens",
              "graph_max_seqs"], "heads")
@@ -212,10 +281,11 @@ def generate_shapes(spec, base_rows, output, tuning, backend):
     dispatch("kda_chunk", ["chunk_tokens"], "kda")
     selector("indexer", ["tensor_min_columns"])
     dispatch("indexer", ["heads", "head_dim"])
-    dims = sorted({row["head_dim"] for row in rows("indexer")})
-    supported = " || ".join(f"dim == {dim}" for dim in dims) or "false"
+    supported = " || ".join(f"(dim == {row['head_dim']} && {guard})"
+                            for guard, row in cases("indexer")) or "false"
     lines.append(f"inline constexpr bool index_dim(long long dim) {{ return {supported}; }}")
     for r in rows("kv_page"):
+        check_fields("kv_page", r, ("head_dim", "rotary_dim", "scale_group"))
         cols = positive(r["head_dim"]) - positive(r["rotary_dim"])
         if cols <= 0 or cols % positive(r["scale_group"]) or cols % 2:
             raise ValueError("invalid KV page layout")
@@ -225,47 +295,49 @@ def generate_shapes(spec, base_rows, output, tuning, backend):
     selector("pool", ["head_dim", "page_tokens", "ordered_pools",
              "ordered_max_columns"], "pool_size")
     intervals = []
-    for r in rows("shifted_rms"):
+    for guard, r in cases("shifted_rms"):
+        check_fields("shifted_rms", r, ("min_exclusive", "max_width"))
         lo, hi = positive(r["min_exclusive"]), positive(r["max_width"])
         if lo >= hi or hi > 64 * 8 * 12:
             raise ValueError("unsupported shifted RMS interval")
-        intervals.append(f"(width > {lo} && width <= {hi})")
+        intervals.append(f"(width > {lo} && width <= {hi} && {guard})")
     lines.append("inline constexpr bool shifted_rms(long long width) { return width % 8 == 0 && (" +
                  (" || ".join(intervals) or "false") + "); }")
 
     selector("ordered_mla", ["rows"])
+    selector("ordered_bf16", ["min_input_rows", "min_rows"])
     for r in rows("ordered_bf16"):
-        # Existing profiles keep the original single-vector GEMV.
-        first = positive(r.setdefault("min_input_rows", 2))
+        first = positive(r["min_input_rows"])
         if first >= positive(r["min_rows"]):
             raise ValueError("empty ordered BF16 padding interval")
-    selector("ordered_bf16", ["min_input_rows", "min_rows"])
     selector("routing", ["min_slots", "slots", "experts", "wide_slots", "wide_experts"], "local_experts")
+    selector("mhc_prenorm", ["splits"])
+    selector("mhc", ["ffn_rows", "fused_rows", "switch_rows", "small_splits", "splits",
+                     "post_rows", "vector_min_rows"])
     for r in rows("mhc"):
         if (not r["ffn_rows"] <= r["fused_rows"] <= 32 or r["switch_rows"] > r["fused_rows"] + 1
                 or any(r[k] not in (4, 8) for k in ("small_splits", "splits"))):
             raise ValueError("unsupported fused mHC policy")
-    for r in rows("mhc_prenorm"):
-        if not any(c["width"] == r["width"] and r["splits"] in c["splits"] for c in rows("hc_columns")):
-            raise ValueError("fixed mHC prenorm requires a matching column split")
-    selector("mhc_prenorm", ["splits"])
-    selector("mhc", ["ffn_rows", "fused_rows", "switch_rows", "small_splits", "splits",
-                                 "post_rows", "vector_min_rows"])
-    for key in ("mhc_vector_min_rows", "marlin_min_k", "marlin_max_n_exclusive", "marlin_min_slices"):
-        lines.append(f"inline constexpr int {key} = {positive(spec[key])};")
-    widths = list(map(positive, spec["norm_thread_boundaries"]))
-    if len(widths) != 3 or widths != sorted(set(widths)):
-        raise ValueError("invalid normalization thread boundaries")
-    lines.append("inline constexpr int norm_threads(int width) { return " +
-                 "".join(f"width <= {w} ? {t} : " for w, t in zip(widths, (32, 64, 128))) + "256; }")
+    lines += ["struct Thresholds {",
+              "  int mhc_vector_min_rows, marlin_min_k, marlin_max_n_exclusive, marlin_min_slices;",
+              "  int boundaries[3];", "};", "inline constexpr Thresholds thresholds() {"]
+    for guard, row in cases("thresholds"):
+        check_fields("thresholds", row, THRESHOLDS)
+        widths = list(map(positive, row["norm_thread_boundaries"]))
+        if len(widths) != 3 or widths != sorted(set(widths)):
+            raise ValueError("invalid normalization thread boundaries")
+        values = ", ".join(str(positive(row[k])) for k in THRESHOLDS[:-1])
+        lines.append(f"  if ({guard}) return {{{values}, {{{', '.join(map(str, widths))}}}}};")
+    lines += ["  return {};", "}", "inline constexpr int norm_threads(int width) {",
+              "  const auto t = thresholds();",
+              "  return width <= t.boundaries[0] ? 32 : width <= t.boundaries[1] ? 64 :",
+              "         width <= t.boundaries[2] ? 128 : 256;", "}"]
 
-    tensor, columns = rows("hc_tensor"), rows("hc_columns")
-    seen = set()
-    for row in tensor + columns:
+    tensor, columns = cases("hc_tensor"), cases("hc_columns")
+    for _, row in tensor + columns:
         width = positive(row["width"])
-        if width in seen or width % 1024:
-            raise ValueError(f"duplicate or unsupported projection width {width}")
-        seen.add(width)
+        if width % 1024 or width > 2147483647 // 4:
+            raise ValueError(f"unsupported projection width {width}")
 
     lines += ["struct Projection {",
               "  int width, decode_rows, prefill_rows, tf32_switch_rows, small_splits, large_splits;",
@@ -274,8 +346,12 @@ def generate_shapes(spec, base_rows, output, tuning, backend):
               "};"]
     lines.append("template<int Width> struct GateScale;")
     lookup = []
-    cases = []
-    for row in tensor:
+    launches = []
+    scales = set()
+    for i, (guard, row) in enumerate(tensor):
+        check_fields("hc_tensor", row, ("width", "decode_rows", "prefill_rows", "tf32_switch_rows",
+                                        "tf32_splits", "triplet_splits", "combine_small_rows",
+                                        "combine_prefill_range"))
         width = row["width"]
         if not 4096 <= width <= 8192:
             raise ValueError("striped reduction needs four to eight stripes")
@@ -289,62 +365,66 @@ def generate_shapes(spec, base_rows, output, tuning, backend):
         args = [width, positive(row["decode_rows"]), positive(row["prefill_rows"]),
                 positive(row["tf32_switch_rows"]), small, large,
                 positive(row["combine_small_rows"]), first, last]
-        lines.append(f"inline constexpr Projection projection_{width}{{{', '.join(map(str, args))}}};")
-        scale, = struct.unpack("f", struct.pack("f", 1 / math.sqrt(width)))
-        lines.append(f"template<> struct GateScale<{width}> {{ "
-                     f"static constexpr float value = {scale.hex()}f; }};")
-        lookup.append(f"  if (k == {width * 4}) return &projection_{width};")
+        lines.append(f"inline constexpr Projection projection_{i}{{{', '.join(map(str, args))}}};")
+        if width not in scales:
+            scales.add(width)
+            scale, = struct.unpack("f", struct.pack("f", 1 / math.sqrt(width)))
+            lines.append(f"template<> struct GateScale<{width}> {{ "
+                         f"static constexpr float value = {scale.hex()}f; }};")
+        lookup.append(f"  if (k == {width * 4} && {guard}) return &projection_{i};")
         valid = " || ".join(f"splits == {n}" for n in parts)
-        cases.append(f"  if (width == {width}) {{ launch.template operator()<{width}>"
-                     f"(projection_{width}, {valid}); return true; }}")
+        launches.append(f"  if (width == {width} && {guard}) {{ launch.template operator()<{width}>"
+                     f"(projection_{i}, {valid}); return true; }}")
     lines += ["inline const Projection* projection(long long k) {", *lookup, "  return nullptr;", "}",
               "template<class F> inline bool tensor(long long width, F launch, long long splits = 0) {",
-              *cases, "  return false;", "}"]
+              *launches, "  return false;", "}"]
     lines.append("template<class F> inline bool columns(long long width, long long splits, F launch) {")
-    for row in columns:
+    for guard, row in columns:
         width = row["width"]
+        check_fields("hc_columns", row, ("width", "splits", "column_blocks", "separate_blocks"))
+        if not row["splits"]:
+            raise ValueError("empty column split list")
         for split in map(positive, row["splits"]):
-            if width % (256 * split):
+            if width % (256 * split) or split > 65535:
                 raise ValueError("column split must span whole thread blocks")
-            lines.append(f"  if (width == {width} && splits == {split}) {{ launch.template operator()"
+            lines.append(f"  if (width == {width} && splits == {split} && {guard}) {{ launch.template operator()"
                          f"<{width}, {split}, {positive(row['column_blocks'])}>(); return true; }}")
     lines += ["  return false;", "}"]
     lines.append("inline bool separate(long long width, long long blocks) {")
-    for row in columns:
-        lines.append(f"  if (width == {row['width']}) return blocks <= {positive(row['separate_blocks'])};")
+    for guard, row in columns:
+        lines.append(f"  if (width == {row['width']} && {guard}) return blocks <= {positive(row['separate_blocks'])};")
     lines += ["  return false;", "}", "}  // namespace qvac_grid::native_shapes"]
     write(output / "native_shapes.h", "\n".join(lines) + "\n")
 
 
 def generate_rms(rows, output):
-    rms = {}
-    for row in rows:
+    code = []
+    for guard, row in rows:
+        check_fields("rms_striped", row, ("width", "threads"))
         width, threads = positive(row["width"]), positive(row["threads"])
-        if width in rms or threads not in (32, 64) or width % (threads * 8) or width > 8192:
-            raise ValueError(f"duplicate or unsupported striped RMS configuration {row}")
-        rms[width] = threads
-    write(output / "rms.inc", "".join(
-        f"case {width}: launch.operator()<{width}, {threads}>(); break;\n"
-        for width, threads in rms.items()))
+        if threads not in (32, 64) or width % (threads * 8) or width > 8192:
+            raise ValueError(f"unsupported striped RMS configuration {row}")
+        code.append(f"if (width == {width} && {guard}) launch.operator()<{width}, {threads}>(); else\n")
+    write(output / "rms.inc", "".join(code))
 
 
 def generate_mix(variants, output):
-    mix = {}
-    for row in variants:
+    code = []
+    for guard, row in variants:
+        check_fields("mix4_striped", row, ("width", "splits", "prefetch_splits", "prefetch_rows", "steps"))
         width = positive(row["width"])
-        if width in mix or width % 1024:
-            raise ValueError(f"duplicate or unsupported striped mix4 width {width}")
+        if width % 1024:
+            raise ValueError(f"unsupported striped mix4 width {width}")
         rows, steps = positive(row["prefetch_rows"]), positive(row["steps"])
-        code = [f"case {width}:\n", f"  mix = mix4<false, {width}>;\n"]
+        code.append(f"if (h == {width} && {guard}) {{\n  mix = mix4<false, {width}>;\n")
         for parts in row["splits"]:
             code.append(f"  if (splits == {positive(parts)}) mix = mix4<false, {width}, {parts}>;\n")
         code.append(f"  if (n <= {rows} && steps == {steps} && weight.defined() "
                     "&& aligned8(weight) && aligned8(r)) {\n")
         for parts in row["prefetch_splits"]:
             code.append(f"    if (splits == {positive(parts)}) mix = mix4<false, {width}, {parts}, true>;\n")
-        code.append("  }\n  break;\n")
-        mix[width] = "".join(code)
-    write(output / "mix4.inc", "".join(mix.values()))
+        code.append("  }\n}\n")
+    write(output / "mix4.inc", "".join(code))
 
 
 def generate_humming(targets, output):
@@ -352,29 +432,36 @@ def generate_humming(targets, output):
     offset = 0
     selectors = {}
     inputs = {}
+    kernels = {}
     for device, overrides in targets:
         prefix, sms = device["device_prefix"], device["sms"]
-        for directory, profile, _ in overrides:
+        for directory, profile, ident in overrides:
             if "humming" not in profile:
                 continue
             tuning = profile["humming"]
+            check_fields("humming", tuning, ("plans", "input_limit"))
             filename = tuning["plans"]
             if "plans" in device and filename not in device["plans"]:
                 continue
             limit = positive(tuning["input_limit"])
             for name, plan in read_spec(directory, filename).items():
-                plan.update(device_prefix=prefix, sms=sms, input_limit=limit)
+                check_fields(name, plan, ("n", "k", "pad_n", "pad_k", "bits", "quant_method", "indexed",
+                                          "top_k", "experts", "sublayer", "ordered_stream_k",
+                                          "configs", "bounds", "quant"))
+                plan.update(device_prefix=prefix, sms=sms, input_limit=limit, profile=ident)
                 bits, quant = plan["bits"], plan["quant_method"]
-                if (bits, quant) not in ((8, "mxfp4"), (16, "mxfp4"), (16, "nvfp4")):
+                if (positive(bits), quant) not in ((8, "mxfp4"), (16, "mxfp4"), (16, "nvfp4")):
                     raise ValueError(f"{name}: unsupported Humming precision")
                 for axis in ("n", "k"):
                     pad = plan.setdefault("pad_" + axis, 0)
                     if type(pad) is not int or not 0 <= pad < positive(plan[axis]):
                         raise ValueError(f"{name}: invalid {axis} padding")
+                if type(plan.get("ordered_stream_k", False)) is not bool:
+                    raise ValueError(f"{name}: ordered_stream_k must be boolean")
                 top_k = positive(plan["top_k"])
                 if plan["sublayer"] not in ("w13", "w2") or type(plan["indexed"]) is not bool:
                     raise ValueError(f"{name}: unsupported Humming projection or layout")
-                key = (sms, limit, plan["sublayer"], bits, quant, plan["indexed"],
+                key = (ident, sms, limit, plan["sublayer"], bits, quant, plan["indexed"],
                        positive(plan["experts"]), top_k, plan["n"] - plan["pad_n"],
                        plan["k"] - plan["pad_k"])
                 # Runtime matches the device name with starts_with. Reject
@@ -396,14 +483,52 @@ def generate_humming(targets, output):
                 scatter = not down and not plan["indexed"]
                 end = 0
                 for tile in plan["quant"]:
+                    check_fields("input tile", tile, ("lo", "hi", "cols", "threads", "tile", "tokens", "separate"))
                     cols, threads = positive(tile["cols"]), positive(tile["threads"])
-                    if not tile["tile"] or tile["tokens"] != 1 or cols % threads:
+                    # Humming's fused input transform uses one token per block
+                    # and 128-value groups. Each thread covers a whole vector.
+                    if (tile["tile"] is not True or tile["tokens"] != 1 or cols % threads
+                            or threads > 1024 or threads % 32 or plan["k"] % 128
+                            or 128 % (cols // threads)):
                         raise ValueError(f"{name}: unsupported input tile")
                     if tile["lo"] != end or tile["hi"] <= end or type(tile["separate"]) is not bool:
                         raise ValueError(f"{name}: invalid input interval")
                     end = tile["hi"]
                     args = (top_k if scatter else 0, plan["k"], cols, threads, tile["separate"], down, limit)
                     tile["native_index"] = inputs.setdefault(args, len(inputs))
+                # Keep launch indices stable. Only the compiled translation units
+                # are shared, never the device or model's scheduling intervals.
+                shape = tuple(plan[k] for k in ("n", "k", "bits", "experts", "pad_n", "pad_k",
+                                                "quant_method", "indexed"))
+                plan["stream_k"] = False
+                plan["symbols"] = []
+                for i, config in enumerate(plan["configs"]):
+                    check_fields("Humming config", config, (
+                        "block_shape", "warp_shape", "num_ctas_per_sm", "num_stages", "mma_type",
+                        "use_stream_k", "use_tma", "use_tma_a", "use_tma_as", "use_tma_as2", "use_tma_c",
+                        "use_warp_spec", "smem_reuse_mode", "wgmma_split_issue_wait", "wgmma_use_late_as",
+                        "producer_stage_unroll", "raster_group_m", "use_f16_accum"))
+                    for axis in ("block_shape", "warp_shape"):
+                        if not isinstance(config[axis], list) or len(config[axis]) != 3:
+                            raise ValueError(f"{name}: invalid Humming {axis}")
+                        for extent in config[axis]:
+                            positive(extent)
+                    positive(config["num_ctas_per_sm"])
+                    positive(config["num_stages"])
+                    for field in ("producer_stage_unroll", "raster_group_m"):
+                        positive(config.get(field, 1))
+                    for field, value in config.items():
+                        if field.startswith(("use_", "wgmma_")) and type(value) is not bool:
+                            raise ValueError(f"{name}: {field} must be boolean")
+                    if (config["mma_type"] not in ("mma", "wgmma")
+                            or config.get("smem_reuse_mode", "none") not in ("none", "all_stages")
+                            or any(config.get(k) for k in ("use_f16_accum", "use_tma_as", "use_tma_as2"))):
+                        raise ValueError(f"{name}: unsupported Humming configuration")
+                    plan["stream_k"] |= config["use_stream_k"]
+                    ordered = plan.get("ordered_stream_k", False) and config["use_stream_k"]
+                    signature = (shape, ordered, json.dumps(config, sort_keys=True))
+                    symbol = kernels.setdefault(signature, f"grid_hum_plan_{len(plans):05}_{i}")
+                    plan["symbols"].append(symbol)
                 plan["offset"] = offset
                 offset += len(plan["configs"])
                 plans[f"plan_{len(plans):05}"] = plan
@@ -415,7 +540,7 @@ def generate_humming(targets, output):
     write(output / "quant.inc", "".join(cases))
     write(output / "plans.json", json.dumps(plans, indent=2) + "\n")
     for plan in plans.values():
-        del plan["configs"]
+        del plan["configs"], plan["symbols"]
     write(output / "tuning.json", json.dumps(plans) + "\n")
 
 

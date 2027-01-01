@@ -82,7 +82,7 @@ class NativeSpecializations(unittest.TestCase):
             spec = json.loads((out / "native.json").read_text())
             spec["profiles"].append("extra.json")
             (out / "native.json").write_text(json.dumps(spec))
-            extra = dict(rms_striped=[dict(width=2048, threads=32)],
+            extra = dict(architectures=["Extra"], rms_striped=[dict(width=2048, threads=32)],
                          hc_columns=[dict(width=2048, splits=[4], column_blocks=32, separate_blocks=8)],
                          deep_gemm="deep_gemm_glm.json")
             (out / "models" / "extra.json").write_text(json.dumps(extra))
@@ -237,6 +237,122 @@ int main() {
             with self.assertRaisesRegex(ValueError, "overlapping prefixes"):
                 generate(root, root)
 
+    def test_isolated_model_device_variants(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shutil.copytree(SPECS, root, dirs_exist_ok=True)
+            spec = json.loads((root / "native.json").read_text())
+            glm = json.loads((root / "models/glm.json").read_text())
+            extra = dict(architectures=["Other"], kda=glm["kda"],
+                         vector_reduce=dict(top_k=5, packed=False, indexed=True),
+                         hc_columns=dict(width=8192, splits=[16, 32], column_blocks=32, separate_blocks=8),
+                         mhc_prenorm=dict(width=8192, splits=32))
+            spec["profiles"].append("extra.json")
+            spec["devices"][0]["overrides"].append("devices/h100/extra.json")
+            (root / "native.json").write_text(json.dumps(spec))
+            (root / "models/extra.json").write_text(json.dumps(extra))
+            (root / "devices/h100/glm.json").write_text(json.dumps(dict(
+                kda=dict(head_dim=128, graph_max_seqs=96),
+                mix4_striped=dict(width=4096, prefetch_rows=80),
+                thresholds=dict(marlin_min_k=4096, norm_thread_boundaries=[512, 2048, 4096]))))
+            (root / "devices/h100/extra.json").write_text(json.dumps(dict(
+                vector_reduce=dict(top_k=5, packed=True),
+                hc_columns=dict(width=8192, column_blocks=64),
+                mhc_prenorm=dict(width=8192, splits=16))))
+            (root / "devices/h100/deepseek.json").write_text(json.dumps(dict(
+                hc_tensor=dict(width=5120, decode_rows=20, tf32_splits=[20, 10]),
+                rms_striped=dict(width=5120, threads=32))))
+            generate(root, root)
+            self.assertIn("n <= 80", (root / "mix4.inc").read_text())
+            self.assertIn("launch.operator()<5120, 32>", (root / "rms.inc").read_text())
+            dg = json.loads((root / "deep_gemm.json").read_text())
+            splits = {(int(r[1]), int(r[5])) for r in dg["sm90_tf32_hc_prenorm_gemm_impl"]}
+            self.assertTrue({(32768, 32), (32768, 16), (20480, 20), (20480, 10)} <= splits)
+            source = root / "probe.cpp"
+            source.write_text("""
+#include "native_shapes.h"
+#include <cassert>
+namespace qvac_grid::native_shapes {
+int device = 0;
+int current_device_policy() { return device; }
+}
+int main() {
+  using namespace qvac_grid::native_shapes;
+  assert(!select_model("missing"));
+  for (int gpu : {0, device_policy("NVIDIA H100 test", 132)}) {
+    device = gpu;
+    assert(select_model("Glm5NextForConditionalGeneration"));
+    assert(kda(128, 2)->graph_max_seqs == (gpu ? 96 : 128));
+    assert(!vector_reduce(6) && !vector_reduce(8)->indexed);
+    assert(thresholds().marlin_min_k == (gpu ? 4096 : 2048));
+    assert(norm_threads(1024) == (gpu ? 64 : 32));
+    assert(select_model("Other"));
+    assert(kda(128, 2)->graph_max_seqs == 128);
+    assert(!vector_reduce(8) && vector_reduce(5)->packed == bool(gpu));
+    assert(dispatch_vector_reduce(5, []<int K>() { assert(K == 5); }));
+    assert(mhc_prenorm(8192)->splits == (gpu ? 16 : 32));
+    assert(columns(8192, 32, [&]<int H, int S, int B>() { assert(B == (gpu ? 64 : 32)); }));
+    assert(!columns(4096, 4, []<int, int, int>() {}));
+    assert(select_model("DeepseekV4ForCausalLM"));
+    assert(!kda(128, 2) && vector_reduce(6)->indexed);
+    assert(projection(20480)->decode_rows == (gpu ? 20 : 32));
+  }
+}
+""")
+            subprocess.run([CXX, "-std=c++20", source, "-o", root / "probe"], check=True)
+            subprocess.run([root / "probe"], check=True)
+            extra["kda"]["graph_max_seqs"] = 48
+            (root / "models/extra.json").write_text(json.dumps(extra))
+            generate(root, root)
+            extra["architectures"] = glm["architectures"]
+            (root / "models/extra.json").write_text(json.dumps(extra))
+            with self.assertRaisesRegex(ValueError, "duplicate architecture"):
+                generate(root, root)
+
+    def test_malformed_and_oversized_templates(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shutil.copytree(SPECS, root, dirs_exist_ok=True)
+            path = root / "models/glm.json"
+            glm = json.loads(path.read_text())
+            mix = glm["mix4_striped"][0]
+            for patch, reason in [
+                (dict(kdaa=glm["kda"]), "unknown glm.json fields"),
+                (dict(kda=glm["kda"] | dict(graph_max_seq=9)), "unknown kda fields"),
+                (dict(mix4_striped=mix | dict(width=24576, prefetch_splits=[4])), "shared memory"),
+                (dict(mix4_striped=mix | dict(splits=[4096])), "shared memory"),
+                (dict(vector_reduce=dict(top_k=5, packed=1, indexed=True)), "must be boolean"),
+            ]:
+                with self.subTest(patch=patch):
+                    path.write_text(json.dumps(glm | patch))
+                    with self.assertRaisesRegex(ValueError, reason):
+                        generate(root, root)
+            path.write_text(json.dumps(glm))
+            (root / "devices/h100/glm.json").write_text(json.dumps(dict(
+                mix4_striped=dict(width=4096, prefetch_splits=[4096]))))
+            with self.assertRaisesRegex(ValueError, "shared memory"):
+                generate(root, root)
+
+    def test_humming_shared_compilation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shutil.copytree(SPECS, root, dirs_exist_ok=True)
+            spec = json.loads((root / "native.json").read_text())
+            spec["devices"].append(spec["devices"][0] | dict(device_prefix="Other GPU"))
+            (root / "native.json").write_text(json.dumps(spec))
+            generate(root, root)
+            plans = list(json.loads((root / "plans.json").read_text()).values())
+            half = len(plans) // 2
+            symbols = set()
+            for a, b in zip(plans[:half], plans[half:]):
+                self.assertEqual(a["symbols"], b["symbols"])
+                self.assertNotEqual(a["offset"], b["offset"])
+                self.assertEqual(len(a["symbols"]), len(a["configs"]))
+                symbols.update(a["symbols"])
+            self.assertLess(len(symbols), sum(len(p["configs"]) for p in plans[:half]))
+            tuning = json.loads((root / "tuning.json").read_text())
+            self.assertTrue(all("symbols" not in p for p in tuning.values()))
+
     def test_invalid_overrides(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -294,7 +410,7 @@ int main() {
             (out / "native.json").write_text(json.dumps(spec))
             glm = json.loads((out / "models" / "glm.json").read_text())
             extra = dict(
-                kda=[glm["kda"], glm["kda"] | dict(head_dim=64),
+                architectures=["Extra"], kda=[glm["kda"], glm["kda"] | dict(head_dim=64),
                      glm["kda"] | dict(heads=12, chunk_tokens=32, max_tokens=8192, graph_max_seqs=96)],
                 indexer=dict(heads=16, head_dim=128, tensor_min_columns=256),
                 kv_page=dict(head_dim=256, rotary_dim=32, scale_group=32),
@@ -341,7 +457,10 @@ int main() {
                 ("mhc_prenorm", dict(splits=3), "matching column split"),
             ):
                 with self.subTest(family=family, change=change):
-                    (out / "models" / "extra.json").write_text(json.dumps({family: glm[family] | change}))
+                    row = glm[family] | change
+                    if reason == "duplicate kda":
+                        row = [glm[family], row]
+                    (out / "models" / "extra.json").write_text(json.dumps({"architectures": ["Extra"], family: row}))
                     with self.assertRaisesRegex(ValueError, reason):
                         generate(out, out)
 
@@ -368,6 +487,11 @@ int main() {
             result = subprocess.run([PROBE, out / "tuning.json"], check=True, text=True,
                                     input="42 " + json.dumps(entry), capture_output=True)
             self.assertTrue(result.stdout.startswith("4096 4096 0 0 16 "))
+            for architecture, expected in [("Glm5NextForConditionalGeneration", result.stdout),
+                                           ("DeepseekV4ForCausalLM", "rejected\n")]:
+                selected = subprocess.run([PROBE, out / "tuning.json", architecture], check=True,
+                                          text=True, input="42 " + json.dumps(entry), capture_output=True)
+                self.assertEqual(selected.stdout, expected)
             spec["devices"].append(profile)
             (out / "native.json").write_text(json.dumps(spec))
             with self.assertRaisesRegex(ValueError, "duplicate Humming selector"):

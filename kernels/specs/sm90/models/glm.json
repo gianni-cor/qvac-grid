@@ -1,4 +1,6 @@
 {
+  "architectures": ["Glm5NextForConditionalGeneration", "GlmMoeDsaForCausalLM"],
+  "vector_reduce": {"top_k": 8, "packed": true, "indexed": false},
   "deep_gemm": "deep_gemm_glm.json",
   "ordered_mla": {"heads": 64, "latent_dim": 512, "width": 2051, "rows": 8},
   "ordered_bf16": [

@@ -7,6 +7,10 @@
 #include "qvac_grid/model_executor/memory_defaults.h"
 #include <c10/cuda/CUDAGuard.h>
 
+#ifdef QVAC_GRID_NATIVE_CUDA
+#include "native_shapes.h"
+#endif
+
 #include <iostream>
 #include <memory>
 #include <string>
@@ -50,6 +54,13 @@ int rank_worker_main(int argc, char **argv) noexcept {
               << architecture << '\n';
     return 2;
   }
+#ifdef QVAC_GRID_NATIVE_CUDA
+  if (!native_shapes::select_model(architecture)) {
+    std::cerr << "qvac_grid_rank_worker: no native CUDA profile for "
+              << architecture << '\n';
+    return 2;
+  }
+#endif
   try {
     auto process =
         parse_scheduler_process_arguments(forwarded_argc, forwarded.data());

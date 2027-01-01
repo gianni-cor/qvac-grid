@@ -904,6 +904,10 @@ target_link_libraries(qvac_grid_libtorch_runtime
 
 if(QVAC_GRID_ENABLE_QSA_AOT)
   add_executable(qvac_grid_rank_worker src/entrypoints/rank_worker.cpp)
+  if(QVAC_GRID_NATIVE_CUDA)
+    target_include_directories(qvac_grid_rank_worker PRIVATE "${native_generated}")
+    target_compile_definitions(qvac_grid_rank_worker PRIVATE QVAC_GRID_NATIVE_CUDA=1)
+  endif()
   target_compile_options(qvac_grid_rank_worker PRIVATE -O3)
   target_link_libraries(qvac_grid_rank_worker PRIVATE qvac_grid_libtorch_runtime)
   add_dependencies(qvac_grid_rank_worker qvac_grid_qsa_indexer_aot)

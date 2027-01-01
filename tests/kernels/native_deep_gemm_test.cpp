@@ -77,6 +77,16 @@ int main(int argc, char** argv) try {
   if (deepseek) {
     qvac_grid::PackageKernels kernels(package("deepseek_v41_tp8"), 0);
     auto& gemm = kernels.deep_gemm();
+    for (auto split : {8, 16}) {
+      auto input = at::randn({129, 20480}, b) * 0.1;
+      auto weights = at::randn({24, 20480}, f) * 0.1;
+      auto high = at::bitwise_and(weights.view(at::kInt), -8192).view(at::kFloat);
+      auto hi = gemm.hc_prenorm(input, high, split);
+      auto lo = gemm.hc_prenorm(input, weights - high, split);
+      compare("DeepSeek compensated HC dot", (hi.dot + lo.dot).sum(0),
+              at::mm(input.to(at::kFloat), weights.t()), 0.0001);
+      compare("DeepSeek HC square", hi.square_sum.sum(0), input.to(at::kFloat).square().sum(1), 0.002);
+    }
     // Exercise every kernel selected at startup for the full-width DeepSeek
     // shared expert projections as well as a representative attention GEMM.
     gemm.set_fp8_precompile(qvac_grid::deep_gemm_precompile_m_list(8192, false));
