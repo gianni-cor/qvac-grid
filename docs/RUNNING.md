@@ -13,9 +13,15 @@ and DFlash decoding support temperature, top-k, top-p and min-p filtering.
 Set `sampling_params.sampling_seed` on `/generate` or `seed` on an OpenAI
 request for repeatable target draws at each token position. This does not
 require deterministic model kernels. Results can still differ if logits change.
+With `n` choices, choice zero keeps the supplied seed. Each subsequent
+choice adds its zero-based index to the original seed modulo 2⁶⁴.
+This gives each choice a reproducible stream. Choices can still produce
+the same text, particularly with greedy decoding.
 DFlash and DSpark apply frequency, presence and repetition penalties at
 each verified position. Stop strings and regexes are matched only against
-tokens generated after the required `min_new_tokens` prefix.
+tokens generated after the required `min_new_tokens` prefix. With stop
+trimming enabled, streamed text holds back unfinished literal and regex
+matches until the next tokens resolve them.
 
 For prompt logprobs on GLM-5.3 Flash, DeepSeek V4.1 and Qwen3.8, send
 `return_logprob=true` and `logprob_start_len=0` to `/generate`. For ordinary
@@ -692,7 +698,7 @@ checkpoint (`GLM-5.3-Flash`) and the same two paths. The catalog selects:
 | `--quantization` | `modelopt_fp4`, `fp8` (B300) |
 | `--sampling-backend` | `flashinfer`, `pytorch` |
 | `--ep-size` | Defaults to 4 or 8 in the corresponding attention DP profile. Use 1 for tensor-parallel routed experts. Values above 1 require attention DP. |
-| `--enable-mixed-chunk` | Ordinary decoding with chunked prefill |
+| `--enable-mixed-chunk` | Ordinary decoding with chunked prefill. Decode rows share a step when the prompt chunk fits without shortening it. |
 | `--enable-deterministic-inference`, `--enable-torch-symm-mem`, `--enforce-disable-flashinfer-allreduce-fusion` | rejected |
 
 ## GLM-5.3

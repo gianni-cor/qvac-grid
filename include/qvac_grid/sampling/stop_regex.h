@@ -15,7 +15,8 @@ class StopRegex {
  public:
   struct Match { std::size_t position, length; };
   explicit StopRegex(std::string_view pattern);
-  [[nodiscard]] std::optional<Match> search(std::string_view text) const;
+  [[nodiscard]] std::optional<Match> search(std::string_view text,
+                                            bool allow_partial = false) const;
   [[nodiscard]] std::int64_t max_length() const noexcept;
  private:
   struct Impl;

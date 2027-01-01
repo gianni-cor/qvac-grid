@@ -5,6 +5,7 @@
 #include "qvac_grid/model_executor/forward_context.h"
 #include "qvac_grid/kernels/topk_ops.h"
 #include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/layers/linear/bf16_gemm.h"
 #include <cmath>
 
 namespace qvac_grid {
@@ -134,6 +135,11 @@ at::Tensor Glm5NextAttention::output_projection(const at::Tensor& output, bool a
   auto value = at::empty({output.size(0), heads_ * v_dim_}, output.options());
   auto destination = value.view({-1, heads_, v_dim_}).transpose(0, 1);
   at::bmm_out(destination, output.reshape({-1, heads_, kv_rank_}).transpose(0, 1), w_vc_);
+  if (dynamic_cast<const UnquantizedLinearMethod*>(&out_->quant_method())) {
+    auto input = ordered_bf16_input(value, out_->output_size());
+    if (!input.is_same(value))
+      return out_->forward(input).narrow(0, 0, value.size(0));
+  }
   return out_->forward(value);
 }
 at::Tensor Glm5NextAttention::forward(const at::Tensor& hidden, ForwardBatch& batch,

@@ -75,11 +75,10 @@ StopCriteria make_stop_criteria(const ResolvedSamplingParameters& sampling,
   return criteria;
 }
 
-std::int64_t stop_str_max_len(const std::vector<std::string>& stop_strs,
-                              const std::function<std::size_t(const std::string&)>& token_count) {
+std::int64_t stop_str_max_len(const std::vector<std::string>& stop_strs) {
   std::int64_t longest = 0;
   for (const std::string& stop : stop_strs)
-    longest = std::max(longest, static_cast<std::int64_t>(token_count(stop)));
+    longest = std::max(longest, static_cast<std::int64_t>(stop.size()));
   return longest;
 }
 

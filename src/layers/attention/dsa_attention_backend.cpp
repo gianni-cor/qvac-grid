@@ -487,13 +487,26 @@ void DsaAttentionBackend::init_forward_metadata_out_graph(ForwardBatch& b, bool 
           group_rows = policy->rows;
       }
 #endif
-      const auto shape = std::make_pair(rows, group_rows);
-      if (!graph && eager_mla_shape_ == shape) m->sparse_mla_plan = eager_mla_plan_;
-      if (!m->sparse_mla_plan)
-        m->sparse_mla_plan = std::make_shared<FlashInferSparseMla::Plan>(flashinfer_mla_->plan(rows, group_rows));
-      if (!graph) {
-        eager_mla_plan_ = m->sparse_mla_plan;
-        eager_mla_shape_ = shape;
+      // A continuation can finish alongside fresh prompts. Preserve the
+      // serial KV splits for its queries while sharing the projections.
+      const auto first = options_.preserve_prefill_chunks && !graph &&
+          b.forward_mode == ForwardMode::EXTEND && b.batch_size > 1 &&
+          b.extend_prefix_lens_cpu && b.extend_prefix_lens_cpu->front() > 0
+          ? b.extend_seq_lens_cpu->front() : 0;
+      if (first > 0 && first < rows) {
+        auto plan = flashinfer_mla_->plan(first);
+        auto rest = flashinfer_mla_->plan(rows - first);
+        plan.insert(plan.end(), rest.begin(), rest.end());
+        m->sparse_mla_plan = std::make_shared<FlashInferSparseMla::Plan>(std::move(plan));
+      } else {
+        const auto shape = std::make_pair(rows, group_rows);
+        if (!graph && eager_mla_shape_ == shape) m->sparse_mla_plan = eager_mla_plan_;
+        if (!m->sparse_mla_plan)
+          m->sparse_mla_plan = std::make_shared<FlashInferSparseMla::Plan>(flashinfer_mla_->plan(rows, group_rows));
+        if (!graph) {
+          eager_mla_plan_ = m->sparse_mla_plan;
+          eager_mla_shape_ = shape;
+        }
       }
       flashinfer_mla_->update(*m->sparse_mla_plan, m->cache_seqlens_int32);
     }

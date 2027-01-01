@@ -644,6 +644,41 @@ ChoiceOutput finalize_choice(qvac_grid::GenerationResult result,
   return choice;
 }
 
+// Incremental clients cannot retract text. Withhold the earliest suffix
+// that can still complete a stop, including across speculative blocks.
+class StreamStops {
+ public:
+  void prepare(const GenerationRequest& request) {
+    if (!request.stream || request.no_stop_trim) return;
+    for (const auto& pattern : request.sampling.stop_regex_strs)
+      regexes_.emplace_back(pattern);
+  }
+
+  std::size_t visible(std::string_view text, const GenerationRequest& request,
+                      const qvac_grid::GenerationEvent& event,
+                      qvac_grid::NativeDetokenizerManager& detokenizer) {
+    if (request.no_stop_trim || (request.sampling.stop_strs.empty() && regexes_.empty()))
+      return text.size();
+    const auto minimum = request.sampling.min_new_tokens;
+    if (event.accumulated_token_ids.size() <= minimum) return text.size();
+    if (minimum && !protected_bytes_)
+      protected_bytes_ = detokenizer.decode(
+          std::span<const std::uint32_t>(event.accumulated_token_ids).first(minimum),
+          request.skip_special_tokens).size();
+    const auto offset = std::min(protected_bytes_.value_or(0), text.size());
+    const auto tail = text.substr(offset);
+    auto end = safe_stream_prefix(tail, request.sampling.stop_strs);
+    for (const auto& regex : regexes_)
+      if (auto match = regex.search(tail, /*allow_partial=*/true))
+        end = std::min(end, match->position);
+    return offset + end;
+  }
+
+ private:
+  std::vector<qvac_grid::StopRegex> regexes_;
+  std::optional<std::size_t> protected_bytes_;
+};
+
 void serve_generation(int client, GenerationRequest request,
                       std::string_view model, qvac_grid::GenerationRuntime &runtime,
                       RuntimeEventRouter &router,
@@ -683,6 +718,8 @@ void serve_generation(int client, GenerationRequest request,
       responses_stream = std::make_unique<ResponsesStream>(client, request, created);
       responses_stream->begin();
     }
+    StreamStops stream_stops;
+    stream_stops.prepare(request);
     std::string emitted_text;
     std::string complete_text;
     std::string stop_trimmed_text;
@@ -825,7 +862,7 @@ void serve_generation(int client, GenerationRequest request,
             matched_text_stop ? text_stop_position
             : terminal_received
                 ? complete_text.size()
-                : safe_stream_prefix(complete_text, request.sampling.stop_strs);
+                : stream_stops.visible(complete_text, request, *event, detokenizer);
         const std::size_t visible = complete_utf8_prefix(
             std::string_view(complete_text).substr(0, candidate_visible));
         std::string delta;
@@ -993,6 +1030,7 @@ void serve_multiple_generation(
     const ServerArgs &options) {
   const bool scheduler_stops = runtime.evaluates_stop_strings();
   struct Candidate {
+    StreamStops stream_stops;
     std::string id;
     std::shared_ptr<RequestEventChannel> channel;
     std::string complete_text;
@@ -1022,6 +1060,8 @@ void serve_multiple_generation(
     for (std::uint32_t sample = 0; sample < request.candidate_count; ++sample) {
       GenerationRequest item = base;
       item.batch_items.clear();
+      // Preserve the single-choice stream. Unsigned addition wraps at 64 bits.
+      if (item.sampling.seed) *item.sampling.seed += sample;
       if (!generate)
         item.request_id =
             request.request_id + "-choice-" + std::to_string(items.size());
@@ -1040,6 +1080,7 @@ void serve_multiple_generation(
   try {
     for (std::size_t index = 0; index < candidates.size(); ++index) {
       Candidate &candidate = candidates[index];
+      candidate.stream_stops.prepare(items[index]);
       candidate.id = items[index].request_id;
       candidate.channel = router.register_request(candidate.id, batch_signal);
       if (request.stream && chat)
@@ -1053,8 +1094,6 @@ void serve_multiple_generation(
       work.prompt_token_ids = item.prompt_token_ids;
       work.mm_inputs = item.mm_inputs;
       work.max_new_tokens = item.max_new_tokens;
-      // Choices inherit the same sampling parameters. An explicit seed
-      // reproduces the same draws for identical logits and positions.
       work.sampling = item.sampling;
       work.priority = item.priority;
       work.routed_dp_rank = item.routed_dp_rank;
@@ -1208,8 +1247,8 @@ void serve_multiple_generation(
               candidate.matched_stop ? candidate.stop_position
               : terminal
                   ? candidate.complete_text.size()
-                  : safe_stream_prefix(candidate.complete_text,
-                                       item.sampling.stop_strs);
+                  : candidate.stream_stops.visible(candidate.complete_text, item,
+                                                   *event, detokenizer);
           const std::size_t visible = complete_utf8_prefix(
               std::string_view(candidate.complete_text)
                   .substr(0, candidate_visible));

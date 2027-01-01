@@ -209,10 +209,12 @@ the attention rank and avoids duplicating the shared computation. Packed
 prefill uses the group's ordered reduction when available. For Humming,
 the BF16 router uses ATen with FP32 logits across batch sizes. The worker
 uses cuBLASLt without split-K for prefill layers and restores its previous
-BLAS settings before verification and draft execution. For narrow projections
-listed in the native `ordered_bf16` profile, the router and pooled DSA indexer
-pad short matrices with zero rows to give cuBLASLt more independent work.
-A single vector keeps its original matrix-vector reduction. In GLM ordered
+BLAS settings before verification and draft execution. The native
+`ordered_bf16` profile lists which BF16 products can pad short inputs with
+zero rows to give cuBLASLt more independent work. The router and pooled
+DSA indexer preserve the single-vector reduction. The unquantized MLA
+output projection also accepts a single row in its padding interval.
+The caller discards padding immediately after projection. In GLM ordered
 DP prefill, ranks exchange a row mask when token counts alone cannot
 identify single-token prompts in the gathered router input. The gate uses
 the original vector operation for those prompts before selecting experts.
@@ -523,7 +525,9 @@ can drop that optimization and log why. Check `model_defaults.applied` in
 
 `max_new_tokens=0` runs every prompt chunk and releases the request
 without producing output. For parallel sampling, a prefill-only copy
-seeds the cache before the frontend submits the choices.
+seeds the cache before the frontend submits the choices. Each prompt
+starts at its own explicit seed. The frontend adds the choice index to
+that seed using unsigned 64-bit arithmetic before submitting each row.
 
 `Req::reset_for_retract` counts memory retractions and priority preemptions.
 Streamed and final responses expose `meta_info.num_retractions`. Rank zero
@@ -541,12 +545,24 @@ config, then API defaults. In chat, `max_completion_tokens` wins over
 `max_tokens` even at zero. Stop IDs combine model EOS, generation-config
 EOS and request IDs. Minimum-token masking keeps that union even with
 `ignore_eos`. Stop strings precede PCRE2 regex checks. Patterns run without
-JIT and reject assertions, backreferences and conditionals.
+JIT and reject assertions, backreferences and conditionals. Literal
+stops reserve one token per byte because generation may split the same
+string more finely than tokenization. Streaming uses PCRE2 partial
+matching to withhold an unfinished regex suffix until it can be emitted
+or trimmed. The minimum generation prefix is exempt from matching.
 
 `IntakeSequencer` numbers complete HTTP requests as their bytes arrive.
 Parallel handlers submit only after every lower number has taken its turn,
 preserving arrival order; routes that submit nothing also release their turn.
-With chunked prefill, arrival grouping can affect greedy outputs.
+Workers whose reductions depend on prefill boundaries can request
+`preserve_prefill_chunks`. GLM-5.3-Flash uses this policy. The scheduler
+defers a new prompt if it would otherwise be cut to fill a peer's
+remaining budget. Without priority preemption, later prompts that fit
+in full can use that space. A short final chunk shares projections and
+expert computation with those prompts. FlashInfer MLA plans the leading
+continuation and the other queries separately to preserve the original
+KV splits. A mixed step can also include decode rows when they fit
+alongside the chunk.
 
 An explicit token-ID batch uses `submit_token_ids_batch` and one typed batch
 IPC envelope. Rows keep independent IDs, sampling and cache ownership; the

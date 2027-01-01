@@ -437,6 +437,7 @@ enum class AddReqResult {
   kContinue,
   kNoToken,
   kOther,
+  kDeferChunk,  // Needs a fresh chunk budget. Smaller prompts can still fit.
 };
 
 // Runtime callbacks around one waiting request's admission attempt: the radix
@@ -489,6 +490,8 @@ struct PrefillConfig {
   // Compute budgets (chunk, prefill tokens) take the raw extend; KV budgets and
   // chunk cuts stay page-aligned.
   bool exact_chunk_fill = false;
+  // Do not shorten a request's prefill chunks to fill a peer's spare budget.
+  bool preserve_prefill_chunks = false;
   // A hybrid sliding-window model (SWATokenToKVPoolAllocator): the window
   // and the SWA pool's size (size_swa) for PrefillAdder's SWA budget.
   std::optional<std::int64_t> sliding_window_size;

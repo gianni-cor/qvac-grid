@@ -63,8 +63,7 @@ struct ResolvedSamplingParameters {
   float frequency_penalty = 0.0F;
   std::vector<std::int64_t> stop_token_ids;
   std::vector<std::string> stop_strs;
-  // The longest stop string in tokens, set by whoever holds the tokenizer:
-  // stop_str_max_len().
+  // Token window for literal stops, bounded by the longest stop in bytes.
   std::int64_t stop_str_max_len = 0;
   std::vector<std::string> stop_regex_strs;
   std::int64_t stop_regex_max_len = 0;

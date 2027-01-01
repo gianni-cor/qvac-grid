@@ -318,6 +318,7 @@ TpModelWorker::Info glm5_next_worker_info(const Glm5NextConfig& config,
   TpModelWorker::Info info;
   info.supports_input_logprobs = true;
   info.supports_mixed_forward = true;
+  info.preserve_prefill_chunks = true;
   info.vocab_size=config.integer("vocab_size");
   const auto& eos=config.text_config().object().at("eos_token_id");
   if (eos.is_integer()) info.eos_token_ids.push_back(eos.integer());
@@ -562,7 +563,10 @@ std::unique_ptr<TpModelWorker> make_glm5_next_profiled_worker(
 #ifdef QVAC_GRID_NATIVE_MOE_CUDA
     // Captured prefill always uses MLA. An eager one-shot MHA would
     // expand the KV projection before attention and round differently.
-    if (ordered_dp) dsa.supports_mha_one_shot = false;
+    if (ordered_dp) {
+      dsa.supports_mha_one_shot = false;
+      dsa.preserve_prefill_chunks = true;
+    }
 #endif
     dsa.sparse_backend = resolved.dsa_decode_backend;
     dsa.dense_backend = dsa.sparse_backend == "flashinfer_mla_sparse" ? "fa3" : dsa.sparse_backend;

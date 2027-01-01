@@ -17,6 +17,9 @@ int main(int argc, char** argv) {
   using namespace qvac_grid::humming;
   namespace shapes = qvac_grid::native_shapes;
   static_assert(shapes::ordered_bf16(4096, 288)->min_rows == 320);
+  static_assert(shapes::ordered_bf16(4096, 288)->min_input_rows == 2);
+  static_assert(shapes::ordered_bf16(16384, 4096)->min_input_rows == 1);
+  static_assert(shapes::ordered_bf16(16384, 4096)->min_rows == 24);
   static_assert(shapes::ordered_bf16(4096, 128)->min_rows == 832);
   static_assert(!shapes::ordered_bf16(2048, 288) && !shapes::ordered_bf16(4096, 256));
   constexpr auto routes = *shapes::routing(8, 36);

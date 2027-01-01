@@ -182,6 +182,22 @@ class NativeSpecializations(unittest.TestCase):
                 path.write_text(json.dumps(spec | dict(devices=[base, other])))
                 generate(root, root)
 
+    def test_ordered_projection_interval(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp)
+            shutil.copytree(SPECS, out, dirs_exist_ok=True)
+            profile = out / "glm.json"
+            glm = json.loads(profile.read_text())
+            router = glm["ordered_bf16"][0]
+            del router["min_input_rows"]
+            profile.write_text(json.dumps(glm))
+            generate(out, out)
+            self.assertIn("ordered_bf16_0{2, 320}", (out / "native_shapes.h").read_text())
+            router["min_input_rows"] = router["min_rows"]
+            profile.write_text(json.dumps(glm))
+            with self.assertRaisesRegex(ValueError, "empty ordered BF16 padding interval"):
+                generate(out, out)
+
     def test_multiple_variants(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)

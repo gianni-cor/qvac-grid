@@ -51,6 +51,21 @@ int main() {
       ignore.ignore_eos = true;
       expect(!update_finish_state(ignore, output, 1, false), "ignore_eos keeps going");
     }
+    {
+      auto stops = criteria(16);
+      stops.stop_strs = {"aaaa"};
+      stops.stop_str_max_len = qvac_grid::stop_str_max_len(stops.stop_strs);
+      const std::vector<std::uint32_t> ids = {0, 0, 0, 0};
+      for (int accepted : {1, 3}) {
+        auto result = update_finish_state(stops, ids, accepted, false, decode);
+        expect(result && result->finished_len == 4, "literal split over generated tokens");
+      }
+      qvac_grid::StopRegex pattern("a{4}");
+      const auto partial = pattern.search("baaa", true);
+      expect(partial && partial->position == 1 && !pattern.search("baaa"),
+             "hold a partial regex only while streaming");
+      expect(!pattern.search("baaab", true), "release a disqualified prefix");
+    }
     for (bool regex : {false, true}) {
       auto gated = criteria(10);
       gated.min_new_tokens = 2;

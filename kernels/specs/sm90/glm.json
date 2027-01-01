@@ -2,8 +2,9 @@
   "deep_gemm": "deep_gemm_glm.json",
   "ordered_mla": {"heads": 64, "latent_dim": 512, "width": 2051, "rows": 8},
   "ordered_bf16": [
-    {"input_width": 4096, "output_width": 288, "min_rows": 320},
-    {"input_width": 4096, "output_width": 128, "min_rows": 832}
+    {"input_width": 4096, "output_width": 288, "min_input_rows": 2, "min_rows": 320},
+    {"input_width": 4096, "output_width": 128, "min_input_rows": 2, "min_rows": 832},
+    {"input_width": 16384, "output_width": 4096, "min_input_rows": 1, "min_rows": 24}
   ],
   "routing": {"top_k": 8, "min_slots": 33, "slots": 4096, "experts": 64, "wide_slots": 2048, "wide_experts": 256},
   "humming": {"plans": "humming_glm.json", "input_limit": 10},

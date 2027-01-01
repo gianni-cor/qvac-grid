@@ -29,7 +29,13 @@ def main():
         req = urllib.request.Request(url + "/generate", json.dumps(payload).encode(),
                                      {"Content-Type": "application/json"})
         with urllib.request.urlopen(req, timeout=60) as response:
+            if options.get("stream"):
+                return [json.loads(line[6:]) for line in response
+                        if line.startswith(b"data: ") and b"[DONE]" not in line]
             result = json.load(response)
+        if sampling.get("n", 1) > 1:
+            assert len(result) == sampling["n"]
+            return result
         assert result["output_ids"], result
         return result
 
@@ -64,6 +70,22 @@ def main():
 
             with ThreadPoolExecutor(max_workers=len(mixed_cases)) as pool:
                 list(pool.map(mixed, range(len(mixed_cases))))
+
+            # Vary admission order on one shard. A short peer must not
+            # change where a long prompt is split or its final logits.
+            chunk = info.get("chunked_prefill_size") or 0
+            if chunk > 0 and len(ordered[-1]["input_ids"]) > chunk:
+                peers = [ordered[0], ordered[-1]]
+                barrier = Barrier(len(peers), timeout=30)
+
+                def same_shard(case):
+                    barrier.wait()
+                    check_case(case, routed_dp_rank=0)
+
+                with ThreadPoolExecutor(max_workers=len(peers)) as pool:
+                    for _ in range(2):
+                        list(pool.map(same_shard, peers))
+                        peers.reverse()
 
     if ranks > 1:
         for prompt in ("Write a short sentence about a blue sky.",
@@ -132,6 +154,13 @@ def main():
             first = generate(params, routed_dp_rank=0)["output_ids"]
             assert first == generate(params, routed_dp_rank=0)["output_ids"]
         assert len(generate(dict(temperature=0.8, min_p=0.1, ignore_eos=True))["output_ids"]) == 16
+        # Choice zero is the single-request draw. Each later choice can
+        # also be replayed as an independent request, including across zero.
+        params = dict(temperature=1.0, ignore_eos=True)
+        parallel = generate({**params, "n": 3, "sampling_seed": -1}, routed_dp_rank=0)
+        for i, choice in enumerate(parallel):
+            alone = generate({**params, "sampling_seed": i - 1}, routed_dp_rank=0)
+            assert choice["output_ids"] == alone["output_ids"], (i, choice, alone)
         token = generate(return_logprob=True, return_text_in_logprobs=True)
         _, selected, piece = token["meta_info"]["output_token_logprobs"][0]
         if piece and piece.isascii():
@@ -140,6 +169,14 @@ def main():
                 result = generate({**forced, field: [value]})
                 assert result["output_ids"] == [selected] * 5, result
                 assert result["text"] == piece * 4, result
+            for field, value in (("stop", piece * 4), ("stop_regex", re.escape(piece * 4))):
+                params = {**forced, field: [value]}
+                result = generate(params)
+                assert result["output_ids"] == [selected] * 8, result
+                assert result["text"] == piece * 4, result
+                chunks = generate(params, stream=True)
+                assert chunks[-1]["text"] == result["text"]
+                assert all(result["text"].startswith(c["text"]) for c in chunks), chunks
         ids = [selected, 0, selected]
         meta = generate(return_logprob=True, top_logprobs_num=2,
                         token_ids_logprob=ids)["meta_info"]

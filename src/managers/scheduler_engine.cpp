@@ -189,16 +189,12 @@ public:
         throw std::invalid_argument("stop_token_ids contains an invalid token ID");
       wire.sampling.stop_token_ids.push_back(static_cast<std::uint32_t>(token));
     }
-    // Stop strings and their longest token length.
+    // Allow a separate generated token for every byte of a literal stop.
     wire.sampling.stop_strs = resolved.stop_strs;
     wire.sampling.stop_regex_strs = resolved.stop_regex_strs;
     wire.sampling.stop_regex_max_len = resolved.stop_regex_max_len;
-    if (!resolved.stop_strs.empty()) {
-      std::lock_guard<std::mutex> lock(tokenizer_mutex_);
-      wire.sampling.stop_str_max_len = static_cast<std::uint32_t>(stop_str_max_len(
-          resolved.stop_strs,
-          [&](const std::string &stop) { return tokenizer_->encode(stop).size(); }));
-    }
+    wire.sampling.stop_str_max_len =
+        static_cast<std::uint32_t>(stop_str_max_len(resolved.stop_strs));
     wire.priority = request.priority;
     wire.routing_key = request.routing_key;
     wire.routed_dp_rank = request.routed_dp_rank;

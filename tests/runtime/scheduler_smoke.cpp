@@ -523,6 +523,55 @@ void test_admission_rows_and_empty_no_token_latch() {
          "continuing chunk consumed its held request row twice");
 }
 
+void test_preserve_prefill_chunks() {
+  SchedulerConfig config;
+  config.prefill_decode_interval = 0;
+  config.prefill.page_size = 4;
+  config.prefill.max_prefill_tokens = 64;
+  config.prefill.chunked_prefill_size = 8;
+  config.prefill.preserve_prefill_chunks = true;
+  config.enable_mixed_prefill_decode = true;
+  Scheduler scheduler(config);
+  auto short_req = make_req("short", 4, 5);
+  auto long_req = make_req("long", 17, 5);
+  expect(scheduler.submit(short_req) && scheduler.submit(long_req), "chunk submissions");
+  auto first = require_batch(scheduler.get_next_batch_to_run(resources(100)),
+                             ForwardMode::EXTEND, "short prompt");
+  expect(first.reqs == std::vector<ReqPtr>{short_req}, "peer shortened the first chunk");
+  (void)scheduler.complete_prefill(first, final_results(first));
+  for (int prefix : {0, 8}) {
+    auto next = require_batch(scheduler.get_next_batch_to_run(resources(100)),
+                              ForwardMode::EXTEND, "full chunk");
+    expect(next.prefix_lens.front() == prefix && next.extend_lens.front() == 8,
+           "decode changed the prefill boundary");
+    (void)scheduler.complete_prefill(next, {});
+  }
+  expect(scheduler.submit(make_req("later", 1, 5)), "queued peer");
+  auto tail = require_batch(scheduler.get_next_batch_to_run(resources(100)),
+                            ForwardMode::MIXED, "tail fits alongside decode");
+  expect(tail.extend_lens == std::vector<std::int64_t>({1, 1}), "lost mixed tail");
+
+  Scheduler packed(config);
+  auto chunk = make_req("chunk", 9, 5);
+  expect(packed.submit(chunk), "chunk submit");
+  auto start = require_batch(packed.get_next_batch_to_run(resources(100)),
+                             ForwardMode::EXTEND, "first chunk");
+  (void)packed.complete_prefill(start, {});
+  auto peer = make_req("peer", 12, 5);
+  auto small = make_req("small", 3, 5);
+  expect(packed.submit(peer) && packed.submit(small), "tail peers");
+  auto end = require_batch(packed.get_next_batch_to_run(resources(100)),
+                           ForwardMode::EXTEND, "backfill tail");
+  expect(end.reqs == std::vector<ReqPtr>{chunk, small} &&
+             end.extend_lens == std::vector<std::int64_t>({1, 3}),
+         "tail did not use the remaining budget for a complete prompt");
+  (void)packed.complete_prefill(end, final_results(end));
+  auto next = require_batch(packed.get_next_batch_to_run(resources(100)),
+                            ForwardMode::EXTEND, "deferred chunk");
+  expect(next.reqs == std::vector<ReqPtr>{peer} && next.extend_lens.front() == 8,
+         "deferred prompt lost its full first chunk");
+}
+
 void test_mixed_construction_and_results() {
   SchedulerConfig config;
   config.prefill_decode_interval = 0;  // Explicit admission cadence.
@@ -2001,6 +2050,7 @@ int main() {
     test_chunk_tokens_and_ownership();
     test_chunked_request_stash_and_admission_gate();
     test_admission_rows_and_empty_no_token_latch();
+    test_preserve_prefill_chunks();
     test_mixed_construction_and_results();
     test_priority_preemption_atomicity();
     test_priority_preemption_thresholds_ties_and_atomicity();

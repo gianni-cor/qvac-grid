@@ -97,6 +97,8 @@ struct DsaAttentionOptions {
   std::int64_t index_topk = 0, local_heads = 0;
   bool use_gdc = false;  // architecture supports PDL; supplied by adapter
   bool supports_mha_one_shot = true;
+  // Retain a leading continuation's serial query count for the MLA planner.
+  bool preserve_prefill_chunks = false;
   // Defaults; adapter-supplied resolved limits can override.
   std::int64_t dense_prefill_kv_len_threshold = 2048;
   std::int64_t max_kv_chunk_capacity = 128 * 1024;

@@ -17,11 +17,10 @@
 namespace qvac_grid {
 at::Tensor ordered_bf16_input(const at::Tensor& input, [[maybe_unused]] std::int64_t output_width) {
 #ifdef QVAC_GRID_NATIVE_MOE_CUDA
-  // Narrow products can leave most SMs idle when cuBLASLt cannot split K.
-  // Keep the single-vector case on its original GEMV reduction. Turning
-  // it into a matrix product can change even FP32 logits.
+  // Some cuBLASLt products leave most SMs idle without split K. Only
+  // pad qualified row counts. A single-vector GEMV may reduce differently.
   const auto* plan = native_shapes::ordered_bf16(input.size(1), output_width);
-  if (plan && input.size(0) > 1 && input.size(0) < plan->min_rows &&
+  if (plan && input.size(0) >= plan->min_input_rows && input.size(0) < plan->min_rows &&
       input.scalar_type() == at::kBFloat16 &&
       at::globalContext().blasPreferredBackend() == at::BlasBackend::Cublaslt &&
       at::globalContext().allowBF16ReductionCuBLAS() ==

@@ -465,7 +465,7 @@ StopRegex::StopRegex(std::string_view pattern) {
 
 std::int64_t StopRegex::max_length() const noexcept { return impl_->length; }
 
-std::optional<StopRegex::Match> StopRegex::search(std::string_view text) const {
+std::optional<StopRegex::Match> StopRegex::search(std::string_view text, bool allow_partial) const {
   // Native BPE decode retains raw bytes; replace each incomplete/invalid UTF-8
   // subpart. A partial byte token must not turn an otherwise valid stop_regex
   // into a failed request.
@@ -478,8 +478,13 @@ std::optional<StopRegex::Match> StopRegex::search(std::string_view text) const {
       pcre2_match_data_create_from_pattern(impl_->code, nullptr), pcre2_match_data_free);
   if (!data) throw std::bad_alloc();
   const auto status = pcre2_match(impl_->code, reinterpret_cast<PCRE2_SPTR>(text.data()),
-                                 text.size(), 0, 0, data.get(), nullptr);
+                                 text.size(), 0, allow_partial ? PCRE2_PARTIAL_HARD : 0,
+                                 data.get(), nullptr);
   if (status == PCRE2_ERROR_NOMATCH) return std::nullopt;
+  if (status == PCRE2_ERROR_PARTIAL) {
+    const auto start = pcre2_get_ovector_pointer(data.get())[0];
+    return Match{start, text.size() - start};
+  }
   if (status < 0) throw std::invalid_argument("stop_regex match failed: " + std::to_string(status));
   auto offsets = pcre2_get_ovector_pointer(data.get());
   return Match{offsets[0], offsets[1] - offsets[0]};

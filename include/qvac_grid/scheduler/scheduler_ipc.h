@@ -63,8 +63,7 @@ struct SamplingParameters {
   double presence_penalty = 0.0;
   double frequency_penalty = 0.0;
   std::vector<std::uint32_t> stop_token_ids;
-  // Stop strings and stop_str_max_len (normalized by the frontend, which
-  // holds the tokenizer).
+  // Literal stops and the frontend's conservative token window.
   std::vector<std::string> stop_strs;
   std::uint32_t stop_str_max_len = 0;
   std::vector<std::string> stop_regex_strs;

@@ -107,6 +107,20 @@ void check_ordered_projections(const qvac_grid::PackageKernels& kernels) {
     TORCH_CHECK(gate.forward(x).view(at::kInt).equal(at::mm(x, gate.weight.t(), at::kFloat).view(at::kInt)),
                 "ordered router logits changed at rows=", rows);
   }
+  // Check every padded shape, including one row. The wider attention
+  // output projection uses a different cuBLASLt tactic from the router.
+  const auto* plan = qvac_grid::native_shapes::ordered_bf16(16384, 4096);
+  TORCH_CHECK(plan);
+  auto weight = at::randn({4096, 16384}, gate.weight.options());
+  auto values = at::randn({plan->min_rows + 1, weight.size(1)}, weight.options());
+  for (int rows = 1; rows <= values.size(0); ++rows) {
+    auto x = values.narrow(0, 0, rows);
+    auto padded = qvac_grid::ordered_bf16_input(x, weight.size(0));
+    TORCH_CHECK(padded.size(0) == std::max(rows, plan->min_rows));
+    auto actual = at::linear(padded, weight).narrow(0, 0, rows);
+    TORCH_CHECK(actual.view(at::kShort).equal(at::linear(x, weight).view(at::kShort)),
+                "ordered attention output changed at rows=", rows);
+  }
   context.setAllowBF16ReductionCuBLAS(true, true);
   auto decode = at::randn({8, 4096}, gate.weight.options());
   TORCH_CHECK(qvac_grid::ordered_bf16_input(decode, 288).is_same(decode));

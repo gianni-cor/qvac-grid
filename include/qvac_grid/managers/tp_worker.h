@@ -84,6 +84,8 @@ public:
     // forward() takes MIXED batches (a decode batch carrying a prefill
     // chunk, --enable-mixed-chunk).
     bool supports_mixed_forward = false;
+    // The model's prefill reductions depend on the chunk boundaries.
+    bool preserve_prefill_chunks = false;
     // forward() of an EXTEND batch with return_logprob returns the prompt
     // logprobs from extend_logprob_start_lens (LogitsProcessor's
     // input_token_logprobs and input_top_logprobs).

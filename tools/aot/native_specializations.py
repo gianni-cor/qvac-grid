@@ -216,7 +216,12 @@ def generate_shapes(spec, rows, output):
                  (" || ".join(intervals) or "false") + "); }")
 
     selector("ordered_mla", ["heads", "latent_dim", "width"], ["rows"])
-    selector("ordered_bf16", ["input_width", "output_width"], ["min_rows"])
+    for r in rows("ordered_bf16"):
+        # Existing profiles keep the original single-vector GEMV.
+        first = positive(r.setdefault("min_input_rows", 2))
+        if first >= positive(r["min_rows"]):
+            raise ValueError("empty ordered BF16 padding interval")
+    selector("ordered_bf16", ["input_width", "output_width"], ["min_input_rows", "min_rows"])
     for r in rows("routing"):
         if (r["min_slots"] < 33 or not r["min_slots"] <= r["wide_slots"] <= r["slots"] <= 4096
                 or r["wide_slots"] > 2048 or r["experts"] > 64

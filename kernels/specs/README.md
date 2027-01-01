@@ -315,7 +315,7 @@ entries with the same selector fail configuration.
 | `indexer` | `heads`, `head_dim` | | Width 128 and 16 to 128 heads in steps of 16. The 32-head wide score kernels start at `tensor_min_columns`. |
 | `kv_page` | `head_dim`, `rotary_dim`, `scale_group` | | The FP8 prefix must contain whole scale groups and end on a BF16 boundary. |
 | `pool` | | `pool_size` | Width 128, 64 tokens per page. The ordered selector supports 512 pools and at most 2²⁰ score columns. |
-| `ordered_bf16` | `input_width`, `output_width` | | Minimum GEMM row count (`min_rows`) for BF16 router and pooled index projections under the no-split-K cuBLASLt policy. Single vectors and unlisted dimensions use the original row count. |
+| `ordered_bf16` | `input_width`, `output_width` | | Under the no-split-K cuBLASLt policy, pad BF16 matrices with `min_input_rows <= rows < min_rows` up to `min_rows`. Router and index projections exclude single vectors. The qualified MLA output projection includes them. |
 | `routing` | `top_k` | `local_experts` | Bounds count route slots, equal to token rows times top-k. Narrow and wide permutation kernels have separate capacities. |
 | `mhc_prenorm` | `width` | | Optional fixed `splits` count for the unfused pre-norm projection across eager and graph batches. |
 | `mhc` | `width` | | `ffn_rows` limits GLM FFN fusion. `fused_rows` limits shared fusion. `switch_rows` selects the split count. |

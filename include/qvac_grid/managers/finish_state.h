@@ -26,8 +26,7 @@ struct StopCriteria {
   std::vector<std::int64_t> stop_token_ids;
   std::vector<std::int64_t> eos_token_ids;
   bool ignore_eos = false;
-  // sampling_params.stop_strs and stop_str_max_len: the longest stop string in
-  // tokens, encoded without special tokens.
+  // Bound the match window even when generation splits a stop into bytes.
   std::vector<std::string> stop_strs;
   std::int64_t stop_str_max_len = 0;
   std::vector<std::string> stop_regex_strs;
@@ -49,11 +48,8 @@ make_stop_criteria(const ResolvedSamplingParameters& sampling,
                    std::vector<std::int64_t> model_eos_token_ids,
                    std::int64_t max_new_tokens);
 
-// The longest stop string in tokens, as
-// tokenizer.encode(stop, add_special_tokens=False) counts them.
-[[nodiscard]] std::int64_t
-stop_str_max_len(const std::vector<std::string>& stop_strs,
-                 const std::function<std::size_t(const std::string&)>& token_count);
+// Generated tokens need not follow the tokenizer's canonical segmentation.
+[[nodiscard]] std::int64_t stop_str_max_len(const std::vector<std::string>& stop_strs);
 
 // The finish reasons update_finish_state produces (FINISH_MATCHED_TOKEN,
 // FINISH_MATCHED_STR, FINISH_LENGTH).

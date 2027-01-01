@@ -793,6 +793,10 @@ AddReqResult PrefillAdder::add_one_req(const ReqPtr &req, bool has_chunked_req) 
     // chunk fill. A cut still lands on the page grid.
     const auto fit_input = config_.exact_chunk_fill ? input : paged_input;
     if (chunk_limit && fit_input > transient_limit) {
+      // A partial budget changes the request's reduction shapes on every
+      // subsequent chunk. Admit it first on the next pass instead.
+      if (config_.preserve_prefill_chunks && !can_run_list_.empty())
+        return AddReqResult::kDeferChunk;
       // Only one unfinished chunked request can be tracked; a continuation
       // cut short by memory leaves chunk budget to spare.
       if (has_chunked_req) return AddReqResult::kOther;
@@ -1508,10 +1512,25 @@ NextBatchPlan Scheduler::get_next_batch_to_run(ResourceObservation resources,
                           processed_prefill_tokens_, dfs_order_);
     waiting_queue_.reorder(std::move(waiting_order));
     prefill_config.new_token_ratio = ratio_tracker_.current;
-    if (config_.enable_mixed_prefill_decode) {
+    bool mix_decode = config_.enable_mixed_prefill_decode;
+    if (mix_decode && prefill_config.preserve_prefill_chunks &&
+        prefill_config.chunked_prefill_size && !running_batch_.empty()) {
+      // Reserve the running rows only if the leading prefill still fits.
+      // Keep the full budget for intermediate chunks, then mix the tail.
+      const auto& queue = waiting_queue_.items();
+      const auto first = chunked_req_ ? chunked_req_ : (queue.empty() ? nullptr : queue.front());
+      if (first) {
+        const auto remaining = first->sequence_length() - first->num_matched_prefix_tokens;
+        const auto charge = prefill_config.exact_chunk_fill ? remaining
+            : ceil_page(remaining, prefill_config.page_size);
+        const auto budget = std::min(*prefill_config.chunked_prefill_size,
+                                     resources.available_prefill_workspace_tokens);
+        mix_decode = charge <= budget - static_cast<std::int64_t>(running_batch_.reqs.size());
+      }
+    }
+    if (mix_decode)
       prefill_config.mixed_decode_tokens =
           static_cast<std::int64_t>(running_batch_.reqs.size());
-    }
     PrefillAdder adder(prefill_config, resources, running_batch_,
                        &admission_hooks_,
                        {delayer_pass ? &*delayer_pass : nullptr, max_prefill_bs_,
@@ -1601,6 +1620,9 @@ NextBatchPlan Scheduler::get_next_batch_to_run(ResourceObservation resources,
       }
       if (!admitted && !running_full && admission_hooks_.not_admitted)
         admission_hooks_.not_admitted(*req);
+      // Backfill only with complete prompts. The deferred request keeps
+      // its place at the front of the next fresh budget.
+      if (result == AddReqResult::kDeferChunk && !config_.enable_priority_preemption) continue;
       if (!admitted || result != AddReqResult::kContinue) {
         if (running_full || result == AddReqResult::kNoToken) {
           running_batch_.batch_is_full = running_full ||
@@ -1646,7 +1668,7 @@ NextBatchPlan Scheduler::get_next_batch_to_run(ResourceObservation resources,
       // batch, even when admission did not need a decode pass.
       if (config_.enable_mixed_prefill_decode)
         running_batch_.filter_finished();
-      if (config_.enable_mixed_prefill_decode && !running_batch_.empty()) {
+      if (mix_decode && !running_batch_.empty()) {
         batch.forward_mode = ForwardMode::MIXED;
         for (const ReqPtr &running : running_batch_.reqs) {
           const std::int64_t begin = running->kv.kv_committed_len;
