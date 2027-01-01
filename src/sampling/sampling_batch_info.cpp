@@ -104,7 +104,8 @@ SamplingBatchInfo::SamplingBatchInfo(std::span<const SamplingRow> rows,
     top_ps = to_device_async(top_p_values, at::kFloat, device);
     top_ks = to_device_async(top_k_values, at::kInt, device);
     min_ps = to_device_async(min_p_values, at::kFloat, device);
-    if (enable_deterministic_inference) {
+    if (enable_deterministic_inference ||
+        std::any_of(params.begin(), params.end(), [](auto* p) { return p->seed.has_value(); })) {
       std::vector<std::int64_t> seed_values, position_values;
       for (const SamplingRow& r : rows) {
         if (r.position < 0)
@@ -113,7 +114,8 @@ SamplingBatchInfo::SamplingBatchInfo(std::span<const SamplingRow> rows,
         position_values.push_back(r.position);
       }
       // The same 64 bits, reinterpreted as uint64.
-      sampling_seed = to_device_async(seed_values, at::kLong, device).view(at::kUInt64);
+      if (enable_deterministic_inference)
+        sampling_seed = to_device_async(seed_values, at::kLong, device).view(at::kUInt64);
       positions = to_device_async(position_values, at::kLong, device);
     }
   }

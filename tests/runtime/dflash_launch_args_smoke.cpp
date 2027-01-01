@@ -46,7 +46,14 @@ int main() {
       a.speculative_eagle_topk == 1, "block size from draft config, steps/topk one");
   require(a.speculative_draft_attention_backend == "flashinfer", "CUDA fallback draft backend");
   require(a.max_running_requests == 48, "unresolved request limit becomes 48");
-  require(!a.speculative_dflash_draft_kv_ring, "GQA draft keeps the ring off");
+  require(!a.speculative_dflash_draft_kv_ring, "GQA ring is opt-in");
+  a = make();
+  a.speculative_dflash_draft_kv_ring = true;
+  require(rejected(a), "request-local KV must not share radix prefixes");
+  a.disable_radix_cache = true;
+  resolve_server_args(a);
+  require(deserialize_server_args(serialize_server_args(a)).speculative_dflash_draft_kv_ring,
+          "sliding draft ring reaches the worker");
   a = make();
   a.attention_backend = "fa3";
   a.speculative_num_draft_tokens = 16;
@@ -68,7 +75,7 @@ int main() {
       [](ServerArgs& b) { b.speculative_dflash_block_size = 0; },
       [](ServerArgs& b) { b.speculative_draft_model_path.clear(); },
       [](ServerArgs& b) { b.pp_size = 2; },
-      // Not attached natively: compact draft window and the MLA ring.
+      // A compact window override is independent of the checkpoint window.
       [](ServerArgs& b) { b.speculative_draft_window_size = 64; },
       [](ServerArgs& b) { b.speculative_draft_sink_size = 1; },
       // FlashInfer draft pools still require compute dtype.

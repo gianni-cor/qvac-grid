@@ -73,6 +73,7 @@ struct SamplingParameters {
   std::optional<std::uint64_t> seed;
   bool return_logprobs = false;
   std::uint32_t top_logprobs = 0;
+  std::vector<std::uint32_t> token_ids_logprob;
   std::string constraint_kind;
   std::string constraint;
   // The prompt ended in thinking mode, so any grammar is deferred until the

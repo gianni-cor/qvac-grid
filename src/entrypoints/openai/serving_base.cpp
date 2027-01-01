@@ -1,4 +1,5 @@
 #include "protocol.h"
+#include "qvac_grid/sampling/stop_regex.h"
 #include "serving_responses.h"
 #include "qvac_grid/multimodal/multimodal.h"
 #include <iostream>
@@ -240,6 +241,8 @@ parse_generation_request(const Request &input_request,
     if (const auto *params = optional(root, "sampling_params")) {
       const auto &values = params->object();
       validate_request_features(values, true, vocab_size);
+      if (const auto* ids = optional(values, "token_ids_logprob"); ids && !ids->is_null())
+        throw std::invalid_argument("token_ids_logprob belongs at the top level of /generate");
       constraint_values = &values;
       if (const auto *v = optional(values, "max_new_tokens");
           v != nullptr && !v->is_null())
@@ -257,6 +260,9 @@ parse_generation_request(const Request &input_request,
     // /generate carries return_logprob, top_logprobs_num, logprob_start_len and
     // return_text_in_logprobs at the top level.
     result.return_logprobs = optional_bool(root, "return_logprob", false);
+    if (const auto* ids = optional(root, "token_ids_logprob"); ids && !ids->is_null())
+      for (const auto& id : ids->array())
+        result.sampling.token_ids_logprob.push_back(id.is_boolean() ? id.boolean() : id.integer());
     if (const auto *v = optional(root, "top_logprobs_num"); v != nullptr &&
                                                             !v->is_null())
       result.top_logprobs = json_count(*v, "top_logprobs_num");
@@ -516,6 +522,11 @@ text_stop(std::string_view text, const GenerationRequest &request,
     if (!finish || !finish->matched_str)
       return std::nullopt;
     const std::string &matched = *finish->matched_str;
+    if (std::find(request.sampling.stop_regex_strs.begin(), request.sampling.stop_regex_strs.end(),
+                  matched) != request.sampling.stop_regex_strs.end()) {
+      if (auto match = qvac_grid::StopRegex(matched).search(text))
+        return TextStop{stop_visible_end({match->position, match->length}, request.no_stop_trim), matched};
+    }
     const std::size_t position = text.find(matched);
     if (position == std::string_view::npos)
       return TextStop{text.size(), matched};
@@ -527,6 +538,24 @@ text_stop(std::string_view text, const GenerationRequest &request,
     return std::nullopt;
   return TextStop{stop_visible_end(*stop, request.no_stop_trim),
                   std::string(text.substr(stop->position, stop->length))};
+}
+
+// Do not trim an earlier occurrence of the same stop in the protected prefix.
+static std::optional<TextStop> eligible_text_stop(std::string_view text,
+    const GenerationRequest& request, const qvac_grid::GenerationEvent& event,
+    bool scheduler_stops, qvac_grid::NativeDetokenizerManager& detokenizer) {
+  const auto minimum = request.sampling.min_new_tokens;
+  if (!minimum) return text_stop(text, request, event.finish_reason, scheduler_stops);
+  if (event.accumulated_token_ids.size() <= minimum ||
+      (scheduler_stops && (!event.finish_reason || !event.finish_reason->matched_str)))
+    return std::nullopt;
+  const auto prefix = detokenizer.decode(
+      std::span<const std::uint32_t>(event.accumulated_token_ids).first(minimum),
+      request.skip_special_tokens);
+  auto offset = std::min(prefix.size(), text.size());
+  auto stop = text_stop(text.substr(offset), request, event.finish_reason, scheduler_stops);
+  if (stop) stop->visible_end += offset;
+  return stop;
 }
 
 std::size_t safe_stream_prefix(std::string_view text,
@@ -768,8 +797,7 @@ void serve_generation(int client, GenerationRequest request,
       }
       decoded_visible_ids = std::move(visible_ids);
       if (!matched_text_stop) {
-        if (const auto stop = text_stop(complete_text, request,
-                                        event->finish_reason, scheduler_stops)) {
+        if (const auto stop = eligible_text_stop(complete_text, request, *event, scheduler_stops, detokenizer)) {
           matched_text_stop = true;
           text_stop_position = stop->visible_end;
           matched_stop_string = stop->matched;
@@ -1025,8 +1053,8 @@ void serve_multiple_generation(
       work.prompt_token_ids = item.prompt_token_ids;
       work.mm_inputs = item.mm_inputs;
       work.max_new_tokens = item.max_new_tokens;
-      // n>1 expands into identical sampling params per choice (including
-      // sampling_seed); the RNG streams still differ per row.
+      // Choices inherit the same sampling parameters. An explicit seed
+      // reproduces the same draws for identical logits and positions.
       work.sampling = item.sampling;
       work.priority = item.priority;
       work.routed_dp_rank = item.routed_dp_rank;
@@ -1147,8 +1175,7 @@ void serve_multiple_generation(
                 detokenizer),
             item.skip_special_tokens);
         if (!candidate.matched_stop) {
-          if (const auto stop = text_stop(candidate.complete_text, item,
-                                          event->finish_reason, scheduler_stops)) {
+          if (const auto stop = eligible_text_stop(candidate.complete_text, item, *event, scheduler_stops, detokenizer)) {
             candidate.matched_stop = true;
             candidate.stop_position = stop->visible_end;
             candidate.matched_stop_string = stop->matched;

@@ -100,6 +100,7 @@ ipc::TokenizedGenerateReqInput sample_request() {
   request.sampling.stop_regex_strs = {"[0-9]{2,4}", "done$"};
   request.sampling.stop_regex_max_len = 5;
   request.sampling.seed = 123456789;
+  request.sampling.token_ids_logprob = {4, 17, 4};
   request.priority = -4;
   request.routing_key = "tenant-a";
   request.cacheable = false;

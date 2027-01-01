@@ -1,3 +1,4 @@
+#include "qvac_grid/sampling/logprob_selection.h"
 #include "qvac_grid/speculative/target_runtime.h"
 
 #include "qvac_grid/kernels/batch_invariant_ops.h"
@@ -25,7 +26,7 @@ void spec_logprobs_from_rows(ModelRunnerOutput& result, at::Tensor logits,
   output.next_token_logprobs = logprobs.gather(1, tokens.to(at::kLong).view({-1, 1}))
       .view({bs, width});
   if (top_k > 0) {
-    const auto [values, indices] = logprobs.topk(top_k, -1);
+    const auto [values, indices] = select_logprobs(logprobs, sampling, width, top_k);
     output.next_token_top_logprobs_val = values.view({bs, width, top_k});
     output.next_token_top_logprobs_idx = indices.view({bs, width, top_k});
   }

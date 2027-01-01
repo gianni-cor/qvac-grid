@@ -8,6 +8,7 @@
 #include "qvac_grid/distributed/nccl_group.h"
 #include "qvac_grid/model_executor/breakable_cuda_graph.h"
 #include "qvac_grid/model_executor/forward_batch.h"
+#include "qvac_grid/model_executor/forward_context.h"
 #include "qvac_grid/model_executor/multi_device_cuda_graph.h"
 #include <algorithm>
 #include <array>
@@ -56,14 +57,17 @@ void Glm5NextGatherHook::prepare_prefill(const ForwardBatch& b, NcclGroup& group
   const auto local = counts.at(group.rank());
   if (b.extend_seq_lens_cpu && local) {
     std::int64_t remaining = local;
+    std::int64_t row = 0;
     for (auto n : *b.extend_seq_lens_cpu) {
+      if (row++ == b.num_prefill_reqs && b.num_prefill_reqs > 0 && !is_decode(b.logical_forward_mode()))
+        decode_start = local - remaining;
       if (!n) continue;
       ffn_segments.push_back(n);
       remaining -= n;
     }
     if (remaining < 0) throw std::invalid_argument("GLM request lengths exceed the local shard");
     if (remaining > 0) ffn_segments.push_back(remaining);
-    split_mhc = std::any_of(ffn_segments.begin(), ffn_segments.end(),
+    split_mhc = decode_start >= 0 || std::any_of(ffn_segments.begin(), ffn_segments.end(),
         [&](auto n) { return reduction(n) != reduction(local); });
     split_linear = local >= nvfp4_marlin_tile_rows && ffn_segments.size() > 1 &&
         std::any_of(ffn_segments.begin(), ffn_segments.end(),
@@ -85,7 +89,7 @@ void Glm5NextGatherHook::prepare_prefill(const ForwardBatch& b, NcclGroup& group
   } else if (b.extend_seq_lens_cpu) {
     std::int64_t first = 0;
     for (auto n : *b.extend_seq_lens_cpu) {
-      if (n == 1) mask.at(first) = vector_prompt;
+      if (n == 1) mask.at(first) = decode_start >= 0 && first >= decode_start ? decode : vector_prompt;
       first += n;
     }
   }
@@ -96,8 +100,14 @@ void Glm5NextGatherHook::prepare_prefill(const ForwardBatch& b, NcclGroup& group
     if (counts[rank] && shard[0] == decode) {
       router.decode_ranges.emplace_back(offset, counts[rank]);
     } else {
-      for (std::int64_t j = 0; j < counts[rank]; ++j)
+      for (std::int64_t j = 0; j < counts[rank]; ++j) {
         if (shard[j] == vector_prompt) router.vector_rows.push_back(offset + j);
+        if (shard[j] == decode) {
+          auto start = j;
+          while (j + 1 < counts[rank] && shard[j + 1] == decode) ++j;
+          router.decode_ranges.emplace_back(offset + start, j + 1 - start);
+        }
+      }
     }
     offset += counts[rank];
   }
@@ -196,6 +206,9 @@ void Glm5NextDecoderLayer::bind_stages(layer_boundary::LayerStack& stack,
       std::int64_t first = 0;
       for (auto n : gather_hook_->ffn_segments) {
         const auto slice = [&](const at::Tensor& t) { return t.narrow(0, first, n); };
+        std::optional<ForwardFlagScope> decode;
+        if (gather_hook_->decode_start >= 0 && first >= gather_hook_->decode_start)
+          decode.emplace(&ForwardContext::is_prefill, false);
         auto value = read_ffn(slice(h), slice(r), {{}, slice(scale), slice(comb)});
         inputs.push_back(value.pre.layer_input);
         combines.push_back(value.pre.combine);

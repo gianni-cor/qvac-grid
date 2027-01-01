@@ -156,7 +156,8 @@ at::Tensor BatchedPenalizerOrchestrator::device_rows(std::span<const std::int64_
 }
 
 void BatchedPenalizerOrchestrator::cumulate_output_tokens(std::span<const std::int64_t> rows,
-                                                          std::span<const std::int64_t> tokens) {
+                                                          std::span<const std::int64_t> tokens,
+                                                          const at::Tensor& pending_ids) {
   if (rows.size() != tokens.size())
     throw std::invalid_argument("penalizer rows and tokens differ in length");
   std::vector<std::int64_t> held, ids;
@@ -187,9 +188,16 @@ void BatchedPenalizerOrchestrator::cumulate_output_tokens(std::span<const std::i
     }
   }
   if (!batch_covers) invalidate_batch();
-  const at::Tensor flat_index = to_device_async(flat, at::kLong, device_);
-  const at::Tensor batch_index =
+  at::Tensor flat_index = to_device_async(flat, at::kLong, device_);
+  at::Tensor batch_index =
       batch_covers ? to_device_async(batch_flat, at::kLong, device_) : at::Tensor();
+  // For a relayed batch the host indices are row offsets. The actual
+  // sampled IDs are already ordered on this stream, ahead of host results.
+  if (pending_ids.defined()) {
+    TORCH_CHECK(pending_ids.numel() == static_cast<std::int64_t>(held.size()));
+    flat_index.add_(pending_ids.view(-1));
+    if (batch_covers) batch_index.add_(pending_ids.view(-1));
+  }
   // Each prepared penalizer accumulates the output tokens: frequency
   // scatter_add_s its penalty, presence and repetition scatter_ theirs,
   // min_new_tokens counts the output.

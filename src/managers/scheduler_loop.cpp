@@ -260,6 +260,7 @@ ResolvedSamplingParameters resolve_scheduler_ipc_sampling(
   request.defaults_source = SamplingDefaultsSource::OpenAI;
   request.return_logprobs = sampling.return_logprobs;
   request.top_logprobs = sampling.top_logprobs;
+  request.token_ids_logprob = sampling.token_ids_logprob;
   request.constraint_kind = sampling.constraint_kind;
   request.constraint = sampling.constraint;
   request.require_reasoning = sampling.require_reasoning;
@@ -465,6 +466,7 @@ ScheduleBatch prepare_forward_inputs(
       result.return_logprob = true;
       result.extend_logprob_start_lens.emplace();
       result.top_logprobs_nums.emplace();
+      result.token_ids_logprobs.emplace();
       result.extend_input_logprob_token_ids.emplace();
       for (std::size_t row = 0; row < batch.reqs.size(); ++row) {
         const ReqPtr &req = batch.reqs[row];
@@ -491,6 +493,7 @@ ScheduleBatch prepare_forward_inputs(
             result.extend_input_logprob_token_ids->push_back(0);
         }
         result.extend_logprob_start_lens->push_back(checked_i32(start, "logprob start"));
+        result.token_ids_logprobs->emplace_back(runtime.token_ids_logprob.begin(), runtime.token_ids_logprob.end());
         result.top_logprobs_nums->push_back(runtime.return_logprob ? runtime.top_logprobs_num
                                                                    : 0);
       }
@@ -977,10 +980,6 @@ public:
     std::size_t penalized_outputs = 0;
     // The stop tokens min_new_tokens masks.
     std::vector<std::int64_t> min_new_stop_ids;
-    // The epoch whose batch produced its newest output token, and its output
-    // length before that token (the penalizers' one-token lag).
-    std::uint64_t last_token_epoch = 0;
-    std::size_t outputs_before_last_token = 0;
     std::int64_t model_state_slot = -1;
     std::int64_t request_slot = -1;
     std::uint64_t request_generation = 0;
@@ -1036,7 +1035,6 @@ public:
     std::vector<ReqPtr> step_reqs;
     ScheduleBatch batch;
     HybridDecodePlan cache_plan;  // the step's rows
-    std::uint64_t launch_epoch = 0;
     ScheduleBatch admission_batch;
     StepCounterBatch step_stats;
     bool delay_sample = false;  // device-input grammar step, sampled later
@@ -1601,6 +1599,7 @@ public:
         if (info_.supports_input_logprobs && found->second.sampling.return_logprobs) {
           result.back().return_logprob = true;
           result.back().logprob_start_len = found->second.logprob_start;
+          result.back().token_ids_logprob = found->second.sampling.token_ids_logprob;
           result.back().top_logprobs_num =
               static_cast<std::int32_t>(found->second.sampling.top_logprobs);
         }
@@ -1660,16 +1659,17 @@ public:
     if (runtime.sampling.return_logprobs)
       runtime.logprob_start = input.logprob_start_len == -1 ? input_len : input.logprob_start_len;
     runtime.stop = make_stop_criteria(runtime.sampling, eos_token_ids_, req->max_new_tokens);
-    // The Sampler masks stop tokens until min_new_tokens, so the finish check
-    // needs no gate.
-    runtime.stop.min_new_tokens = 0;
     runtime.min_new_stop_ids = runtime.sampling.min_new_tokens_stop_ids(eos_token_ids_);
     // A request the scheduler cannot serve finishes alone with an abort and
     // HTTP 400; the others keep running.
     std::optional<std::string> refusal;
-    // Speculative verification has no min_p filter, so such a request is
-    // refused before the other checks.
-    if (!speculative_algorithm_.empty() && runtime.sampling.min_p > 0.0F) {
+    const bool other_spec = !speculative_algorithm_.empty() && speculative_algorithm_ != "DFLASH";
+    if (std::any_of(runtime.sampling.token_ids_logprob.begin(), runtime.sampling.token_ids_logprob.end(),
+                    [&](auto id) { return id >= info_.vocab_size; })) {
+      refusal = "token_ids_logprob contains an ID outside the model vocabulary";
+    } else if (other_spec && !runtime.sampling.token_ids_logprob.empty()) {
+      refusal = "token_ids_logprob requires ordinary decoding or DFLASH";
+    } else if (other_spec && runtime.sampling.min_p > 0.0F) {
       refusal = "min_p is not supported with " + speculative_algorithm_ +
                 " speculative decoding; disable min_p or speculative decoding.";
     } else if (input_len >= max_req_len - 5) {
@@ -2286,26 +2286,34 @@ public:
     cache_->complete_verify(rows, live, accept_lens);
   }
 
-  // The penalizer feed of decode preparation: one output token per decode row,
-  // as the request stands when this batch is prepared, before the previous
-  // batch's results are processed. A request that produced a token in the
-  // previous epoch feeds the one before it; one without output feeds its last
-  // prompt token.
+  // Count the current decode input once, including a previous sample that
+  // has been relayed on the device but not yet appended to host history.
   void cumulate_penalty_output_tokens(std::span<const ReqPtr> decode_reqs) {
-    std::vector<std::int64_t> rows, tokens;
+    std::vector<std::int64_t> rows, tokens, pending_rows;
+    std::vector<at::Tensor> pending_ids;
     for (const ReqPtr &req : decode_reqs) {
-      const Runtime &runtime = runtimes_.at(req->rid);
-      if (runtime.penalty_row < 0)
+      const auto slot = runtimes_.at(req->rid).penalty_row;
+      if (slot < 0) continue;
+      auto relay = [&](const auto &requests, const auto &sample) {
+        const auto it = std::find(requests.begin(), requests.end(), req);
+        if (it == requests.end() || !sample) return false;
+        pending_rows.push_back(slot);
+        pending_ids.push_back(sample->token_ids.narrow(0, it - requests.begin(), 1));
+        return true;
+      };
+      if (pending_decode_ && relay(pending_decode_->step_reqs, pending_decode_->step.sample))
         continue;
-      std::size_t visible = req->output_ids.size();
-      if (!schedule_.disable_overlap_schedule && has_epoch_ &&
-          runtime.last_token_epoch + 1 == last_epoch_)
-        visible = std::min(visible, runtime.outputs_before_last_token);
-      rows.push_back(runtime.penalty_row);
-      tokens.push_back(visible > 0 ? static_cast<std::int64_t>(req->output_ids[visible - 1])
-                                   : static_cast<std::int64_t>(req->origin_input_ids.back()));
+      if (pending_extend_ && relay(pending_extend_->sample_reqs, pending_extend_->sample))
+        continue;
+      if (!req->output_ids.empty()) {
+        rows.push_back(slot);
+        tokens.push_back(req->output_ids.back());
+      }
     }
     penalizers_->cumulate_output_tokens(rows, tokens);
+    if (!pending_rows.empty())
+      penalizers_->cumulate_output_tokens(pending_rows,
+          std::vector<std::int64_t>(pending_rows.size()), at::cat(pending_ids));
   }
 
   // Samples `reqs` from their fp32 next-token logits with the shared Sampler,
@@ -2415,7 +2423,7 @@ public:
         const auto &chunk = output.input_token_logprobs[row];
         runtime.input_token_logprobs.insert(runtime.input_token_logprobs.end(), chunk.begin(),
                                             chunk.end());
-        if (runtime.sampling.top_logprobs > 0)
+        if (runtime.sampling.top_logprobs + runtime.sampling.token_ids_logprob.size() > 0)
           for (const auto &top : output.input_top_logprobs[row])
             runtime.input_top_logprobs.push_back(top);
       }
@@ -2424,7 +2432,7 @@ public:
       const auto &origin = req->origin_input_ids;
       const auto start = static_cast<std::size_t>(runtime.logprob_start);
       if (runtime.input_token_logprobs.size() != origin.size() - start ||
-          (runtime.sampling.top_logprobs > 0 &&
+          (runtime.sampling.top_logprobs + runtime.sampling.token_ids_logprob.size() > 0 &&
            runtime.input_top_logprobs.size() != origin.size() - start))
         throw std::logic_error("prompt logprobs do not cover origin_input_ids[start:]");
       std::vector<scheduler_ipc::BatchTokenIDOutput::InputTokenLogprob> entries;
@@ -2434,7 +2442,7 @@ public:
         entry.token_id = origin[i] < info_.vocab_size - 1 ? static_cast<std::uint32_t>(origin[i]) : 0;
         if (n > 0) {
           entry.logprob = runtime.input_token_logprobs[n - 1];
-          if (runtime.sampling.top_logprobs > 0)
+          if (runtime.sampling.top_logprobs + runtime.sampling.token_ids_logprob.size() > 0)
             for (const auto &[token, value] : runtime.input_top_logprobs[n - 1]) {
               entry.top_token_ids.push_back(token);
               entry.top_logprobs.push_back(value);
@@ -3030,7 +3038,7 @@ public:
           scheduler_ipc::BatchTokenIDOutput::TokenLogprob entry;
           entry.token_id = tokens[index];
           entry.logprob = round.logprobs[r][i].item<float>();
-          for (std::uint32_t k = 0; k < runtime.sampling.top_logprobs; ++k) {
+          for (std::uint32_t k = 0; k < runtime.sampling.top_logprobs + runtime.sampling.token_ids_logprob.size(); ++k) {
             entry.top_token_ids.push_back(static_cast<std::uint32_t>(
                 round.top_indices[r][i][k].item<std::int64_t>()));
             entry.top_logprobs.push_back(round.top_values[r][i][k].item<float>());
@@ -3128,7 +3136,7 @@ public:
         scheduler_ipc::BatchTokenIDOutput::TokenLogprob entry;
         entry.token_id = output.token_ids[index];
         entry.logprob = output.logprobs[index].item<float>();
-        for (std::uint32_t k = 0; k < runtime.sampling.top_logprobs; ++k) {
+        for (std::uint32_t k = 0; k < runtime.sampling.top_logprobs + runtime.sampling.token_ids_logprob.size(); ++k) {
           entry.top_token_ids.push_back(static_cast<std::uint32_t>(output.top_indices[index][k].item<std::int64_t>()));
           entry.top_logprobs.push_back(output.top_values[index][k].item<float>());
         }
@@ -3362,13 +3370,9 @@ public:
            !req->output_ids.empty();
   }
 
-  // Records a request's new output token: its history, and for the
-  // penalizers which epoch launched the batch that produced it.
-  void note_token(Runtime &runtime, std::uint32_t token, std::uint64_t epoch) {
+  void note_token(Runtime &runtime, std::uint32_t token) {
     if (!runtime.first_token)
       runtime.first_token = Clock::now();
-    runtime.outputs_before_last_token = runtime.req->output_ids.size();
-    runtime.last_token_epoch = epoch;
     runtime.token_history.push_back(token);
   }
 
@@ -3393,12 +3397,11 @@ public:
   }
 
   // The scheduler result of one decode row of an overlapped step.
-  DecodeResult overlapped_decode_result(const ReqPtr &req, const SampledToken &sampled,
-                                        std::uint64_t launch_epoch) {
+  DecodeResult overlapped_decode_result(const ReqPtr &req, const SampledToken &sampled) {
     Runtime &runtime = runtimes_.at(req->rid);
     if (sampled.logprob)
       runtime.logprobs.push_back(token_logprob(sampled));
-    note_token(runtime, sampled.token_id, launch_epoch);
+    note_token(runtime, sampled.token_id);
     return {req->rid, sampled.token_id,
             sampled.grammar_error
                 ? std::optional<FinishReason>{grammar_accept_finish(*sampled.grammar_error)}
@@ -3426,8 +3429,7 @@ public:
       if (row == launched.step_reqs.end())
         throw std::logic_error("decode row was not in the launched step");
       results.push_back(overlapped_decode_result(
-          req, tokens[static_cast<std::size_t>(row - launched.step_reqs.begin())],
-          launched.launch_epoch));
+          req, tokens[static_cast<std::size_t>(row - launched.step_reqs.begin())]));
     }
     metrics.model_input_tokens += static_cast<std::int64_t>(batch.reqs.size());
     metrics.timed_decode_tokens += batch.reqs.size();
@@ -3533,7 +3535,7 @@ public:
     note_overlapped_decode_graph(*launched, synced ? &*synced : nullptr, main.reqs.size(),
                                  metrics);
     pending_decode_ = PendingDecode{std::move(*launched), main.reqs, original, cache_plan,
-                                    last_epoch_, scheduler_->running_batch(), step_stats,
+                                    scheduler_->running_batch(), step_stats,
                                     delay_sample};
     return OverlapLaunch::kLaunched;
   }
@@ -3606,7 +3608,7 @@ public:
                                  result.metrics);
     PendingDecode previous = std::move(*pending_decode_);
     pending_decode_ = PendingDecode{std::move(*launched), rows, {}, std::move(cache_plan),
-                                    last_epoch_, scheduler_->running_batch(), step_stats};
+                                    scheduler_->running_batch(), step_stats};
     const auto model_begin = Clock::now();
     const std::vector<DecodeResult> results =
         collect_decode_for(previous, previous.batch, result.metrics);
@@ -3920,7 +3922,7 @@ public:
       const std::uint32_t token = token_sample.token_id;
       if (token_sample.logprob)
         runtime.logprobs.push_back(token_logprob(token_sample));
-      note_token(runtime, token, c.launch_epoch);
+      note_token(runtime, token);
       const std::optional<FinishReason> finish = token_sample.grammar_error
           ? std::optional<FinishReason>{grammar_accept_finish(*token_sample.grammar_error)}
           : stop_reason(runtime);

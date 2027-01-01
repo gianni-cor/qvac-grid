@@ -316,6 +316,8 @@ TpModelWorker::Info glm5_next_worker_info(const Glm5NextConfig& config,
     const Glm5NextRuntimeConfig& resolved, const Glm5NextPools& pools) {
   const auto& dsa=pools.dsa->descriptor();
   TpModelWorker::Info info;
+  info.supports_input_logprobs = true;
+  info.supports_mixed_forward = true;
   info.vocab_size=config.integer("vocab_size");
   const auto& eos=config.text_config().object().at("eos_token_id");
   if (eos.is_integer()) info.eos_token_ids.push_back(eos.integer());

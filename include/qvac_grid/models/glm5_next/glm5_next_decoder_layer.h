@@ -15,6 +15,7 @@ struct Glm5NextGatherHook {
   // Eager ordered prefill uses the original per-request reduction shapes.
   Glm5NextRouterRows router;
   std::vector<std::int64_t> ffn_segments;
+  std::int64_t decode_start = -1;
   bool split_mhc = false;
   bool split_linear = false;
   void clear_prefill() {
@@ -22,6 +23,7 @@ struct Glm5NextGatherHook {
     router.decode_ranges.clear();
     router.decode_policy.reset();
     ffn_segments.clear();
+    decode_start = -1;
     split_mhc = split_linear = false;
   }
   void prepare_prefill(const ForwardBatch&, NcclGroup&, std::int64_t hidden);

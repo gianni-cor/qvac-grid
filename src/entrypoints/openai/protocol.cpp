@@ -338,7 +338,7 @@ void validate_request_features(const qvac_grid::json::Value::Object &values,
         throw std::invalid_argument("token_ids_logprob contains out-of-vocabulary token id " +
             std::to_string(token) + "; valid range is [0, " + std::to_string(vocab_size) + ").");
     }
-    throw std::invalid_argument("token_ids_logprob is not supported by the native runtime");
+    if (!generate) throw std::invalid_argument("token_ids_logprob requires /generate");
   }
   if (const auto* hidden = present("return_hidden_states")) {
     const auto capture = [](const qvac_grid::json::Value& mode) {
@@ -815,38 +815,41 @@ std::string generate_logprob_members(
            "," + std::to_string(token_id) + "," + text + "]";
   };
   std::string input_tokens = "[";
-  std::string input_top = "[";
   for (std::size_t index = 0; index < inputs.size(); ++index) {
-    if (index) {
-      input_tokens.push_back(',');
-      input_top.push_back(',');
-    }
-    const auto &entry = inputs[index];
-    input_tokens += entry_json(entry.logprob, entry.token_id);
-    if (!entry.logprob) {
-      input_top += "null";
-      continue;
-    }
-    input_top.push_back('[');
-    for (std::size_t position = 0; position < entry.top_logprobs.size();
-         ++position) {
-      if (position)
-        input_top.push_back(',');
-      input_top += entry_json(entry.top_logprobs[position].second,
-                              entry.top_logprobs[position].first);
-    }
-    input_top.push_back(']');
+    if (index) input_tokens.push_back(',');
+    input_tokens += entry_json(inputs[index].logprob, inputs[index].token_id);
   }
   std::string output =
       ",\"input_token_logprobs\":" + input_tokens + "]" +
       ",\"output_token_logprobs\":" +
       generate_logprob_entries_json(entries, detokenizer, with_text, false) +
       ",\"output_token_logprobs_length\":" + std::to_string(entries.size());
-  if (request.top_logprobs > 0)
-    output += ",\"input_top_logprobs\":" + input_top + "]" +
-              ",\"output_top_logprobs\":" +
-              generate_logprob_entries_json(entries, detokenizer, with_text,
-                                            true);
+  auto columns = [&](const auto& rows, std::size_t offset, std::size_t count, bool prompt) {
+    std::string json = "[";
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+      if (i) json += ',';
+      const auto& row = rows[i];
+      if (prompt && !row.logprob) {
+        json += "null";
+        continue;
+      }
+      json += '[';
+      for (std::size_t j = offset; j < std::min(offset + count, row.top_logprobs.size()); ++j) {
+        if (j != offset) json += ',';
+        const auto& [id, value] = row.top_logprobs[j];
+        json += entry_json(value, id);
+      }
+      json += ']';
+    }
+    return json + ']';
+  };
+  auto append = [&](const std::string& field, std::size_t offset, std::size_t count) {
+    if (!count) return;
+    output += ",\"input_" + field + "\":" + columns(inputs, offset, count, true);
+    output += ",\"output_" + field + "\":" + columns(entries, offset, count, false);
+  };
+  append("top_logprobs", 0, request.top_logprobs);
+  append("token_ids_logprobs", request.top_logprobs, request.sampling.token_ids_logprob.size());
   return output;
 }
 // http.HTTPStatus(...).name / .phrase for the statuses this server emits.

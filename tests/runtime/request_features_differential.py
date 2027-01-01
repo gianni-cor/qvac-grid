@@ -160,8 +160,10 @@ def main():
         for fields in ({"token_ids_logprob": [1]}, {"token_ids_logprob": []},
                        {"custom_params": {"x": 1}}, {"spaces_between_special_tokens": False},
                        {"beam_width": 2}, {"watermark": {"enabled": False}}):
-            add(path, fields, sampling=path == "/generate" and "token_ids_logprob" not in fields,
-                rejected="named")
+            if path == "/generate" and "token_ids_logprob" in fields:
+                add(path, fields)
+            else:
+                add(path, fields, sampling=path == "/generate", rejected="named")
         add(path, {})
         add(path, dict(return_hidden_states=False, custom_logit_processor="", lora_path=None,
                        token_ids_logprob=None, custom_params=None, spaces_between_special_tokens=None))

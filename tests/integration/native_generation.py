@@ -42,7 +42,9 @@ def main():
         def check_case(case, **options):
             expected = case["output_ids"]
             assert case["input_ids"] and expected
-            result = generate(dict(max_new_tokens=len(expected), ignore_eos=True),
+            sampling = dict(max_new_tokens=len(expected), ignore_eos=True)
+            sampling.update(case.get("sampling_params", {}))
+            result = generate(sampling,
                               input_ids=case["input_ids"], **options)
             actual = result["output_ids"]
             assert actual == expected, (len(case["input_ids"]), options, actual, expected)
@@ -124,6 +126,36 @@ def main():
         generate()  # Check progress on the model, not just the HTTP listener.
 
     generate({"repetition_penalty": 1.2})
+    if info.get("speculative_algorithm") in (None, "", "DFLASH"):
+        for filters in ({}, {"min_p": 0.08, "top_p": 0.9, "top_k": 32}):
+            params = dict(temperature=0.95, sampling_seed=321, ignore_eos=True, **filters)
+            first = generate(params, routed_dp_rank=0)["output_ids"]
+            assert first == generate(params, routed_dp_rank=0)["output_ids"]
+        assert len(generate(dict(temperature=0.8, min_p=0.1, ignore_eos=True))["output_ids"]) == 16
+        token = generate(return_logprob=True, return_text_in_logprobs=True)
+        _, selected, piece = token["meta_info"]["output_token_logprobs"][0]
+        if piece and piece.isascii():
+            forced = dict(logit_bias={str(selected): 100}, min_new_tokens=4)
+            for field, value in (("stop", piece), ("stop_regex", re.escape(piece))):
+                result = generate({**forced, field: [value]})
+                assert result["output_ids"] == [selected] * 5, result
+                assert result["text"] == piece * 4, result
+        ids = [selected, 0, selected]
+        meta = generate(return_logprob=True, top_logprobs_num=2,
+                        token_ids_logprob=ids)["meta_info"]
+        choices = meta["output_token_ids_logprobs"]
+        assert len(choices) == len(meta["output_token_logprobs"])
+        assert all([v[1] for v in row] == ids for row in choices)
+        assert choices[0][0][:2] == meta["output_token_logprobs"][0][:2]
+        assert all(len(row) == 2 for row in meta["output_top_logprobs"])
+        if info.get("enable_mixed_chunk"):
+            lengths = [1, max(2, info["chunked_prefill_size"] + 1)]
+            def one(n):
+                return generate(dict(ignore_eos=True), input_ids=[selected] * n,
+                                routed_dp_rank=0)["output_ids"]
+            reference = [one(n) for n in lengths]
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                assert list(pool.map(one, lengths)) == reference
     if info.get("speculative_algorithm") in ("DFLASH", "DSPARK"):
         token = generate()["output_ids"][0]
         forced = dict(logit_bias={str(token): 100}, stop_token_ids=[token])
@@ -133,7 +165,10 @@ def main():
     if os.environ.get("QVAC_GRID_TEST_NATIVE_INPUT_LOGPROBS") == "1":
         for k in (0, 3):
             meta = generate(return_logprob=True, logprob_start_len=0,
-                            top_logprobs_num=k)["meta_info"]
+                            token_ids_logprob=[0, 1], top_logprobs_num=k)["meta_info"]
+            asked = meta["input_token_ids_logprobs"]
+            assert len(asked) == meta["prompt_tokens"] and asked[0] is None
+            assert all([v[1] for v in row] == [0, 1] for row in asked[1:])
             rows = meta["input_token_logprobs"]
             assert len(rows) == meta["prompt_tokens"] > 1, meta
             assert all(math.isfinite(row[0]) and row[0] <= 0 for row in rows[1:]), meta

@@ -1,3 +1,5 @@
+#include "qvac_grid/speculative/dflash_draft_ring.h"
+#include "qvac_grid/sampling/logprob_selection.h"
 #include "qvac_grid/speculative/dflash_worker_v2.h"
 #include "qvac_grid/model_executor/uniform_spec_decode_graph.h"
 #include "qvac_grid/speculative/dflash_tokenizer.h"
@@ -178,6 +180,7 @@ bool dflash_draft_graph_capture(const DFlashDraftGraphConfig& config,
 struct DFlashWorkerV2::StartupBundle {
   std::unique_ptr<DraftTpModelWorker> worker;
   DFlashWorkerStartup options;
+  std::int64_t ring_stride;
 };
 
 std::string dflash_selector_capture_reason(const std::optional<std::string>& setting,
@@ -208,8 +211,6 @@ DFlashWorkerV2::StartupBundle DFlashWorkerV2::build_startup(ModelRunner& target,
       "DFLASH construction requires loaded target weights before pool allocation");
   TORCH_CHECK(!args.speculative_draft_model_path.empty(),
       "DFLASH speculative decoding requires setting --speculative-draft-model-path.");
-  TORCH_CHECK(!args.speculative_dflash_draft_kv_ring,
-      "DFLASH draft KV ring storage/lifecycle is not implemented");
   TORCH_CHECK(args.page_size > 0 && !args.speculative_draft_attention_backend.empty(),
       "DFLASH construction requires resolved page size and draft attention backend");
   const auto path = args.speculative_draft_model_path / "config.json";
@@ -261,8 +262,15 @@ DFlashWorkerV2::StartupBundle DFlashWorkerV2::build_startup(ModelRunner& target,
   options.use_quant_head = use_quant_head;
   options.block_verification = args.speculative_use_block_verification;
   options.gather_candidates = std::move(gather_candidates);
+  std::int64_t ring_stride = 0;
+  if (args.speculative_dflash_draft_kv_ring) {
+    const auto left = get_dflash_attention_sliding_window_size(hf_config, false);
+    TORCH_CHECK(left && *left >= 0 && args.disable_radix_cache && !args.enable_hierarchical_cache,
+                "DFLASH draft ring requires request-local sliding attention");
+    ring_stride = draft_kv_ring_rows_per_req(*left, width, 1);
+  }
   return {build_draft_tp_worker(std::move(rc), std::move(execution), package),
-          std::move(options)};
+          std::move(options), ring_stride};
 }
 
 DFlashWorkerV2::DFlashWorkerV2(const PackageKernels& kernels, ModelRunner& target,
@@ -274,7 +282,9 @@ DFlashWorkerV2::DFlashWorkerV2(const PackageKernels& kernels, ModelRunner& targe
 
 DFlashWorkerV2::DFlashWorkerV2(const PackageKernels& kernels, ModelRunner& target,
     StartupBundle startup)
-    : DFlashWorkerV2(kernels, target, std::move(startup.worker), startup.options) {}
+    : DFlashWorkerV2(kernels, target, std::move(startup.worker), startup.options) {
+  ring_stride_ = startup.ring_stride;
+}
 
 DFlashWorkerV2::DFlashWorkerV2(const PackageKernels& kernels, ModelRunner& target,
     std::unique_ptr<DraftTpModelWorker> draft, const DFlashWorkerStartup& options)
@@ -414,6 +424,33 @@ void DFlashWorkerV2::shutdown_collectives() {
   target_worker().shutdown_collectives();
 }
 
+// A prompt chunk may span several turns of its ring. Project just the
+// surviving suffix per request so no two writes race for the same KV slot.
+void DFlashWorkerV2::append_prefill(const ForwardBatch& batch, const at::Tensor& hidden,
+    const at::Tensor& locations, const at::Tensor& positions, const at::Tensor& swa) {
+  if (!ring_stride_) {
+    append_target_hidden_to_draft_kv_by_loc(hidden, locations, positions, {}, {}, swa);
+    return;
+  }
+  TORCH_CHECK(batch.extend_seq_lens_cpu && batch.extend_prefix_lens_cpu,
+              "DFLASH draft ring requires prefill lengths");
+  std::vector<at::Tensor> states, slots, pos;
+  const auto& table = draft_model_runner().request_pool()->req_to_token();
+  std::int64_t offset = 0;
+  for (std::int64_t i = 0; i < batch.batch_size; ++i) {
+    const auto length = batch.extend_seq_lens_cpu->at(i);
+    const auto end = batch.extend_prefix_lens_cpu->at(i) + length;
+    offset += length;
+    const auto kept = std::min<std::int64_t>(length, ring_stride_);
+    auto index = batch.req_pool_indices.narrow(0, i, 1).to(at::kLong);
+    slots.push_back(table.narrow(1, end - kept, kept).index_select(0, index).flatten());
+    states.push_back(hidden.narrow(0, offset - kept, kept));
+    pos.push_back(positions.narrow(0, offset - kept, kept));
+  }
+  append_target_hidden_to_draft_kv_by_loc(at::cat(states), at::cat(slots).to(at::kLong),
+                                         at::cat(pos));
+}
+
 // The extend branch: the target forward with FULL capture, then the prompt
 // context write into the draft KV at the target's locations (full-context
 // drafts share the request table). Sampling and the seed of the next draft
@@ -447,7 +484,7 @@ ModelRunnerOutput DFlashWorkerV2::forward(ForwardBatch& batch) {
   TORCH_CHECK(locations.defined(), "DFLASH prefill expected out_cache_loc, but got None.");
   TORCH_CHECK(!draft_window_size_,
       "DFLASH compact draft window serving is not attached; omit --speculative-draft-window-size");
-  append_target_hidden_to_draft_kv_by_loc(output.logits_output.hidden_states,
+  append_prefill(batch, output.logits_output.hidden_states,
       locations, dp ? local_positions : batch.positions);
   output.logits_output.hidden_states = at::Tensor{};
   return output;
@@ -605,7 +642,7 @@ std::optional<SpeculativeStep> DFlashWorkerV2::launch_speculative_step(
   for (const auto* params : sampling->params)
     if (params->return_logprobs) {
       return_logprob = true;
-      top_k = std::max<std::int64_t>(top_k, std::min<std::int64_t>(params->top_logprobs, info_.vocab_size));
+      top_k = std::max<std::int64_t>(top_k, logprob_columns(*params));
     }
   auto& logits_output = completed.target_output.logits_output;
   if (return_logprob)
@@ -628,7 +665,7 @@ std::optional<SpeculativeStep> DFlashWorkerV2::launch_speculative_step(
   }
   for (const auto* params : sampling->params) {
     step.return_logprobs.push_back(params->return_logprobs);
-    step.top_logprobs.push_back(params->top_logprobs);
+    step.top_logprobs.push_back(logprob_columns(*params));
   }
   return step;
 }
@@ -742,9 +779,24 @@ void DFlashWorkerV2::alloc_memory_pool() {
   TORCH_CHECK(target.request_pool() && page > 0 && pages > 0,
       "DFLASH draft pool allocation requires allocated target pools");
   runner.configure_request_capacity(target.state_slots());
-  runner.model().configure_draft_capacity(pages * page, page);
-  if (!draft_window_size_) runner.bind_request_pool(target_model_runner_->request_pool());
+  auto capacity = pages * page;
+  if (ring_stride_) {
+    // FA3 indexes pages. Keep every wrap and every request page aligned.
+    ring_stride_ = ((ring_stride_ - 1) / page + 1) * page;
+    capacity = draft_kv_ring_pool_rows(target.state_slots(), ring_stride_, page);
+  } else if (!draft_window_size_) {
+    runner.bind_request_pool(target_model_runner_->request_pool());
+  }
+  runner.model().configure_draft_capacity(capacity, page);
   runner.alloc_memory_pool();
+  if (ring_stride_) {
+    auto table = runner.request_pool()->req_to_token();
+    auto bases = at::arange(table.size(0), table.options()).unsqueeze(1) * ring_stride_ + page;
+    auto offsets = at::arange(table.size(1), table.options()).remainder(ring_stride_);
+    at::add_out(table, bases, offsets);
+    std::clog << "DFLASH draft KV ring rows per request=" << ring_stride_
+              << " pool rows=" << capacity << '\n';
+  }
   TORCH_CHECK(runner.kv_pools().size() == 1,
       "DFLASH paged draft requires one rank-local KV pool");
   router_ = &runner.kv_pools().front()->layer_router(&kernels_);
@@ -872,7 +924,7 @@ DFlashAcceptOutput DFlashWorkerV2::accept_block_selector_sampled(
   return accept_block_selector(candidates, logits, ids, q,
       [&](const at::Tensor& c, const at::Tensor& target, const at::Tensor& dense) {
         const auto bs = c.size(0), width = c.size(1);
-        auto probs = !sampling.need_top_k && !sampling.need_top_p
+        auto probs = !sampling.need_top_k && !sampling.need_top_p && !sampling.min_ps.defined()
             ? sampler.speculative_plain_target_probs(target, sampling.temperatures, width)
             : sampler.build_speculative_verify_target_probs(target, sampling, width);
         // Draw gamma coins then one final coin per request, even in block
@@ -962,6 +1014,9 @@ DFlashVerifyCompletionOutput DFlashWorkerV2::forward_decode_batch(
   target_sampling.temperatures = sampling.temperatures;
   target_sampling.top_ks = sampling.top_ks;
   target_sampling.top_ps = sampling.top_ps;
+  if (sampling.need_min_p_sampling) target_sampling.min_ps = sampling.min_ps;
+  if (sampling.positions.defined() && !sampling.sampling_seed.defined())
+    target_sampling.requests = &sampling;
   target_sampling.need_top_k = sampling.need_top_k_sampling;
   target_sampling.need_top_p = sampling.need_top_p_sampling;
   target_sampling.has_sampling_seed = sampling.sampling_seed.defined();
@@ -1060,7 +1115,7 @@ DFlashVerifyCompletionOutput DFlashWorkerV2::forward_decode(
   completion.candidates = proposed.draft_tokens;
   completion.prefix_lens = prefix;
   completion.positions = verify.positions;
-  completion.draft_cache_locs = block.verify_cache_locs.flatten();
+  completion.draft_cache_locs = ring_stride_ ? draft_batch.out_cache_loc : block.verify_cache_locs.flatten();
   if (in.full_to_swa.defined())
     completion.swa_cache_locs = in.full_to_swa.index_select(0, completion.draft_cache_locs.to(at::kLong));
   completion.req_pool_indices = committed.req_pool_indices;
@@ -1127,8 +1182,8 @@ DFlashPrefillCompletionOutput DFlashWorkerV2::complete_prefill(
       "DFLASH prefill expected out_cache_loc, but got None.");
   // init_new already computed these extend positions from the same host
   // prefix/extend lengths. Keep its owner rather than duplicate preparation.
-  append_target_hidden_to_draft_kv_by_loc(target.logits_output.hidden_states,
-      in.draft_cache_locs, batch.positions, {}, {}, in.swa_cache_locs);
+  append_prefill(batch, target.logits_output.hidden_states,
+      in.draft_cache_locs, batch.positions, in.swa_cache_locs);
   target.logits_output.hidden_states = at::Tensor{};
   auto next = make_draft_input_v2(ids, lengths);
   return {std::move(target), std::move(ids), lengths, std::move(next)};
@@ -1267,6 +1322,27 @@ DFlashVerifyCompletionOutput DFlashWorkerV2::complete_verify_selector(
     return complete_verify_greedy(std::move(target), in);
   auto& logits = target.logits_output.next_token_logits;
   adjust_verify_logits(logits, in);
+  // For seeded rows compare each draft token to a position-keyed target
+  // draw. The draft can change the number accepted but never the stream.
+  if (const auto* rows = sampling.requests) {
+    auto scaled = logits / rows->temperatures.repeat_interleave(block_size_, 0);
+    auto draws = sampler.seeded_predictions(scaled, *rows, in.prefix_lens, block_size_);
+    auto accepted = accept_block_greedy(in.candidates, logits, in.prefix_lens,
+                                        draws, in.sync_target_predict);
+    if (std::any_of(rows->params.begin(), rows->params.end(), [](auto* p) { return !p->seed; })) {
+      auto random = accept_block_selector_sampled(in.candidates, logits, ids, q,
+          sampling, sampler, block_verification, in.sync_target_predict);
+      for (std::int64_t i = 0; i < rows->size(); ++i) {
+        if (rows->params[i]->seed) continue;
+        accepted.accept_len[i].copy_(random.accept_len[i]);
+        accepted.commit_lens[i].copy_(random.commit_lens[i]);
+        accepted.bonus[i].copy_(random.bonus[i]);
+        accepted.out_tokens[i].copy_(random.out_tokens[i]);
+      }
+      accepted.new_seq_lens = at::Tensor{};
+    }
+    return finish_verify(std::move(target), in, std::move(accepted));
+  }
   auto accepted = accept_block_selector_sampled(in.candidates, logits, ids, q,
       sampling, sampler, block_verification, in.sync_target_predict);
   return finish_verify(std::move(target), in, std::move(accepted));
@@ -1334,6 +1410,11 @@ ForwardBatch DFlashWorkerV2::prepare_draft_forward(ModelRunner& runner,
   batch.req_pool_indices = in.req_pool_indices;
   batch.seq_lens = prefix;
   batch.out_cache_loc = block.verify_cache_locs.flatten();
+  if (ring_stride_) {
+    const auto& table = runner.request_pool()->req_to_token();
+    batch.out_cache_loc = table.index({in.req_pool_indices.to(at::kLong).view({bs, 1}),
+        block.positions.to(at::kLong).view({bs, block_size_})}).flatten().to(at::kLong);
+  }
   batch.seq_lens_sum = sum;
   auto host_i64 = host.to(at::kCPU, at::kLong).contiguous();
   batch.seq_lens_cpu.assign(host_i64.data_ptr<std::int64_t>(),

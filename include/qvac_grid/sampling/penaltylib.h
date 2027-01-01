@@ -36,7 +36,8 @@ class BatchedPenalizerOrchestrator final {
   // cumulate_output_tokens: one output token per request; rows of -1 are
   // skipped.
   void cumulate_output_tokens(std::span<const std::int64_t> rows,
-                              std::span<const std::int64_t> tokens);
+                              std::span<const std::int64_t> tokens,
+                              const at::Tensor& pending_ids = {});
 
   // One batch's penalties, one row per batch row, each undefined when no row
   // of the batch requires that penalizer. Read-only: they may be the cached

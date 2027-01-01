@@ -484,6 +484,9 @@ class DFlashWorkerV2 final : public TpModelWorker {
   KVLayerRouter* router_ = nullptr;
   at::Device device_;
   std::int64_t max_position_hint_;
+  std::int64_t ring_stride_ = 0;
+  void append_prefill(const ForwardBatch&, const at::Tensor& hidden,
+      const at::Tensor& locations, const at::Tensor& positions, const at::Tensor& swa = {});
   std::optional<std::int64_t> draft_window_size_;
   std::int64_t draft_compact_page_size_;
   std::int64_t block_size_;

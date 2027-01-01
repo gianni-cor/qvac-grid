@@ -65,7 +65,7 @@ void print_usage(const char *program, std::ostream &output) {
             " [--speculative-algorithm EAGLE|NEXTN|NGRAM|dspark|DFLASH|none]"
             " [--speculative-num-steps N] [--speculative-eagle-topk N]"
             " [--speculative-num-draft-tokens N]"
-            " [--speculative-dflash-block-size N]"
+            " [--speculative-dflash-block-size N] [--speculative-dflash-draft-kv-ring]"
             " [--speculative-draft-window-size N] [--speculative-draft-sink-size N]"
             " [--speculative-use-block-verification] [--speculative-use-rejection-sampling]"
             " [--speculative-draft-attention-backend NAME]"
@@ -472,6 +472,10 @@ static ServerArgs parse_server_args_into(int argc, char **argv, ServerArgs resul
     }
     if (option == "--enable-hierarchical-cache" || option == "--enable-hicache") {
       result.enable_hierarchical_cache = true;
+      continue;
+    }
+    if (option == "--speculative-dflash-draft-kv-ring") {
+      result.speculative_dflash_draft_kv_ring = true;
       continue;
     }
     if (option == "--disable-radix-cache") {

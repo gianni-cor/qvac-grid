@@ -13,6 +13,7 @@
 #include "qvac_grid/model_executor/forward_batch.h"
 #include "qvac_grid/layers/vocab_parallel_embedding.h"
 #include "qvac_grid/layers/attention/kda_prefill_graph.h"
+#include "qvac_grid/layers/attention/attention_registry.h"
 #include "qvac_grid/multimodal/multimodal_embedding.h"
 #include "qvac_grid/kernels/kernel_backend_defaults.h"
 #include "qvac_grid/layers/quantization/fp8.h"
@@ -21,6 +22,7 @@
 #include <c10/cuda/CUDAGraphsC10Utils.h>
 #include <cstring>
 #include <iostream>
+#include <numeric>
 #include <stdexcept>
 
 namespace qvac_grid {
@@ -206,14 +208,21 @@ class Glm5NextModel {
         attention = [this, p = layer.get()](const at::Tensor& hidden) {
           // A KDA layer clears the carried top-k indices.
           carried_topk_ = at::Tensor();
-          return p->forward(hidden, *batch_, metadata_.linear, *pools_.kda, &metadata_.track, prefill_metadata_);
+          if (mixed_) mixed_->topk = at::Tensor();
+          return attention_rows(hidden, [&](const at::Tensor& rows, ForwardBatch& batch, bool decode) {
+            auto& meta = decode ? mixed_->metadata : metadata_;
+            return p->forward(rows, batch, meta.linear, *pools_.kda, &meta.track, prefill_metadata_);
+          });
         };
         linear_.push_back(std::move(layer));
       } else {
         auto layer = std::make_unique<Glm5NextAttention>(weights_, config, quant_.get(),
             prefix + ".self_attn", i, *kernels_, device, attn_parallel);
         attention = [this, p = layer.get()](const at::Tensor& hidden) {
-          return p->forward(hidden, *batch_, *pools_.dsa, *topk_, carried_topk_);
+          return attention_rows(hidden, [&](const at::Tensor& rows, ForwardBatch& batch, bool decode) {
+            if (mixed_) mixed_->backend->forward_metadata = decode ? mixed_->paged : mixed_->ragged;
+            return p->forward(rows, batch, *pools_.dsa, *topk_, decode ? mixed_->topk : carried_topk_);
+          });
         };
         full_.push_back(std::move(layer));
       }
@@ -266,10 +275,66 @@ class Glm5NextModel {
     if (ordered_gather_)
       ordered_gather_->prepare_prefill(b, *group_, dp_attention_->config.hidden_size);
 #endif
-    metadata_ = make_glm5_next_forward_metadata(b, slots, pools_.kda->capacity(),
-        config_.text_config().object().at("linear_attn_config").object().at("short_conv_kernel_size").integer() - 1,
-        pools_.requests->size(), flashinfer_prefill_);
-    metadata_.linear.backend = &get_attn_backend();
+    auto prepare_linear = [&](const ForwardBatch& rows) {
+      auto metadata = make_glm5_next_forward_metadata(rows, slots, pools_.kda->capacity(),
+          config_.text_config().object().at("linear_attn_config").object().at("short_conv_kernel_size").integer() - 1,
+          pools_.requests->size(), flashinfer_prefill_);
+      metadata.linear.backend = &get_attn_backend();
+      return metadata;
+    };
+    mixed_.reset();
+    const auto real = b.original_batch_size.value_or(b.batch_size);
+    const auto prompts = b.num_prefill_reqs;
+    if (b.forward_mode == ForwardMode::EXTEND && prompts > 0 && prompts < real) {
+      // Keep KDA recurrence and DSA paged attention on their decode kernels.
+      // The two local attention views still share a packed expert forward.
+      auto& m = mixed_.emplace();
+      const auto count = real - prompts;
+      const auto split = b.original_num_tokens.value_or(b.num_tokens()) - count;
+      auto view = [&](ForwardBatch& dst, int64_t first, int64_t size, int64_t start, int64_t tokens) {
+        dst.device = b.device;
+        dst.batch_size = size;
+        dst.input_ids = b.input_ids.narrow(0, start, tokens);
+        dst.positions = b.positions.narrow(0, start, tokens);
+        dst.out_cache_loc = b.out_cache_loc.narrow(0, start, tokens);
+        dst.req_pool_indices = b.req_pool_indices.narrow(0, first, size);
+        dst.seq_lens = b.seq_lens.narrow(0, first, size);
+        dst.req_pool_indices_cpu.assign(b.req_pool_indices_cpu.begin() + first,
+                                        b.req_pool_indices_cpu.begin() + first + size);
+        dst.seq_lens_cpu.assign(b.seq_lens_cpu.begin() + first, b.seq_lens_cpu.begin() + first + size);
+        dst.seq_lens_sum = std::accumulate(dst.seq_lens_cpu.begin(), dst.seq_lens_cpu.end(), int64_t{0});
+      };
+      auto& prefix = m.prefix;
+      view(prefix, 0, prompts, 0, split);
+      prefix.forward_mode = ForwardMode::EXTEND;
+      prefix.num_prefill_reqs = prompts;
+      prefix.extend_num_tokens = split;
+      prefix.extend_seq_lens = b.extend_seq_lens.narrow(0, 0, prompts);
+      prefix.extend_prefix_lens = b.extend_prefix_lens.narrow(0, 0, prompts);
+      prefix.extend_seq_lens_cpu = b.extend_seq_lens_cpu;
+      prefix.extend_prefix_lens_cpu = b.extend_prefix_lens_cpu;
+      prefix.mamba_track_indices_cpu = b.mamba_track_indices_cpu;
+      prefix.mamba_track_mask_cpu = b.mamba_track_mask_cpu;
+      prefix.mamba_track_seqlens_cpu = b.mamba_track_seqlens_cpu;
+      prefix.extend_seq_lens_cpu->resize(prompts);
+      prefix.extend_prefix_lens_cpu->resize(prompts);
+      if (prefix.mamba_track_indices_cpu) prefix.mamba_track_indices_cpu->resize(prompts);
+      if (prefix.mamba_track_mask_cpu) prefix.mamba_track_mask_cpu->resize(prompts);
+      if (prefix.mamba_track_seqlens_cpu) prefix.mamba_track_seqlens_cpu->resize(prompts);
+      metadata_ = prepare_linear(prefix);
+      view(m.decode, prompts, count, split, count);
+      m.decode.forward_mode = ForwardMode::DECODE;
+      m.metadata = prepare_linear(m.decode);
+      m.backend = &get_attn_backend();
+      if (auto* hybrid = dynamic_cast<HybridLinearAttnBackend*>(m.backend))
+        m.backend = &hybrid->full_attention_backend();
+      m.backend->init_forward_metadata(prefix);
+      m.ragged = m.backend->forward_metadata;
+      m.backend->init_forward_metadata(m.decode);
+      m.paged = m.backend->forward_metadata;
+    } else {
+      metadata_ = prepare_linear(b);
+    }
     prefill_metadata_=nullptr;
     if(b.prefill_cuda_graph_num_tokens>0) {
       auto& graph=prefill_metadata_by_bucket_[b.prefill_cuda_graph_num_tokens];
@@ -308,6 +373,7 @@ class Glm5NextModel {
   void prepare_graph(ForwardBatch& b, const Glm5NextForwardMetadata& metadata) {
     prefill_metadata_=nullptr;
     if (ordered_gather_) ordered_gather_->clear_prefill();
+    mixed_.reset();
     metadata_ = metadata;
     metadata_.linear.backend = &get_attn_backend();
     carried_topk_ = at::Tensor(); batch_ = &b;
@@ -434,6 +500,29 @@ class Glm5NextModel {
   std::optional<c10::cuda::CUDAStream> alt_stream_;
   std::vector<std::unique_ptr<Glm5NextLinearAttention>> linear_;
   std::vector<std::unique_ptr<Glm5NextAttention>> full_;
+  template <class Fn>
+  at::Tensor attention_rows(const at::Tensor& hidden, Fn forward) {
+    if (!mixed_) return forward(hidden, *batch_, false);
+    auto& m = *mixed_;
+    const auto split = m.prefix.num_tokens();
+    auto prompt = forward(hidden.narrow(0, 0, split), m.prefix, false);
+    ForwardFlagScope decode(&ForwardContext::is_prefill, false);
+    Glm5NextBlasScope policy(m.policy);
+    auto generated = forward(hidden.narrow(0, split, m.decode.batch_size), m.decode, true);
+    auto output = at::zeros_like(hidden);
+    output.narrow(0, 0, split).copy_(prompt);
+    output.narrow(0, split, m.decode.batch_size).copy_(generated);
+    return output;
+  }
+  struct MixedAttention {
+    ForwardBatch prefix, decode;
+    AttentionBackend* backend = nullptr;
+    std::shared_ptr<AttentionMetadata> ragged, paged;
+    at::Tensor topk;
+    Glm5NextForwardMetadata metadata;
+    Glm5NextBlasPolicy policy;
+  };
+  std::optional<MixedAttention> mixed_;
   Glm5NextForwardMetadata metadata_;
   ForwardBatch* batch_ = nullptr;
   at::Tensor carried_topk_;

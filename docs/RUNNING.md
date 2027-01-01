@@ -8,14 +8,20 @@ Native CUDA builds use the PyTorch sampler by default. Leave
 listed in the model tables requires a build with the FlashInfer sampling module.
 Deterministic inference always selects PyTorch.
 
-The native MoE build supports regex and JSON Schema constraints and
-DFlash sampling with temperature, top-k and top-p. DFlash and DSpark apply
-frequency, presence and repetition penalties at each verified position.
-They mask stop tokens until `min_new_tokens` is reached. Speculative
-decoding rejects positive `min_p` values.
-For prompt logprobs on DeepSeek V4.1 and Qwen3.8, send `return_logprob=true`
-and `logprob_start_len=0` to `/generate`. The GLM-5.3 Flash worker supports
-output logprobs only. Omit `logprob_start_len` for that worker.
+The native MoE build supports regex and JSON Schema constraints. Ordinary
+and DFlash decoding support temperature, top-k, top-p and min-p filtering.
+Set `sampling_params.sampling_seed` on `/generate` or `seed` on an OpenAI
+request for repeatable target draws at each token position. This does not
+require deterministic model kernels. Results can still differ if logits change.
+DFlash and DSpark apply frequency, presence and repetition penalties at
+each verified position. Stop strings and regexes are matched only against
+tokens generated after the required `min_new_tokens` prefix.
+
+For prompt logprobs on GLM-5.3 Flash, DeepSeek V4.1 and Qwen3.8, send
+`return_logprob=true` and `logprob_start_len=0` to `/generate`. For ordinary
+and DFlash requests, add a flat `token_ids_logprob` list at the top level
+to receive `input_token_ids_logprobs` and `output_token_ids_logprobs` in
+request order alongside any top-k logprobs.
 
 | Checkpoint | Launch instructions |
 |---|---|
@@ -686,7 +692,8 @@ checkpoint (`GLM-5.3-Flash`) and the same two paths. The catalog selects:
 | `--quantization` | `modelopt_fp4`, `fp8` (B300) |
 | `--sampling-backend` | `flashinfer`, `pytorch` |
 | `--ep-size` | Defaults to 4 or 8 in the corresponding attention DP profile. Use 1 for tensor-parallel routed experts. Values above 1 require attention DP. |
-| `--enable-deterministic-inference`, `--enable-mixed-chunk`, `--enable-torch-symm-mem`, `--enforce-disable-flashinfer-allreduce-fusion` | rejected |
+| `--enable-mixed-chunk` | Ordinary decoding with chunked prefill |
+| `--enable-deterministic-inference`, `--enable-torch-symm-mem`, `--enforce-disable-flashinfer-allreduce-fusion` | rejected |
 
 ## GLM-5.3
 
@@ -821,8 +828,11 @@ verify snapshots need memory flags like the ones above.
   draft with an FP8 target. A FlashInfer draft requires compute-dtype KV.
 - **Other flags.** `--speculative-use-block-verification` is honored.
   `--speculative-draft-window-size` (compact draft cache) is rejected. The
-  draft KV ring is not implemented: if the draft qualifies for it, startup
-  fails; set `SGLANG_ENABLE_DFLASH_DRAFT_KV_RING=0`.
+  `--speculative-dflash-draft-kv-ring` flag gives each request a bounded,
+  page-aligned draft KV buffer. It requires `--disable-radix-cache`, no
+  HiCache, and a native FA3 or FlashInfer MHA/GQA draft with sliding attention
+  in every layer. The checkpoint supplies the window. The target cache
+  retains its original layout.
 - **Logprobs.** `return_logprob` and `top_logprobs_num` are returned on
   DFLASH decode steps.
 - **Targets.** Qwen3.5 and GLM-5.3-Flash. Qwen4Exp accepts only a block of
@@ -1200,8 +1210,8 @@ library; put a TLS proxy in front of it when needed.
 - **Sampling:** temperature, top_k, top_p, min_p, repetition, frequency and
   presence penalties, `min_new_tokens`, stop strings and token IDs,
   `ignore_eos`, `logit_bias`, and grammars (JSON schema, regex, EBNF and
-  `response_format`, through XGrammar). With speculative decoding a request
-  with `min_p` above 0 is refused with HTTP 400.
+  `response_format`, through XGrammar). Speculative algorithms other than
+  DFlash reject positive `min_p` values.
 - **Logprobs:** output and prompt logprobs, including top-k.
 - **Chat:** tools and `tool_choice`, `chat_template_kwargs` (for example
   `enable_thinking` or `reasoning_effort`) and `separate_reasoning`.

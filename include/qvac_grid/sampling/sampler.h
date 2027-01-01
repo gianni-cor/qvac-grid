@@ -30,6 +30,8 @@ struct SpeculativeVerifySamplingInfo {
   bool has_sampling_seed = false;
   bool use_sparse_topk = true;
   std::optional<std::int64_t> max_top_k, uniform_top_k_value;
+  at::Tensor min_ps;
+  const SamplingBatchInfo* requests = nullptr;
 };
 
 struct SampledToken {
@@ -135,6 +137,10 @@ class Sampler final {
   [[nodiscard]] std::pair<at::Tensor, at::Tensor> speculative_verify_coins(
       const at::Tensor& seeds, const at::Tensor& seq_lens, std::int64_t rows,
       std::int64_t draft_tokens);
+
+  // Draw from the target at absolute positions for explicitly seeded requests.
+  [[nodiscard]] at::Tensor seeded_predictions(const at::Tensor& logits,
+      const SamplingBatchInfo& info, const at::Tensor& positions, std::int64_t width) const;
 
  private:
   std::pair<std::uint64_t, std::uint64_t> next_seed_and_offset(std::uint64_t increment);

@@ -21,6 +21,7 @@ struct InputLogprobRow {
   // extend_input_logprob_token_ids for this row: the prompt token each
   // logprob row predicts, zero-padded to extend_len - extend_logprob_start.
   std::vector<std::int64_t> token_ids;
+  std::vector<std::int64_t> requested_ids;
 };
 
 struct InputLogprobOutput {

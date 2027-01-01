@@ -61,6 +61,7 @@ struct BatchRowView {
   bool return_logprob = false;
   std::int64_t logprob_start_len = -1;
   std::int32_t top_logprobs_num = 0;
+  std::span<const std::uint32_t> token_ids_logprob;
   // A not-yet-collected input is identified in TP consensus by its producer,
   // as FutureMap does, rather than by synchronizing its value to the host.
   std::uint64_t input_future_epoch = 0;

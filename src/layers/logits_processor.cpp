@@ -25,9 +25,6 @@ LogitsMetadata LogitsMetadata::from_forward_batch(const ForwardBatch& b) {
     throw std::invalid_argument("LogitsProcessor: missing DP logprob token counts");
   if (b.return_hidden_states_before_norm)
     throw std::invalid_argument("LogitsProcessor: pre-norm hidden capture is not ported");
-  if (b.token_ids_logprobs)
-    for (const auto& ids : *b.token_ids_logprobs)
-      if (!ids.empty()) throw std::invalid_argument("LogitsProcessor: token_ids_logprobs is not ported");
   LogitsMetadata m;
   m.forward_mode = b.original_forward_mode == ForwardMode::IDLE ? ForwardMode::IDLE : b.forward_mode;
   m.padded_idle_prefill = is_idle(m.forward_mode) && b.original_num_tokens == 0 &&
@@ -56,6 +53,7 @@ LogitsMetadata LogitsMetadata::from_forward_batch(const ForwardBatch& b) {
       if (offset + count > ids.size()) throw std::invalid_argument("LogitsProcessor: short logprob token ids");
       InputLogprobRow row{lengths[i], starts[i], static_cast<std::uint32_t>(tops[i]), {}};
       row.token_ids.assign(ids.begin() + offset, ids.begin() + offset + count);
+      if (b.token_ids_logprobs) row.requested_ids = b.token_ids_logprobs->at(i);
       m.input_logprob_rows.push_back(std::move(row));
       m.extend_return_logprob |= count > 0;
       offset += count;
@@ -239,7 +237,7 @@ at::Tensor LogitsProcessor::_get_pruned_states(const at::Tensor& hidden,
   // Input-logprob pruning is owned by the existing InputLogprobProcessor;
   // forward wraps it so the chunk schedule and index construction stay shared.
   if (m.select_index.defined()) return hidden.index_select(0, m.select_index).contiguous();
-  if (m.forward_mode == ForwardMode::EXTEND) {
+  if (m.forward_mode == ForwardMode::EXTEND || is_mixed(m.forward_mode)) {
     if (!m.extend_seq_lens.defined()) throw std::invalid_argument("LogitsProcessor: missing extend lengths");
     return hidden.index_select(0, m.extend_seq_lens.cumsum(0).to(at::kLong) - 1).contiguous();
   }
@@ -251,7 +249,7 @@ LogitsProcessorOutput LogitsProcessor::forward(const at::Tensor& hidden,
     const AuxHiddenStates& aux) const {
   if (m.global_num_tokens_for_logprob_gpu.defined() && !dp_attention_)
     throw std::invalid_argument("LogitsProcessor: DP metadata requires worker-owned groups");
-  if (m.forward_mode != ForwardMode::EXTEND && m.forward_mode != ForwardMode::DECODE &&
+  if (!is_mixed(m.forward_mode) && m.forward_mode != ForwardMode::EXTEND && m.forward_mode != ForwardMode::DECODE &&
       m.forward_mode != ForwardMode::IDLE && m.forward_mode != ForwardMode::TARGET_VERIFY &&
       m.forward_mode != ForwardMode::DRAFT_EXTEND_V2)
     throw std::invalid_argument("LogitsProcessor: unported forward mode (including dLLM)");
@@ -268,7 +266,7 @@ LogitsProcessorOutput LogitsProcessor::forward(const at::Tensor& hidden,
     return out;
   }
   if (m.extend_return_logprob) {
-    if (m.forward_mode != ForwardMode::EXTEND || m.select_index.defined())
+    if ((!is_mixed(m.forward_mode) && m.forward_mode != ForwardMode::EXTEND) || m.select_index.defined())
       throw std::invalid_argument("LogitsProcessor: input logprobs require ordinary EXTEND");
     auto computed = input_logprob_processor_.forward(hidden, m.input_logprob_rows,
         [&](const at::Tensor& rows) { return _get_logits(rows, heads, gather, {}, &m); },

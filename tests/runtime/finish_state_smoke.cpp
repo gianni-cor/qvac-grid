@@ -51,6 +51,23 @@ int main() {
       ignore.ignore_eos = true;
       expect(!update_finish_state(ignore, output, 1, false), "ignore_eos keeps going");
     }
+    for (bool regex : {false, true}) {
+      auto gated = criteria(10);
+      gated.min_new_tokens = 2;
+      if (regex) {
+        gated.stop_regex_strs = {"a"};
+        gated.stop_regex.emplace_back("a");
+        gated.stop_regex_max_len = 1;
+      } else {
+        gated.stop_strs = {"a"};
+        gated.stop_str_max_len = 1;
+      }
+      const std::vector<std::uint32_t> early = {0, 0, 1};
+      expect(!update_finish_state(gated, early, 3, false, decode), "ignore early text match");
+      const std::vector<std::uint32_t> chain = {0, 0, 1, 0, 1};
+      auto stop = update_finish_state(gated, chain, 5, false, decode);
+      expect(stop && stop->finished_len == 4, "first eligible text match in chain");
+    }
     // A speculative chain that accepts tokens past the stop keeps the prefix
     // through the stop.
     {

@@ -34,7 +34,8 @@ std::int64_t locate_str_stop_finished_len(const StopCriteria& criteria,
                                           const std::string& stop_str,
                                           const TailDetokenizer& detokenize) {
   const auto output_len = static_cast<std::int64_t>(output_ids.size());
-  const std::int64_t tail_len = stop_match_tail_len(criteria, output_len, new_accepted_len);
+  const std::int64_t tail_len = std::min<std::int64_t>(
+      output_len - criteria.min_new_tokens, stop_match_tail_len(criteria, output_len, new_accepted_len));
   const std::int64_t start = output_len - tail_len;
   for (std::int64_t token_count = std::max<std::int64_t>(1, tail_len - new_accepted_len + 1);
        token_count < tail_len; ++token_count) {
@@ -134,12 +135,19 @@ update_finish_state(const StopCriteria& criteria, std::span<const std::uint32_t>
     }
   }
 
+  // Text entirely inside the required prefix cannot finish this or a
+  // later step. Keep the token offsets in the original sequence.
+  if (criteria.min_new_tokens > 0) {
+    const auto skip = std::min<std::int64_t>(output_len, criteria.min_new_tokens);
+    new_accepted_len = std::min(new_accepted_len, output_len - skip);
+  }
   // Stop strings and regexes. A stop string beats a stop token matched in the
   // same step: trimming at the token would leak the stop string.
   if ((!criteria.stop_strs.empty() || !criteria.stop_regex.empty()) && new_accepted_len > 0) {
     if (!detokenize)
       throw std::logic_error("update_finish_state: stop strings need a detokenizer");
-    const std::int64_t tail_len = stop_match_tail_len(criteria, output_len, new_accepted_len);
+    const std::int64_t tail_len = std::min<std::int64_t>(
+      output_len - criteria.min_new_tokens, stop_match_tail_len(criteria, output_len, new_accepted_len));
     const std::string tail = detokenize(slice(output_ids, output_len - tail_len, output_len));
     for (const std::string& stop_str : criteria.stop_strs) {
       if (tail.find(stop_str) == std::string::npos) continue;

@@ -118,7 +118,9 @@ void pack_input_token_logprob(Packer &packer,
 
 template <typename Packer>
 void pack_sampling(Packer &packer, const SamplingParameters &sampling) {
-  packer.pack_map(23);
+  packer.pack_map(24);
+  pack_key(packer, "token_ids_logprob");
+  pack_token_ids(packer, sampling.token_ids_logprob);
   pack_key(packer, "max_new_tokens");
   packer.pack(sampling.max_new_tokens);
   pack_key(packer, "min_new_tokens");
@@ -483,7 +485,7 @@ read_token_logprob(const msgpack::object &object) {
   result.top_token_ids = read_token_ids(field(fields, "top_token_ids"),
                                         "token_logprob.top_token_ids");
   const auto &values = field(fields, "top_logprobs");
-  if (values.type != msgpack::type::ARRAY || values.via.array.size > 20)
+  if (values.type != msgpack::type::ARRAY || values.via.array.size > kMaximumTokensPerRequest)
     throw ProtocolError("token_logprob.top_logprobs must be a bounded array");
   result.top_logprobs.reserve(values.via.array.size);
   for (std::uint32_t index = 0; index < values.via.array.size; ++index)
@@ -508,7 +510,7 @@ read_input_token_logprob(const msgpack::object &object) {
   result.top_token_ids = read_token_ids(field(fields, "top_token_ids"),
                                         "input_token_logprob.top_token_ids");
   const auto &values = field(fields, "top_logprobs");
-  if (values.type != msgpack::type::ARRAY || values.via.array.size > 20)
+  if (values.type != msgpack::type::ARRAY || values.via.array.size > kMaximumTokensPerRequest)
     throw ProtocolError("input_token_logprob.top_logprobs must be a bounded array");
   result.top_logprobs.reserve(values.via.array.size);
   for (std::uint32_t index = 0; index < values.via.array.size; ++index)
@@ -552,7 +554,7 @@ SamplingParameters read_sampling(const msgpack::object &object) {
        "frequency_penalty", "stop_token_ids", "stop_strs", "stop_str_max_len",
        "stop_regex_strs", "stop_regex_max_len",
        "seed", "return_logprobs",
-       "top_logprobs", "constraint_kind", "constraint", "require_reasoning",
+       "top_logprobs", "token_ids_logprob", "constraint_kind", "constraint", "require_reasoning",
        "logit_bias_token_ids", "logit_bias_values"},
       "sampling");
   SamplingParameters sampling;
@@ -593,6 +595,7 @@ SamplingParameters read_sampling(const msgpack::object &object) {
     sampling.seed = read_u64(seed, "sampling.seed");
   sampling.return_logprobs =
       read_bool(field(fields, "return_logprobs"), "sampling.return_logprobs");
+  sampling.token_ids_logprob = read_token_ids(field(fields, "token_ids_logprob"), "sampling.token_ids_logprob");
   sampling.top_logprobs =
       read_u32(field(fields, "top_logprobs"), "sampling.top_logprobs");
   sampling.constraint_kind = read_string(field(fields, "constraint_kind"),
@@ -1213,6 +1216,8 @@ void validate(const SamplingParameters &parameters) {
   require(parameters.stop_regex_max_len >= 0, "stop_regex_max_len must be nonnegative");
   for (const auto& pattern : parameters.stop_regex_strs)
     require(pattern.size() <= 256, "stop_regex exceeds the 256-byte limit");
+  require(parameters.token_ids_logprob.size() <= kMaximumTokensPerRequest - 20,
+          "token_ids_logprob exceeds the request token limit");
   require(parameters.top_logprobs <= 20,
           "top_logprobs must be no larger than 20");
   require(parameters.constraint_kind.empty() ||
@@ -1578,7 +1583,7 @@ void validate(const BatchTokenIDOutput &output) {
     for (const auto &entry : output.output_logprobs[index]) {
       require(std::isfinite(entry.logprob), "token logprob must be finite");
       require(entry.top_token_ids.size() == entry.top_logprobs.size() &&
-                  entry.top_token_ids.size() <= 20,
+                  entry.top_token_ids.size() <= kMaximumTokensPerRequest,
               "top logprob arrays are invalid");
       for (const double value : entry.top_logprobs)
         require(std::isfinite(value), "top logprob must be finite");
@@ -1590,7 +1595,7 @@ void validate(const BatchTokenIDOutput &output) {
         require(!entry.logprob || std::isfinite(*entry.logprob),
                 "input token logprob must be finite");
         require(entry.top_token_ids.size() == entry.top_logprobs.size() &&
-                    entry.top_token_ids.size() <= 20,
+                    entry.top_token_ids.size() <= kMaximumTokensPerRequest,
                 "input top logprob arrays are invalid");
         for (const double value : entry.top_logprobs)
           require(std::isfinite(value), "input top logprob must be finite");

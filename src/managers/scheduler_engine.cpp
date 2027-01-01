@@ -173,6 +173,7 @@ public:
     wire.sampling.seed = resolved.seed;
     wire.sampling.return_logprobs = resolved.return_logprobs;
     wire.sampling.top_logprobs = resolved.top_logprobs;
+    wire.sampling.token_ids_logprob = resolved.token_ids_logprob;
     wire.sampling.constraint_kind = resolved.constraint_kind;
     wire.sampling.constraint = resolved.constraint;
     wire.sampling.require_reasoning = resolved.require_reasoning;

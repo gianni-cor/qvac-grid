@@ -44,7 +44,12 @@ class Glm5NextTpModelWorker final : public TpModelWorker {
   // The resolved --mem-fraction-static the profiled pools were sized with.
   void set_mem_fraction_static(double fraction) { info_.mem_fraction_static = fraction; }
   void set_device_timer(std::shared_ptr<DeviceTimer> t) override { runner_->set_device_timer(std::move(t)); }
-  ModelRunnerOutput forward(ForwardBatch& b) override { return runner_->forward(b); }
+  ModelRunnerOutput forward(ForwardBatch& b) override {
+    // Preserve the packed token layout and num_prefill_reqs. The GLM
+    // attention layers use this boundary to recover the decode suffix.
+    if (is_mixed(b.forward_mode)) b.forward_mode = ForwardMode::EXTEND;
+    return runner_->forward(b);
+  }
   std::unique_ptr<Sampler::Pending> launch_sample(at::Tensor& l,const SamplingBatchInfo& s) override { return runner_->sampler().launch(l,s); }
   std::vector<SampledToken> collect_sample(Sampler::Pending& p) override { return runner_->sampler().collect(p); }
   void begin_external_sequence(std::int64_t,std::int64_t,std::int64_t) override;

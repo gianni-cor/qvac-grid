@@ -219,6 +219,7 @@ ResolvedSamplingParameters GenerationConfig::resolve(
   result.seed = request.seed;
   result.return_logprobs = request.return_logprobs;
   result.top_logprobs = request.top_logprobs;
+  if (request.return_logprobs) result.token_ids_logprob = request.token_ids_logprob;
   result.constraint_kind = request.constraint_kind;
   result.require_reasoning = request.require_reasoning;
   result.constraint = request.constraint;

@@ -171,7 +171,8 @@ void resolve_dflash_server_args(ServerArgs& args, const DFlashResolutionContext&
         : draft_kv_ring_unsupported_reason(c.load_draft_config, backend, c.ring_context);
     if (!reason) args.speculative_dflash_draft_kv_ring = true;
     else if (c.draft_kv_ring_switch)
-      throw std::invalid_argument("SGLANG_ENABLE_DFLASH_DRAFT_KV_RING=1, but " + *reason + ".");
+      throw std::invalid_argument(std::string(args.speculative_dflash_draft_kv_ring
+          ? "--speculative-dflash-draft-kv-ring requested, but " : "SGLANG_ENABLE_DFLASH_DRAFT_KV_RING=1, but ") + *reason + ".");
   }
   if (args.max_running_requests_unresolved) {
     args.max_running_requests = 48;

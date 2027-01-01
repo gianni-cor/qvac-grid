@@ -1,3 +1,4 @@
+#include "qvac_grid/sampling/logprob_selection.h"
 #include "qvac_grid/kernels/batch_invariant_ops.h"
 #include "qvac_grid/sampling/sampler.h"
 #include "qvac_grid/sampling/argmax.h"
@@ -123,7 +124,12 @@ std::unique_ptr<Sampler::Pending> Sampler::launch(
     at::Tensor probs = at::softmax(logits, -1);
     if (want_logprobs && !seeded)
       logprobs = at::log(probs).clamp_(std::numeric_limits<float>::lowest());
-    if (!info.need_top_k_sampling && !info.need_top_p_sampling &&
+    const bool explicit_seed = !seeded && info.positions.defined();
+    const bool all_seeded = explicit_seed && std::all_of(info.params.begin(), info.params.end(),
+        [](auto* p) { return p->seed.has_value(); });
+    if (all_seeded) {
+      token_ids = seeded_predictions(logits, info, info.positions, 1);
+    } else if (!info.need_top_k_sampling && !info.need_top_p_sampling &&
         !info.need_min_p_sampling) {
       if (seeded) {
         // sampling_from_probs_torch with a seed.
@@ -166,6 +172,11 @@ std::unique_ptr<Sampler::Pending> Sampler::launch(
       }
       token_ids = samples.to(at::kLong);
     }
+    if (explicit_seed && !all_seeded) {
+      auto draws = seeded_predictions(logits, info, info.positions, 1);
+      for (std::int64_t i = 0; i < batch; ++i)
+        if (info.params[i]->seed) token_ids[i].copy_(draws[i]);
+    }
   }
   // Logprobs of the sampled tokens, then the TP token sync: with a grammar,
   // ranks agree on the smallest token of each row (a rank-divergent token
@@ -205,13 +216,13 @@ std::unique_ptr<Sampler::Pending> Sampler::launch(
   for (std::size_t row = 0; row < info.params.size(); ++row) {
     const auto& p = *info.params[row];
     pending->return_logprobs.push_back(p.return_logprobs);
-    pending->top_logprobs.push_back(p.return_logprobs ? p.top_logprobs : 0);
+    pending->top_logprobs.push_back(logprob_columns(p));
     pending->constraints.push_back(info.grammars[row]);
-    if (p.return_logprobs) max_top = std::max<std::int64_t>(max_top, p.top_logprobs);
+    if (p.return_logprobs) max_top = std::max<std::int64_t>(max_top, logprob_columns(p));
   }
   at::Tensor top_values, top_indices;
   if (max_top > 0) {
-    auto top = logprobs.topk(max_top, -1);
+    auto top = select_logprobs(logprobs, &info, 1, max_top);
     top_values = std::get<0>(top);
     top_indices = std::get<1>(top);
   }
@@ -245,6 +256,26 @@ std::unique_ptr<Sampler::Pending> Sampler::launch(
   return pending;
 }
 
+// The same target draw is used for prefill, decode and each position
+// of a speculative block. Hash vocabulary IDs, independent of batch peers.
+at::Tensor Sampler::seeded_predictions(const at::Tensor& scaled_logits,
+    const SamplingBatchInfo& info, const at::Tensor& positions, std::int64_t width) const {
+  auto probs = at::softmax(scaled_logits, -1);
+  auto repeat = [&](const at::Tensor& t) { return t.reshape({-1}).repeat_interleave(width, 0); };
+  if (info.need_top_k_sampling || info.need_top_p_sampling || info.need_min_p_sampling) {
+    auto [weights, ids] = torch_sampling_weights(probs, repeat(info.top_ks),
+        repeat(info.top_ps), repeat(info.min_ps), info.need_min_p_sampling,
+        false, std::nullopt, true);
+    probs.zero_().scatter_(1, ids, weights);
+  }
+  std::vector<std::int64_t> seeds;
+  for (auto* p : info.params) seeds.push_back(static_cast<std::int64_t>(p->seed.value_or(0)));
+  auto start = positions.to(at::kLong).reshape({-1, 1});
+  auto pos = (start + at::arange(width, start.options())).flatten();
+  return multinomial_with_seed(probs.log_(), repeat(at::tensor(seeds, at::kLong).to(device_)),
+                               pos).flatten();
+}
+
 at::Tensor Sampler::multinomial_with_seed(const at::Tensor& logprobs, const at::Tensor& seeds,
                                           const at::Tensor& positions) const {
   const std::int64_t rows = logprobs.size(0);
@@ -253,6 +284,26 @@ at::Tensor Sampler::multinomial_with_seed(const at::Tensor& logprobs, const at::
     throw std::invalid_argument("multinomial_with_seed needs one seed and position per row");
   // murmur_hash32(seed, positions, arange(m)): the Triton kernel,
   // BLOCK_SIZE 1024, grid (n, cdiv(m, 1024)), Triton's default launch.
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+  // SGLang kernels/ops/sampling/murmur_hash.py. Use low 32 bits after
+  // each multiply so right shifts are logical even for negative seeds.
+  auto low = [](at::Tensor x) { return x.bitwise_and(0xffffffffLL); };
+  auto rot = [&](const at::Tensor& x, int n) {
+    return low(x.bitwise_left_shift(n).bitwise_or(x.bitwise_right_shift(32 - n)));
+  };
+  auto mix = [&](const at::Tensor& h, const at::Tensor& key) {
+    auto k = low(rot(low(key * 0xcc9e2d51LL), 15) * 0x1b873593LL);
+    return low(rot(h.bitwise_xor(k), 13) * 5 + 0xe6546b64LL);
+  };
+  auto seed = seeds.view(at::kLong).view({rows, 1});
+  auto h = mix(at::zeros_like(seed), low(seed));
+  h = mix(h, low(seed.bitwise_right_shift(32)));
+  h = mix(h, low(positions.to(at::kLong).view({rows, 1})));
+  h = mix(h, at::arange(columns, seed.options())).bitwise_xor(16);
+  h = low(h.bitwise_xor(h.bitwise_right_shift(16)) * 0x85ebca6bLL);
+  h = low(h.bitwise_xor(h.bitwise_right_shift(13)) * 0xc2b2ae35LL);
+  auto hashed = h.bitwise_xor(h.bitwise_right_shift(16));
+#else
   constexpr std::int64_t kBlock = 1024;
   const at::Tensor columns_index =
       at::arange(columns, logprobs.options().dtype(at::kLong));
@@ -266,6 +317,7 @@ at::Tensor Sampler::multinomial_with_seed(const at::Tensor& logprobs, const at::
       {static_cast<std::uint32_t>(rows),
        static_cast<std::uint32_t>((columns + kBlock - 1) / kBlock), 1},
       reinterpret_cast<CUstream>(at::cuda::getCurrentCUDAStream(device_.index()).stream()));
+#endif
   // The rest of the torch.compile'd function, as Inductor computes it in
   // float64: x = hash * (1 / uint32 max), then -log(-log(x)) with both ends
   // clamped (the upper end at the hash spacing), plus the logprobs, and the
@@ -364,6 +416,13 @@ at::Tensor Sampler::build_speculative_verify_target_probs(
         "speculative verify filtering requires one device-local parameter per request");
     return values.reshape({bs}).repeat_interleave(draft_tokens, 0);
   };
+  if (info.min_ps.defined()) {
+    auto probs = at::softmax(logits / temperatures, -1);
+    auto [weights, ids] = torch_sampling_weights(probs, repeat(info.top_ks),
+        repeat(info.top_ps), repeat(info.min_ps), true, false, info.max_top_k);
+    weights.div_(weights.sum(-1, true));
+    return probs.zero_().scatter_(1, ids, weights).view({bs, draft_tokens, vocab});
+  }
   if (info.use_sparse_topk && info.need_top_k) {
     auto ks = repeat(info.top_ks).to(at::kLong).clamp_(1, vocab);
     auto k = info.max_top_k ? *info.max_top_k : ks.max().item<std::int64_t>();

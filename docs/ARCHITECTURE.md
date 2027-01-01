@@ -219,7 +219,11 @@ the original vector operation for those prompts before selecting experts.
 When a rank decodes while a peer prefills, the mask also identifies the
 decoding shard. Local projections and mHC use the decode policy. Each
 rank recomputes the decoding shard's router scores with the original
-decode BLAS settings before expert selection.
+decode BLAS settings before expert selection. In a mixed GLM batch,
+prefill rows precede the one-token extensions. The recurrent layers use
+their ordinary decode update on that suffix. Sparse attention uses separate
+ragged prefill and paged decode views, and the expert layers still see one
+batch.
 Local mHC readouts and Marlin projections retain the per-request reduction
 when packing crosses a split, fusion or tile boundary. A short speculative
 verification block keeps the fused attention projection through tiled calls
@@ -595,7 +599,15 @@ MoE builds compute verification softmax and top-k/top-p normalization
 with ATen. They use CUDA kernels for repetition scaling and grammar masks,
 and FP32 ATen reductions for prompt logprobs on workers that expose them.
 `SamplingBatchInfo` owns per-row settings and
-penalty state. `GrammarManager` owns asynchronous grammar compilation, its
+penalty state. Ordinary overlap counts the device sample awaiting host
+collection. A speculative block applies penalties at each proposed prefix.
+DFlash normalizes min-p weights after top-k and top-p filtering. Explicitly
+seeded requests compare proposals to target draws keyed by seed, position
+and vocabulary ID, so proposal acceptance cannot advance their random stream.
+For `token_ids_logprob`, the worker appends selected scores in request order
+after each row's top-k scores. The HTTP formatter separates the two lists.
+
+`GrammarManager` owns asynchronous grammar compilation, its
 cache and the grammar queue (`--grammar-backend`).
 
 ### Attention backends
@@ -1350,8 +1362,13 @@ the draft checkpoint) against a target that captures auxiliary hidden states.
 Qwen3.5, GLM-5.3-Flash and Qwen4Exp are targets; DeepSeek V4 and V4.1 reject
 DFLASH at launch. The draft attention backend implements `fa3` and
 `flashinfer`. The FA3 draft accepts BF16 and FP8 E4M3 KV. The FlashInfer
-draft uses the compute dtype for KV. The compact draft window (`--speculative-draft-window-size`) and
-the draft KV ring reject at launch. Launch flags are in [RUNNING](RUNNING.md).
+draft uses the compute dtype for KV. With `--speculative-dflash-draft-kv-ring`,
+a sliding-window draft has a separate request table whose logical positions
+wrap inside a page-aligned span per request. The span covers the window
+and the entire candidate block. An extend writes only the surviving suffix
+of each chunk, and verification writes committed states to the same draft
+locations. The target continues to use the scheduler's physical KV pages.
+The compact window override remains unsupported. See [RUNNING](RUNNING.md).
 
 | Component | Role |
 |---|---|

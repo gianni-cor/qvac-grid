@@ -197,17 +197,32 @@ InputLogprobOutput InputLogprobProcessor::forward(const at::Tensor& hidden,
       host_top_values = ((top_values - row_max.unsqueeze(1)) - row_log_sum.unsqueeze(1)).cpu();
       host_top_indices = top_indices.cpu();
     }
+    std::int64_t requested = 0;
+    for (auto seq : owners)
+      requested = std::max<std::int64_t>(requested, rows[seq].requested_ids.size());
+    at::Tensor host_requested;
+    if (requested) {
+      std::vector<std::int64_t> ids(requested * owners.size());
+      for (std::size_t i = 0; i < owners.size(); ++i) {
+        const auto& tokens = rows[owners[i]].requested_ids;
+        std::copy(tokens.begin(), tokens.end(), ids.begin() + i * requested);
+      }
+      auto scores = chunk_logprobs.gather(1, to_device(ids, device).view({-1, requested}));
+      host_requested = ((scores.to(at::kFloat) - row_max.unsqueeze(1)) - row_log_sum.unsqueeze(1)).cpu();
+    }
     const float* values = host_logprobs.data_ptr<float>();
     for (std::size_t i = 0; i < owners.size(); ++i) {
       const std::size_t seq = owners[i];
       output.token_logprobs[seq].push_back(values[i]);
       const std::int64_t k = rows[seq].top_logprobs;
-      if (k == 0) continue;
+      if (k == 0 && rows[seq].requested_ids.empty()) continue;
       std::vector<std::pair<std::uint32_t, float>> top;
       for (std::int64_t j = 0; j < k; ++j)
         top.emplace_back(
             static_cast<std::uint32_t>(host_top_indices[static_cast<std::int64_t>(i)][j].item<std::int64_t>()),
             host_top_values[static_cast<std::int64_t>(i)][j].item<float>());
+      for (std::size_t j = 0; j < rows[seq].requested_ids.size(); ++j)
+        top.emplace_back(rows[seq].requested_ids[j], host_requested.data_ptr<float>()[i * requested + j]);
       output.top_logprobs[seq].push_back(std::move(top));
     }
   }

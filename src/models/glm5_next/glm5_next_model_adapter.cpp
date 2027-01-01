@@ -83,8 +83,6 @@ class Glm5NextModelAdapter final : public ModelAdapter {
 }  // namespace
 SchedulerEngine::Options glm5_next_scheduler_options(const ModelRuntimeContext& context,
     const Glm5NextRuntimeConfig& resolved) {
-  if (context.enable_mixed_chunk || context.schedule.enable_mixed_chunk)
-    throw std::invalid_argument("GLM --enable-mixed-chunk is not yet supported");
   if (context.parallel.same_device_tp2_compatibility)
     throw std::invalid_argument("GLM requires one process and one device per TP rank");
   auto engine = make_scheduler_engine_options(context, "Glm5NextForConditionalGeneration");

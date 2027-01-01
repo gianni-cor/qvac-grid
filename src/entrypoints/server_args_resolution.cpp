@@ -5,6 +5,7 @@
 #include "qvac_grid/layers/engram_config.h"
 #include "qvac_grid/speculative/adaptive_spec_params.h"
 #include "qvac_grid/entrypoints/dflash_server_args.h"
+#include "qvac_grid/speculative/dflash_utils.h"
 #include "qvac_grid/entrypoints/speculative_server_args.h"
 #include <cstdlib>
 #include <fstream>
@@ -150,12 +151,32 @@ void resolve_dflash_launch(ServerArgs& result) {
     return json::parse(std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()));
   };
   c.draft_kv_ring_switch = env_bool("SGLANG_ENABLE_DFLASH_DRAFT_KV_RING");
+  if (result.speculative_dflash_draft_kv_ring) c.draft_kv_ring_switch = true;
+  if (c.draft_kv_ring_switch.value_or(false)) {
+    c.ring_unsupported_reason = [&](const std::string& backend) -> std::optional<std::string> {
+      if (backend != "fa3" && backend != "flashinfer")
+        return "native draft KV rings require fa3 or flashinfer";
+      if (!result.disable_radix_cache || result.enable_hierarchical_cache)
+        return "request-local draft KV rings require --disable-radix-cache and no HiCache";
+      const auto config = c.load_draft_config();
+      if (parse_dflash_draft_config(config).is_mla)
+        return "native draft attention requires an MHA or GQA checkpoint";
+      const auto types = get_dflash_layer_types(config);
+      if (!types || types->empty() || std::any_of(types->begin(), types->end(),
+            [](const auto& t) { return !t.is_string() || t.string() != "sliding_attention"; }))
+        return "draft KV rings require sliding attention on every layer";
+      if (get_dflash_attention_sliding_window_size(config, false).value_or(-1) < 0)
+        return "draft KV rings require a positive sliding window";
+      return std::nullopt;
+    };
+  }
   c.dp_spec_prefill_coordination = common.dp_spec_prefill_coordination;
   c.warning = warning;
   resolve_dflash_server_args(result, c);
-  if (result.speculative_dflash_draft_kv_ring)
-    throw std::invalid_argument("DFLASH draft KV ring storage is not implemented natively; "
-        "set SGLANG_ENABLE_DFLASH_DRAFT_KV_RING=0");
+  if (result.speculative_dflash_draft_kv_ring &&
+      result.speculative_draft_attention_backend != "fa3" &&
+      result.speculative_draft_attention_backend != "flashinfer")
+    throw std::invalid_argument("native DFLASH draft attention requires fa3 or flashinfer");
   if (result.speculative_draft_window_size)
     throw std::invalid_argument("--speculative-draft-window-size (DFLASH compact draft cache) "
         "has no native serving attachment yet");
@@ -408,6 +429,10 @@ void resolve_server_args(ServerArgs& result) {
   // DFLASH consumes these through its launch hook. Other algorithms keep
   // the previous rejection; accepting them would silently ignore the policy.
   const bool dflash = result.speculative_algorithm == "DFLASH";
+  if (dflash && result.enable_mixed_chunk)
+    throw std::invalid_argument("--enable-mixed-chunk requires ordinary decoding, disable DFLASH");
+  if (!dflash && result.speculative_dflash_draft_kv_ring)
+    throw std::invalid_argument("--speculative-dflash-draft-kv-ring requires DFLASH");
   for (const auto& [option, supplied] : {
       std::pair{"--speculative-dflash-block-size", result.speculative_dflash_block_size.has_value()},
       std::pair{"--speculative-draft-window-size", result.speculative_draft_window_size.has_value()},
