@@ -339,12 +339,12 @@ do not set them by hand.
 
 ## Reference tests
 
-These tests compare QVAC Grid with the reference checkout at the revision
-that `QVAC_GRID_DEP_SGLANG_COMMIT` in `cmake/QvacGridDependencies.cmake`
-names; Python tests read it as `SGLANG_COMMIT` from `tools/sglang_commit.py`. Each test that runs reference code is bound to one tree: it checks
-the tree's Git revision or the SHA-256 of the files it executes, and fails
-on a different tree. The tests never fetch these inputs; point the variables
-above at an installed copy.
+Choose a local SGLang checkout with `QVAC_GRID_TEST_UPSTREAM_SOURCE`.
+The [reference helper](../tools/reference_revision.py) reads its current
+Git revision for this run. Set `QVAC_GRID_TEST_UPSTREAM_REVISION` to select
+an explicit revision when comparing an archive or recorded fixture.
+Tests that check source hashes still require matching file contents.
+The build and server have no configured SGLang revision.
 
 They compare in three ways.
 

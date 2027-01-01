@@ -12,7 +12,7 @@ from types import MethodType, SimpleNamespace
 from typing import Optional
 from unittest.mock import patch
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
 source = Path(os.environ.get("QVAC_GRID_TEST_UPSTREAM_SOURCE", ""))
 venv = Path(os.environ.get("QVAC_GRID_TEST_UPSTREAM_VENV", ""))
@@ -20,7 +20,7 @@ if not (source / "python").is_dir() or not (venv / "bin/python").is_file():
     raise SystemExit(77)
 if Path(sys.prefix).resolve() != venv.resolve():
     raise SystemExit(subprocess.run([str(venv / "bin/python"), *sys.argv]).returncode)
-pin = SGLANG_COMMIT
+pin = REFERENCE_REVISION
 sys.path.insert(0, str(source / "python"))
 import sglang.srt.layers.attention.dsv4.unified_kv_gate as gate
 

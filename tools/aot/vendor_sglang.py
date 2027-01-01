@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Regenerate the production SGLang subset from a local checkout of the pin.
+"""Regenerate the production SGLang subset from the selected local checkout.
 
 Read upstream blobs without importing SGLang. No network, compiler or GPU is
 needed. The destination must be new so a refresh cannot leave obsolete files.
@@ -19,7 +19,7 @@ from native_package import export_sources
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools"))
-from sglang_commit import SGLANG_COMMIT
+
 
 SPECS = ROOT / "kernels/specs"
 PY = Path("python/sglang")
@@ -130,8 +130,6 @@ def write(path, text):
 
 def generate(source, out, stage):
     pin = subprocess.check_output(["git", "-C", source, "rev-parse", "HEAD"], text=True).strip()
-    if pin != SGLANG_COMMIT:
-        raise ValueError(f"Expected {SGLANG_COMMIT}, found {pin}")
     blobs = {}
     for line in subprocess.check_output(["git", "-C", source, "ls-tree", "-r", pin], text=True).splitlines():
         info, name = line.split("\t", 1)
@@ -141,7 +139,7 @@ def generate(source, out, stage):
     def copy(rel, dest=out):
         data = (source / rel).read_bytes()
         if hashlib.sha1(f"blob {len(data)}\0".encode() + data).hexdigest() != blobs[rel]:
-            raise ValueError(f"Upstream file differs from pin: {rel}")
+            raise ValueError(f"Upstream file differs from checkout: {rel}")
         path = dest / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)
@@ -169,7 +167,7 @@ def generate(source, out, stage):
         text = path.read_text()
         if re.search(r"proprietary to|non-commercial license|confidential and proprietary", text, re.I):
             raise ValueError(f"Review license before including {path}")
-    write(out / "SHA256SUMS", f"# sgl-project/sglang {pin}\n" +
+    write(out / "SHA256SUMS", "# sgl-project/sglang\n" +
           "".join(f"{sha(p)}  {p.relative_to(out)}\n" for p in files))
     print(f"{len(files)} files, {len(operators())} C10 operators")
 

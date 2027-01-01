@@ -16,10 +16,10 @@
 #include <c10/cuda/CUDACachingAllocator.h>
 namespace qvac_grid {
 DeepseekV41DraftAttentionStreamPolicy deepseek_v41_parse_draft_attention_stream_policy(
-    std::string_view payload,std::string_view upstream,bool separate_qkv) {
+    std::string_view payload,std::string_view data_revision,bool separate_qkv) {
   if(!separate_qkv)return {};
   const auto p=json::parse(payload);
-  if(p.at("format_version").integer()!=1 || p.at("upstream_commit").string()!=upstream ||
+  if(p.at("format_version").integer()!=1 || p.at("data_revision").string()!=data_revision ||
      p.at("backend").string()!="dspark_separate_qkv")
     throw std::invalid_argument("unsupported draft attention stream package policy");
   DeepseekV41DraftAttentionStreamPolicy policy{p.at("capture_max_rows").integer()};

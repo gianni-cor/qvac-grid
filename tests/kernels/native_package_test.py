@@ -32,7 +32,10 @@ def test_packages(directory):
     assert templates
     for template in templates:
         source = json.loads(template.read_text())
+        assert "upstream_sglang_commit" not in source
+        assert source["data_revision"].startswith("qvac_grid.data.")
         package = native.manifest(source)
+        assert package["data_revision"] == source["data_revision"]
         assert "upstream_sglang_commit" not in package
         assert all(not row["semantic_operation"].startswith("sgl_kernel_jit_")
                    for row in package["kernels"])
@@ -44,8 +47,8 @@ def test_packages(directory):
     check_package(directory, models, dict(package, kernel_abi="unknown"), "Unsupported Grid kernel ABI")
     check_package(directory, dict(models, kernel_abi="unknown"), package, "registry kernel ABI")
     check_package(directory, models, dict(package, triton_runtime_compile=False), "triton_runtime_compile")
-    check_package(directory, dict(legacy, upstream_commit="invalid"), package, "another kernel source commit")
-    check_package(directory, models, dict(source, upstream_sglang_commit="invalid"), "pinned runtime")
+    check_package(directory, legacy, package, "Unsupported model registry format")
+    check_package(directory, models, source, "Unsupported kernel manifest format")
     entry = next(row for row in package["kernels"] if row["abi_kind"] == "native_cpp")
     layout = entry["argument_layout"]
     entry["argument_layout"] = ["legacy"]

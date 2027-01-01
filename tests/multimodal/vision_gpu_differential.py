@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import matches_fixture_revision  # noqa: E402
 
 
 def main():
@@ -41,7 +41,7 @@ def main():
     reference = Path(__file__).with_name("vision_gpu_reference.py")
     if "--reuse-reference" in options:
         manifest = json.loads((root / "reference.json").read_text())
-        assert manifest["pin"] == SGLANG_COMMIT and manifest["tp"] == world
+        assert matches_fixture_revision(manifest["pin"]) and manifest["tp"] == world
         assert manifest["backend"] == "fa3" and manifest["vit_graph"] is False
         assert manifest["config_sha256"] == hashlib.sha256(Path(model, "config.json").read_bytes()).hexdigest()
         for rank in range(world):

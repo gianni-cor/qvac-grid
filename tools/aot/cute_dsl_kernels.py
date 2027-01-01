@@ -7,7 +7,7 @@ model needs, with the parameters the server derived from the model and the
 device, on that device. kernels/specs/cute_dsl_kernels.json fixes, per
 recipe, the releases it compiles with. Recipes compile kernels shipped by
 those releases (flashinfer_python, flash-attn-4, nvidia-cutlass-dsl, and
-the CuTe DSL kernel files of the pinned SGLang subset), export them
+the CuTe DSL kernel files of the selected SGLang subset), export them
 with export_to_c and link a TVM-FFI shared library. The serving process
 never imports these modules. The compile subprocess loads kernel files from
 QVAC_GRID_SGLANG_SOURCE_DIR; vendored FA4 keeps its own kernel namespace and
@@ -251,7 +251,7 @@ def recipe_sglang_fa4_varlen(entry: dict, output: Path, cuda_home: Path) -> None
     os.environ["SGLANG_CUTE_AOT_CACHE_DIR"] = ""
     fa = importlib.import_module("sglang.kernels.ops.attention.flash_attn.cute.interface")
     if Path(fa.__file__).resolve() != source.resolve():
-        raise SystemExit("FA4 must be imported from the pinned SGLang source")
+        raise SystemExit("FA4 must be imported from the selected SGLang source")
     heads, kv_heads, tile_m = p["query_heads"], p["kv_heads"], p["tile_m"]
     if heads <= 0 or kv_heads <= 0 or heads % kv_heads or p["q_stage"] not in (1, 2):
         raise SystemExit("FA4 vision requires divisible Q/KV heads and q_stage 1 or 2")

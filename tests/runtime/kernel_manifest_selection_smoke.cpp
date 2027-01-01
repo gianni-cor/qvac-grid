@@ -28,14 +28,19 @@ void rejected(const std::function<void()>& operation,
 int main() {
   try {
     const std::string manifest = R"json({
-      "format_version": 2,
-      "manifest_id": "deepseek-v4-flash-sm90-tp4-v2",
+      "format_version": 5,
+      "manifest_id": "deepseek-v4-flash-sm90-tp4-v5",
       "target": "sm90",
       "architectures": ["DeepseekV4ForCausalLM"],
-      "upstream_sglang_commit": ")json" + std::string(qvac_grid::KernelManifest::runtime_sglang_commit()) + R"json(",
+      "kernel_abi":"qvac_grid.cuda.v2", "data_revision":"test", "triton_runtime_compile":true,
       "kernels": [{
         "file": "dsv4_attention_decode_b8_tp4.cubin",
         "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "abi_kind":"native_cuda_driver", "entrypoints":["dsv4_attention_decode"],
+        "argument_layout":["void*"], "grid_rule":"fixed", "block_rule":"fixed", "workspace_rule":"none",
+        "source_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "instantiation_sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "instantiation_arguments":["8"], "threads_per_block":128, "cluster_size":1,
         "bytes": 4096,
         "symbol": "dsv4_attention_decode",
         "semantic_operation": "dsv4_attention",
@@ -57,7 +62,7 @@ int main() {
       }]
     })json";
     const auto parsed = qvac_grid::KernelManifest::from_json(manifest);
-    require(parsed.format_version() == 2, "manifest v2 was not retained");
+    require(parsed.format_version() == 5, "manifest v5 was not retained");
 
     qvac_grid::KernelSelection selection;
     selection.operation = "dsv4_attention";
@@ -77,7 +82,7 @@ int main() {
         "DeepseekV4ForCausalLM", "sm90", 4, "triton", "ABC123");
     require(upstream.file == "dsv4_attention_decode_b8_tp4.cubin" &&
                 upstream.artifact_id ==
-                    "deepseek-v4-flash-sm90-tp4-v2/"
+                    "deepseek-v4-flash-sm90-tp4-v5/"
                     "dsv4_attention_decode_b8_tp4.cubin" &&
                 upstream.num_warps == 4 && upstream.num_ctas == 1 &&
                 upstream.dynamic_shared_bytes == 16384 &&
@@ -118,31 +123,25 @@ int main() {
       "manifest_id": "legacy",
       "target": "sm90",
       "architectures": ["Qwen4ExpForConditionalGeneration"],
-      "upstream_sglang_commit": ")json" + std::string(qvac_grid::KernelManifest::runtime_sglang_commit()) + R"json(",
+      "kernel_abi":"qvac_grid.cuda.v2", "data_revision":"test", "triton_runtime_compile":true,
       "kernels": [{
         "file": "legacy.cubin",
         "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
-        "bytes": 1
+        "abi_kind":"native_cpp", "entrypoints":["qvac_grid_call_test"],
+      "argument_layout":["Context","const Value*","size_t","Value*"],
+      "grid_rule":"module_managed", "block_rule":"module_managed", "workspace_rule":"module_managed",
+      "source_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "instantiation_sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "instantiation_arguments":[], "threads_per_block":0, "cluster_size":1,
+      "bytes": 1
       }]
     })json";
-    const auto legacy_parsed = qvac_grid::KernelManifest::from_json(legacy);
-    require(legacy_parsed.resolve("legacy.cubin").bytes == 1,
-            "legacy filename adapter stopped resolving");
-    rejected([&] { (void)legacy_parsed.resolve_exact(selection); },
-             "format-version-2");
-    rejected(
-        [&] {
-          (void)legacy_parsed.resolve_cache_artifact(
-              "Qwen4ExpForConditionalGeneration", "sm90", 2, "triton",
-              "legacy");
-        },
-        "format-version-2");
+    rejected([&] { (void)qvac_grid::KernelManifest::from_json(legacy); },
+             "Unsupported kernel manifest format");
 
     const std::string runtime_header = R"json(
-      "triton_runtime_compile":true,
-      "flashinfer_modules":[{"operation":"sampling","abi_kind":"tvm_ffi_safe_call",
+      "flashinfer_modules":[{"operation":"sampling","abi_kind":"native_cpp",
         "recipe_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "entrypoints":["__tvm_ffi_sampling"]}],
+        "entrypoints":["qvac_grid_call_sampling"]}],
     )json";
     auto runtime_json=manifest;
     runtime_json.insert(runtime_json.find('{')+1,runtime_header);
@@ -151,7 +150,7 @@ int main() {
     rejected([&]{(void)runtime.flashinfer_module("absent");},"absent");
     auto without_sidecar=runtime_json;
     without_sidecar.replace(without_sidecar.find("true"),4,"false");
-    rejected([&]{(void)qvac_grid::KernelManifest::from_json(without_sidecar);},"require the compile sidecar");
+    rejected([&]{(void)qvac_grid::KernelManifest::from_json(without_sidecar);},"must declare triton_runtime_compile");
     auto bad_recipe=runtime_json;
     bad_recipe.replace(bad_recipe.find("aaaaaaaa"),1,"x");
     rejected([&]{(void)qvac_grid::KernelManifest::from_json(bad_recipe);},"invalid or duplicate");

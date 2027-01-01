@@ -2055,7 +2055,7 @@ qvac_grid_test(qvac_grid_deepseek_v41_index_selection_replay
 foreach(device cpu cuda)
   add_test(NAME qvac_grid_deepseek_v41_index_selection_${device}
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/deepseek/deepseek_v41_index_selection_differential.py
-      $<TARGET_FILE:qvac_grid_deepseek_v41_index_selection_replay> ${device} "${QVAC_GRID_DEP_SGLANG_COMMIT}")
+      $<TARGET_FILE:qvac_grid_deepseek_v41_index_selection_replay> ${device})
   if(device STREQUAL "cpu")
     set(labels "cpu;deepseek;reference")
   else()

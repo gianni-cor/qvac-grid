@@ -17,7 +17,7 @@ from types import SimpleNamespace
 root=Path(os.environ.get("QVAC_GRID_TEST_UPSTREAM_SOURCE",""))
 if not (root/"python").is_dir():raise SystemExit(77)
 policy=json.loads(Path(sys.argv[2]).read_text())
-pin=policy["upstream_commit"]
+pin=os.environ.get("QVAC_GRID_TEST_UPSTREAM_REVISION", "HEAD")
 path=policy["source"]
 raw=subprocess.check_output(["git","-C",str(root),"show",pin+":"+path])
 assert policy["source_sha256"]==hashlib.sha256(raw).hexdigest()

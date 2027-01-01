@@ -19,10 +19,10 @@ constexpr auto normal_options="{'num_warps': 4, 'debug': False, 'instrumentation
 std::int64_t pow2(std::int64_t n) { std::int64_t p=1; while(p<n) p*=2; return p; }
 }
 DeepseekHcStreamPolicy deepseek_parse_hc_stream_policy(
-    std::string_view payload,std::string_view upstream,bool compensated) {
+    std::string_view payload,std::string_view data_revision,bool compensated) {
   if(!compensated)return {};
   const auto p=json::parse(payload);
-  if(p.at("format_version").integer()!=1 || p.at("upstream_commit").string()!=upstream ||
+  if(p.at("format_version").integer()!=1 || p.at("data_revision").string()!=data_revision ||
      p.at("backend").string()!="hc_mix_stats_bf16x3")
     throw std::invalid_argument("unsupported HC stats-stream package policy");
   DeepseekHcStreamPolicy policy{p.at("decode_max_rows").integer(),p.at("target_verify_max_rows").integer()};
@@ -97,7 +97,7 @@ DeepseekV4Hyperconnection::DeepseekV4Hyperconnection(
       if(sha256_file(path)!=record.sha256)throw std::runtime_error("HC projection policy SHA-256 mismatch");
       std::ifstream file(path);std::ostringstream text;text<<file.rdbuf();
       projection_policy_=deepseek_parse_hc_projection_policy(text.str(),
-          kernels.package()->manifest().upstream_commit());
+          kernels.package()->manifest().data_revision());
     }
   // Without compensation, use the plain projection with the architecture's
   // Sinkhorn reduction policy.
@@ -127,7 +127,7 @@ DeepseekV4Hyperconnection::DeepseekV4Hyperconnection(
         if(sha256_file(path)!=record.sha256)throw std::runtime_error("HC stream policy SHA-256 mismatch");
         std::ifstream file(path);std::ostringstream text;text<<file.rdbuf();
         stream_policy_=deepseek_parse_hc_stream_policy(text.str(),
-            kernels.package()->manifest().upstream_commit(),compensated);
+            kernels.package()->manifest().data_revision(),compensated);
       }
   }
 }

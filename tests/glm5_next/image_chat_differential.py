@@ -23,7 +23,7 @@ if not (model / "chat_template.jinja").is_file():
 from tokenizers import Tokenizer
 from transformers.utils.chat_template_utils import _compile_jinja_template
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
 template = _compile_jinja_template((model / "chat_template.jinja").read_text())
 tokenizer = Tokenizer.from_file(str(model / "tokenizer.json"))
@@ -54,7 +54,7 @@ for content, effort, clear in itertools.product(parts, ["low", "high", "max"], [
 print(f"PASS {count} GLM image template/token-ID/order cases")
 
 source = Path(os.environ.get("QVAC_GRID_TEST_UPSTREAM_SOURCE", ""))
-pin = SGLANG_COMMIT
+pin = REFERENCE_REVISION
 assert transformers.__version__ == "5.19.0"
 
 def extract(path, names, namespace, owner=None):

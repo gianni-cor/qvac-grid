@@ -23,7 +23,7 @@ int main(int argc,char** argv) {
       const auto path=package->artifact_path_for_data(r);
       if(sha256_file(path)!=r.sha256)throw std::runtime_error("draft policy hash mismatch");
       std::ifstream f(path);std::ostringstream s;s<<f.rdbuf();
-      policy=deepseek_v41_parse_draft_attention_stream_policy(s.str(),package->manifest().upstream_commit(),true);
+      policy=deepseek_v41_parse_draft_attention_stream_policy(s.str(),package->manifest().data_revision(),true);
     }
     if(!policy.enabled())return 77;
     PackageKernels kernels(package,0);DeepseekAotOps ops(*package,0);

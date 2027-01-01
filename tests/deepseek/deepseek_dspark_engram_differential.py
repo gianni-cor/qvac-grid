@@ -8,7 +8,7 @@ import subprocess
 import sys
 import tempfile
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
 
 def main():
@@ -22,7 +22,7 @@ def main():
     import torch
     if not torch.cuda.is_available():return 77
     from safetensors.torch import save_file
-    rel='python/sglang/kernels/ops/embeddings/engram_hash.py';pin=SGLANG_COMMIT
+    rel='python/sglang/kernels/ops/embeddings/engram_hash.py';pin=REFERENCE_REVISION
     source=subprocess.check_output(['git','-C',upstream,'show',pin+':'+rel]);assert Path(upstream,rel).read_bytes()==source
     from sglang.kernels.ops.embeddings.engram_hash import engram_hash_extend_and_commit
     metadata=json.loads(Path(package,'engram_metadata.json').read_text());n=metadata['max_ngram_size']

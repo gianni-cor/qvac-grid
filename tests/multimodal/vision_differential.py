@@ -11,9 +11,9 @@ from pathlib import Path
 import subprocess
 import sys
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
-PIN = SGLANG_COMMIT
+PIN = REFERENCE_REVISION
 
 
 def main():
@@ -24,7 +24,7 @@ def main():
     source = os.environ.get("QVAC_GRID_TEST_UPSTREAM_SOURCE")
     model = os.environ.get("QVAC_GRID_TEST_QWEN3_5_MODEL")
     if not source or not model or not Path(model, "config.json").is_file():
-        print("QVAC_GRID_TEST_SKIPPED: pinned upstream source and Qwen checkpoint required")
+        print("QVAC_GRID_TEST_SKIPPED: selected upstream source and Qwen checkpoint required")
         return
     source, model = Path(source), Path(model)
     os.environ["SGLANG_USE_CPU_ENGINE"] = "1"

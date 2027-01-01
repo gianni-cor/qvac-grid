@@ -11,7 +11,7 @@ import subprocess
 import sys
 from types import ModuleType, SimpleNamespace as NS
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
 
 def check_backend_policy(tree, path, native):
@@ -127,7 +127,7 @@ def main():
         for step, (g, w) in enumerate(zip(got, want)):
             assert g == w, (case, step, g, w, cases[case]["ops"][step])
         assert len(got) == len(want)
-    print(json.dumps(dict(pin=SGLANG_COMMIT[:9], source_sha256=sha, device=device,
+    print(json.dumps(dict(pin=REFERENCE_REVISION[:9], source_sha256=sha, device=device,
                           policy_cases=policy_cases, scenarios=len(cases),
                           operations=sum(len(c["ops"]) for c in cases), passed=True)))
     return 0

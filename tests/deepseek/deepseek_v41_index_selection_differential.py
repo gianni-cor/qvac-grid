@@ -11,7 +11,9 @@ from deepseek_v41_cpu_differential import execute, selected, source
 def main():
     root=os.environ.get('QVAC_GRID_TEST_UPSTREAM_SOURCE')
     if not root or not Path(root).is_dir(): return 77
-    device, pin = sys.argv[2:]
+    device = sys.argv[2]
+    pin = os.environ.get("QVAC_GRID_TEST_UPSTREAM_REVISION") or subprocess.check_output(
+        ["git", "-C", root, "rev-parse", "HEAD"], text=True).strip()
     checkout = subprocess.run(['git', '-C', root, 'cat-file', '-e', f'{pin}^{{commit}}'],
                               stderr=subprocess.DEVNULL)
     if checkout.returncode:

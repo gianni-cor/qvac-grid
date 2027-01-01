@@ -6,11 +6,11 @@ import subprocess
 import sys
 import types
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
 source = Path(os.environ.get('QVAC_GRID_TEST_UPSTREAM_SOURCE', ''))
 replay = Path(sys.argv[1])
-pin = SGLANG_COMMIT
+pin = REFERENCE_REVISION
 if not source.is_dir() or not replay.is_file():
     print('QVAC_GRID_TEST_SKIPPED: upstream checkout or native replay missing')
     sys.exit(77)
@@ -19,7 +19,7 @@ try:
         pin + ':python/sglang/kernels/ops/layernorm/mhc.py'], text=True,
         stderr=subprocess.DEVNULL)
 except (subprocess.CalledProcessError, FileNotFoundError):
-    print('QVAC_GRID_TEST_SKIPPED: pinned upstream Git object missing')
+    print('QVAC_GRID_TEST_SKIPPED: selected upstream Git object missing')
     sys.exit(77)
 names = {'_compute_num_split_for_mhc_pre', 'get_mhc_pre_token_count_representatives'}
 functions = [n for n in ast.parse(code).body if isinstance(n, ast.FunctionDef) and n.name in names]

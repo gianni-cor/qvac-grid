@@ -99,7 +99,6 @@ class KernelManifest final {
   // Exact dependency-profile identity of this build, never an allow-list.
   static constexpr std::string_view native_abi = "qvac_grid.cuda.v2";
   [[nodiscard]] bool native_package() const noexcept { return format_version_ == 5; }
-  [[nodiscard]] static std::string_view runtime_sglang_commit() noexcept;
   [[nodiscard]] static KernelManifest from_json(std::string_view contents);
   [[nodiscard]] static KernelManifest from_file(
       const std::filesystem::path& path);
@@ -118,8 +117,8 @@ class KernelManifest final {
   [[nodiscard]] const std::vector<RuntimeModuleRecord>& flashinfer_modules() const noexcept { return flashinfer_modules_; }
   [[nodiscard]] const RuntimeModuleRecord* find_flashinfer_module(std::string_view operation) const;
   [[nodiscard]] const RuntimeModuleRecord& flashinfer_module(std::string_view operation) const;
-  [[nodiscard]] const std::string& upstream_commit() const noexcept {
-    return upstream_commit_;
+  [[nodiscard]] const std::string& data_revision() const noexcept {
+    return data_revision_;
   }
   [[nodiscard]] const std::vector<std::string>& architectures() const noexcept {
     return architectures_;
@@ -166,7 +165,7 @@ class KernelManifest final {
   std::string manifest_id_;
   std::string target_;
   bool triton_runtime_compile_ = false;
-  std::string upstream_commit_;
+  std::string data_revision_;
   std::vector<std::string> architectures_;
   std::vector<KernelArtifactRecord> artifacts_;
   std::vector<PackageDataFile> data_files_;

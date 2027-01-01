@@ -8,7 +8,7 @@ import subprocess
 import sys
 from types import SimpleNamespace
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
 nextn = sys.argv[2:] == ["--nextn"]
 assert len(sys.argv) == 2 or nextn
@@ -17,7 +17,7 @@ source = Path(os.environ.get("QVAC_GRID_TEST_UPSTREAM_SOURCE", ""))
 if not (source / ".git").exists():
     print("QVAC_GRID_TEST_SKIPPED: set QVAC_GRID_TEST_UPSTREAM_SOURCE")
     sys.exit(77)
-pin = SGLANG_COMMIT
+pin = REFERENCE_REVISION
 
 def tree(path):
     return ast.parse(subprocess.check_output(["git", "-C", str(source), "show",

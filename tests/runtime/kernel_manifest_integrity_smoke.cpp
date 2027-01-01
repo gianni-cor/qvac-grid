@@ -38,19 +38,20 @@ int main() {
     const auto artifact = directory / "test.so";
     std::ofstream(artifact, std::ios::binary) << 'x';
     const std::string manifest_text = R"json({
-      "format_version": 3,
-      "manifest_id": "integrity-test-v3",
+      "format_version": 5,
+      "manifest_id": "integrity-test-v5",
       "target": "sm90",
       "architectures": ["DeepseekV4ForCausalLM"],
-      "upstream_sglang_commit": ")json" + std::string(qvac_grid::KernelManifest::runtime_sglang_commit()) + R"json(",
+      "kernel_abi":"qvac_grid.cuda.v2", "data_revision":"test", "triton_runtime_compile":true,
       "kernels": [{
         "file": "test.so",
         "sha256": "2d711642b726b04401627ca9fbac32f5c8530fb1903cc4db02258717921a4881",
         "bytes": 1,
-        "symbol": "__tvm_ffi_test",
-        "abi_kind": "tvm_ffi_safe_call",
-        "entrypoints": ["__tvm_ffi_test"],
-        "argument_layout": ["TVMFFIAny* args"],
+        "instantiation_arguments": [], "threads_per_block": 0, "cluster_size": 1,
+        "symbol": "qvac_grid_call_test",
+        "abi_kind": "native_cpp",
+        "entrypoints": ["qvac_grid_call_test"],
+        "argument_layout": ["Context","const Value*","size_t","Value*"],
         "grid_rule": "module_managed",
         "block_rule": "module_managed",
         "workspace_rule": "module_managed",
@@ -69,13 +70,13 @@ int main() {
     manifest.validate_production_abi();
     manifest.verify_all(directory);
 
-    auto wrong_revision = manifest_text;
-    const auto selected = qvac_grid::KernelManifest::runtime_sglang_commit();
-    wrong_revision.replace(wrong_revision.find(selected), selected.size(), std::string(40, '0'));
-    bool revision_rejected = false;
-    try { (void)qvac_grid::KernelManifest::from_json(wrong_revision); }
-    catch (const std::runtime_error&) { revision_rejected = true; }
-    require(revision_rejected, "package from another upstream revision was accepted");
+    auto wrong_abi = manifest_text;
+    const auto selected = qvac_grid::KernelManifest::native_abi;
+    wrong_abi.replace(wrong_abi.find(selected), selected.size(), "unknown");
+    bool rejected = false;
+    try { (void)qvac_grid::KernelManifest::from_json(wrong_abi); }
+    catch (const std::runtime_error&) { rejected = true; }
+    require(rejected, "package with another kernel ABI was accepted");
 
     std::ofstream(artifact, std::ios::binary | std::ios::trunc) << 'y';
     bool checksum_rejected = false;
@@ -89,8 +90,8 @@ int main() {
     require(checksum_rejected, "corrupt AOT artifact was not rejected");
 
     std::string bad_abi = manifest_text;
-    bad_abi.replace(bad_abi.find("tvm_ffi_safe_call"),
-                    std::string("tvm_ffi_safe_call").size(), "python_module");
+    bad_abi.replace(bad_abi.find("native_cpp"),
+                    std::string("native_cpp").size(), "python_module");
     bool abi_rejected = false;
     try {
       qvac_grid::KernelManifest::from_json(bad_abi).validate_production_abi();

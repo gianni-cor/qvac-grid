@@ -27,8 +27,8 @@ import subprocess
 from pathlib import Path
 import sglang
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
-PIN = SGLANG_COMMIT
+from reference_revision import REFERENCE_REVISION  # noqa: E402
+PIN = REFERENCE_REVISION
 source = Path(sglang.__file__).resolve().parents[2]
 assert subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip() == PIN
 import torch  # noqa: E402

@@ -17,9 +17,8 @@ import sys
 import time
 import urllib.request
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import checkout_revision  # noqa: E402
 
-PIN = SGLANG_COMMIT
 
 
 def request(port, path, value=None):
@@ -35,7 +34,7 @@ def freeze(a):
     from PIL import Image
     from transformers import AutoProcessor
     assert transformers.__version__ == "5.19.0"
-    assert subprocess.check_output(["git","-C",str(a.upstream),"rev-parse","HEAD"],text=True).strip()==PIN
+    revision = checkout_revision(a.upstream)
     sys.path.insert(0,str(a.upstream/"python"))
     from sglang.srt.layers.rotary_embedding.mrope_rope_index import get_rope_index_glm4v
     from sglang.srt.configs.glm5_next import Glm5NextConfig
@@ -55,7 +54,7 @@ def freeze(a):
         ("budget",[2],{"max_image_tokens":32}),("small_budget",[3],{"min_image_tokens":1,"max_image_tokens":4})]
     if getattr(a,"large_images",False):cases.append(("cross_chunk",[4],{}))
     digest=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
-    result={"pin":PIN,"transformers":transformers.__version__,"model":str(a.model),
+    result={"pin":revision,"transformers":transformers.__version__,"model":str(a.model),
         "config":{n:digest(a.model/n) for n in ["config.json","processor_config.json","model.safetensors.index.json"]},
         "media":{n:{"file":str(p),"sha256":digest(p),"size":list(im.size)} for n,p,im in images},"cases":[]}
     for name,indices,kwargs in cases:

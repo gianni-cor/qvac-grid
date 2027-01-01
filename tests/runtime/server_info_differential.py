@@ -115,10 +115,9 @@ def main():
     if args.schema_probe:
         source = os.environ.get("QVAC_GRID_TEST_UPSTREAM_SOURCE")
         if not source:
-            print("QVAC_GRID_TEST_SKIPPED: pinned upstream source is missing")
+            print("QVAC_GRID_TEST_SKIPPED: selected upstream source is missing")
             return 77
         revision = subprocess.check_output(["git", "-C", source, "rev-parse", "HEAD"], text=True).strip()
-        assert args.write_schema or revision == SCHEMA["pin"], revision
         venv = os.environ.get("QVAC_GRID_TEST_UPSTREAM_VENV")
         if venv and Path(sys.prefix).resolve() != Path(venv).resolve():
             python = str(Path(venv) / "bin/python")
@@ -133,7 +132,7 @@ def main():
             # Keep the hand-assigned categories (reason, metadata, launch
             # values); recompute every key-set list from the two key sets.
             metadata = set(SCHEMA["omitted_upstream_metadata"]) & set(upstream)
-            schema = dict(SCHEMA, pin=revision,
+            schema = dict(SCHEMA,
                           omitted_upstream_configuration=sorted(set(upstream) - set(native) - metadata),
                           native_configuration=sorted(set(native) - set(upstream)),
                           omitted_upstream_metadata=sorted(metadata))

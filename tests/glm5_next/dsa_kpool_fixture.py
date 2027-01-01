@@ -17,9 +17,9 @@ from sglang.srt.layers.attention.dsa.kpool_fp8_index import (
     kpool_decode_update_and_maybe_write_cache,
 )
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
-pin = SGLANG_COMMIT
+pin = REFERENCE_REVISION
 source = Path(os.environ["QVAC_GRID_TEST_UPSTREAM_SOURCE"])
 assert subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip() == pin
 for relative in ["python/sglang/srt/layers/attention/dsa/kpool_plan.py",

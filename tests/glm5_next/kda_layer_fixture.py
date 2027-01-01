@@ -21,10 +21,10 @@ from sglang.srt.layers.quantization.unquant import UnquantizedLinearMethod
 from sglang.srt.model_loader import weight_utils as W
 from sglang.kernels.ops.attention.fla.fused_norm_gate import FusedRMSNormGated
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
 source=Path(os.environ["QVAC_GRID_TEST_UPSTREAM_SOURCE"])
-pin=SGLANG_COMMIT
+pin=REFERENCE_REVISION
 assert subprocess.check_output(["git","-C",str(source),"rev-parse","HEAD"],text=True).strip()==pin
 raw=subprocess.check_output(["git","-C",str(source),"show",f"{pin}:python/sglang/srt/models/glm5_next.py"],text=True)
 cls=next(n for n in ast.parse(raw).body if isinstance(n,ast.ClassDef) and n.name=="Glm5NextLinearAttention")

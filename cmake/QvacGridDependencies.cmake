@@ -1,9 +1,4 @@
-# Native sources are verified by tools/aot/native_package.py. This pin
-# identifies the origin of the reference data and upstream comparisons.
-set(QVAC_GRID_DEP_SGLANG_COMMIT "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d")
-# Pinned by commit: these projects publish no release containing the code
-# sgl-kernel builds. The commits are exactly the ones the SGLang sources above
-# pin.
+# Independent source inputs for the native CUDA build.
 #   FlashInfer: csrc/norm.cu, csrc/renorm.cu and headers for common_ops.
 set(QVAC_GRID_DEP_FLASHINFER_SRC_COMMIT "bc29697ba20b7e6bdb728ded98f04788e16ee021")
 set(QVAC_GRID_DEP_FLASHINFER_SRC_SHA256

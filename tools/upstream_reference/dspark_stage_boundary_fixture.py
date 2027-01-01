@@ -24,9 +24,9 @@ from sglang.srt.models.deepseek_v4 import hc_head_torch
 from sglang.srt.runtime_context import get_parallel
 import sys
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
-PIN = SGLANG_COMMIT
+PIN = REFERENCE_REVISION
 MHC_SHA256 = '27100957ca5b417f3b505049099f06850efe7d5d078aa0ea20e35725be7cbcc7'
 HIDDEN, HC = 4096, 4     # DeepSeek-V4-Flash hidden_size, hc_mult
 EPS = 1e-6               # rms_norm_eps and hc_eps

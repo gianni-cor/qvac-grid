@@ -8,7 +8,7 @@ import sys
 import tempfile
 import hashlib
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
 
 def main():
@@ -29,7 +29,7 @@ def main():
     from sglang.srt.layers.quantization.fp8_utils import deepgemm_w8a8_block_fp8_linear_with_fallback
     from sglang.srt.layers.layernorm import RMSNorm
     from sglang.kernels.ops.attention.dsv4 import fused_rope_inplace
-    pin=SGLANG_COMMIT
+    pin=REFERENCE_REVISION
     verified={}
     for rel in ['srt/models/deepseek_v4_dspark.py','srt/layers/quantization/fp8_utils.py','srt/layers/layernorm.py']:
         path=Path(upstream,'python/sglang',rel)

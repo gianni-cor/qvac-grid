@@ -554,7 +554,7 @@ if(Python3_FOUND)
       COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/runtime/installed_layout_test.py"
         --cmake "${CMAKE_COMMAND}" --build-dir "${PROJECT_BINARY_DIR}"
         --source-dir "${PROJECT_SOURCE_DIR}" --configuration "$<CONFIG>"
-        --registry-source "${QVAC_GRID_MODEL_REGISTRY_FILE}"
+        --registry-source "${QVAC_GRID_MODEL_REGISTRY_BUILD_DIR}/models.json"
         --specs-dir "${QVAC_GRID_KERNEL_SPECS_DIR}"
         --artifact-target "${QVAC_GRID_ARTIFACT_TARGET}"
         --registry-probe $<TARGET_FILE:qvac_grid_install_registry_probe>)

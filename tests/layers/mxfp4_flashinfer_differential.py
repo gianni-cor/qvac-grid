@@ -10,7 +10,7 @@ import subprocess
 import tempfile
 import sys
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
 
 def routing_oracle(root, tensors, upstream_venv):
@@ -57,7 +57,7 @@ for rows in t['row_counts'].tolist():
             out[f'route_{mode}_{name}{rows}'] = value.cpu().contiguous()
 save_file(out, root / 'routing-output.safetensors')
 print('pinned checkpoint hash/biased routing oracle generated', flush=True)
-''', str(root), SGLANG_COMMIT], check=True)
+''', str(root), REFERENCE_REVISION], check=True)
     tensors.update(load_file(root / "routing-output.safetensors"))
 
 
@@ -133,7 +133,7 @@ def main():
             "import Mxfp4FlashinferCutlassMoEMethod as Method; "
             "revision=subprocess.check_output(['git','-C',str(pathlib.Path(sglang.__file__).parent),"
             "'rev-parse','HEAD'],text=True).strip(); "
-            f"assert revision=={SGLANG_COMMIT!r}, revision; "
+            f"assert revision=={REFERENCE_REVISION!r}, revision; "
             "print(json.dumps({'fuse':Method.fuse_routed_scaling_factor_in_topk}))",
         ], text=True)
         fuse_routed_scale = json.loads(policy.strip().splitlines()[-1])["fuse"]

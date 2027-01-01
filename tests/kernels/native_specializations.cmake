@@ -28,7 +28,6 @@ if(QVAC_GRID_CPU_TESTS_ONLY)
     "${PROJECT_SOURCE_DIR}/src/model_loader/kernel_manifest.cpp"
     "${PROJECT_SOURCE_DIR}/src/model_loader/model_registry.cpp")
   target_link_libraries(qvac_grid_native_package_probe PRIVATE qvac_grid_hash)
-  target_compile_definitions(qvac_grid_native_package_probe PRIVATE QVAC_GRID_KERNEL_UPSTREAM_COMMIT="legacy")
 else()
   target_link_libraries(qvac_grid_native_package_probe PRIVATE qvac_grid_checkpoint)
 endif()

@@ -11,9 +11,9 @@ import torch
 import deep_gemm
 from safetensors.torch import save_file
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
-PIN = SGLANG_COMMIT
+PIN = REFERENCE_REVISION
 source = Path(os.environ["QVAC_GRID_TEST_UPSTREAM_SOURCE"])
 assert subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip() == PIN
 for rel in ["python/sglang/srt/layers/attention/dsa/dsa_indexer_kpool.py"]:

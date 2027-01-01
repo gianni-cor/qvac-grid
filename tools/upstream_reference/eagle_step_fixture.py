@@ -34,7 +34,7 @@ from sglang.kernels.ops.speculative.spec_tree import verify_tree_greedy_func
 import sys
 from pathlib import Path
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
 VOCAB = 96
 
@@ -76,7 +76,7 @@ def main(sampled=False) -> int:
     parser.add_argument("output")
     parser.add_argument("--device", type=int, default=0)
     parser.add_argument("--upstream-revision", default=os.environ.get(
-        "QVAC_GRID_TEST_UPSTREAM_REVISION", SGLANG_COMMIT))
+        "QVAC_GRID_TEST_UPSTREAM_REVISION", REFERENCE_REVISION))
     args = parser.parse_args()
     device = torch.device("cuda", args.device)
     torch.cuda.set_device(device)

@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
 
 def main():
@@ -19,7 +19,7 @@ def main():
     root = Path(__file__).resolve().parents[2]
     sys.path.insert(0, str(root / 'tools/refactor_gate'))
     from reference_identity import source_identity
-    revision = SGLANG_COMMIT
+    revision = REFERENCE_REVISION
     manifest = os.environ.get('QVAC_GRID_TEST_UPSTREAM_TREE_MANIFEST')
     expected = source_identity(source, revision, manifest)
     with tempfile.TemporaryDirectory(dir=os.environ['TMPDIR']) as directory:
@@ -34,7 +34,7 @@ def main():
             command += ['--upstream-tree-manifest', manifest]
         subprocess.run(command, check=True)
         metadata = json.loads(output.read_text())
-        assert metadata['upstream_commit'] == revision
+        assert metadata['data_revision'] == 'qvac_grid.data.v1'
         assert json.loads(identity.read_text()) == expected
         for name, digest in metadata['input_sha256'].items():
             path = Path(checkpoint) / name

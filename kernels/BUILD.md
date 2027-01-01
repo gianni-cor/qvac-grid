@@ -33,9 +33,9 @@ to exercise a deployed configuration.
 [Source pins](../cmake/QvacGridDependencies.cmake) and the
 [CUDA source extractor](../docker/kernel_sources.py) specify the external
 archives and digests. The [vendored code](../third_party/README.md) supplies
-licensed C++ and CUDA inputs including the NGRAM corpus. The SGLang revision
-identifies the provenance of the reference data. Neither a checkout nor an
-installed package is needed. The build uses LibTorch's DLPack declarations.
+licensed C++ and CUDA inputs including the NGRAM corpus. Grid verifies the native source inventory and individual file hashes.
+Package compatibility uses Grid's kernel ABI. The data revision groups
+policies recorded together. An SGLang checkout is optional for comparisons. The build uses LibTorch's DLPack declarations.
 
 ## Kernel families
 

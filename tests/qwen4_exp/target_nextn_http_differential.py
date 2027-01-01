@@ -16,7 +16,6 @@ import gate
 import probe
 import traffic_parity as traffic
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
 
 
 def main():
@@ -37,7 +36,7 @@ def main():
         print('QVAC_GRID_TEST_SKIPPED: upstream venv/source/model/artifacts/TMPDIR missing')
         return 77
     profile = json.loads(manifest.read_text())
-    if profile.get('upstream_sglang_commit') != SGLANG_COMMIT:
+    if profile.get('format_version') != 5 or 'Qwen4ExpForConditionalGeneration' not in profile['architectures']:
         print('QVAC_GRID_TEST_SKIPPED: target Qwen4Exp package required')
         return 77
     if Path(sys.prefix) != Path(python).parent.parent:

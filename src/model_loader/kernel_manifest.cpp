@@ -21,7 +21,6 @@ bool same_sgl_kernel_jit_module(std::string_view a, std::string_view b) {
 }
 namespace {
 
-constexpr std::string_view kPinnedCommit = QVAC_GRID_KERNEL_UPSTREAM_COMMIT;
 std::string read_file(const std::filesystem::path& path) {
   std::ifstream input(path, std::ios::binary | std::ios::ate);
   if (!input) throw std::runtime_error("Could not open " + path.string());
@@ -89,34 +88,26 @@ const RuntimeModuleRecord& KernelManifest::flashinfer_module(std::string_view op
   return *module;
 }
 
-std::string_view KernelManifest::runtime_sglang_commit() noexcept { return kPinnedCommit; }
-
 KernelManifest KernelManifest::from_json(std::string_view contents) {
   const json::Value root_value = json::parse(contents);
   const auto& root = root_value.object();
   const std::int64_t format_version = root.at("format_version").integer();
-  if (format_version != 1 && format_version != 2 && format_version != 3 &&
-      format_version != 4 && format_version != 5) {
+  if (format_version != 5) {
     throw std::runtime_error("Unsupported kernel manifest format");
   }
   KernelManifest result;
   result.format_version_ = format_version;
   result.manifest_id_ = root.at("manifest_id").string();
   result.target_ = root.at("target").string();
-  if (result.native_package()) {
-    if (required_string(root, "kernel_abi") != native_abi)
-      throw std::runtime_error("Unsupported Grid kernel ABI");
-    // Opaque origin of the package's recorded model data, not a runtime pin.
-    result.upstream_commit_ = required_string(root, "data_revision");
-  } else {
-    result.upstream_commit_ = root.at("upstream_sglang_commit").string();
-  }
+  if (required_string(root, "kernel_abi") != native_abi)
+    throw std::runtime_error("Unsupported Grid kernel ABI");
+  result.data_revision_ = required_string(root, "data_revision");
   result.architectures_ = string_array(root, "architectures");
   // A package whose Triton kernels are compiled at run time ships no Triton
   // cubins (docs/ARCHITECTURE.md, Triton kernels).
   if (const auto runtime = root.find("triton_runtime_compile"); runtime != root.end())
     result.triton_runtime_compile_ = runtime->second.boolean();
-  if (result.native_package() && !result.triton_runtime_compile_)
+  if (!result.triton_runtime_compile_)
     throw std::runtime_error("Native packages must declare triton_runtime_compile");
   // One package per SASS target ("sm<major><minor>"); whether it matches the
   // GPU is checked when the package's kernels are opened on a device.
@@ -125,13 +116,10 @@ KernelManifest KernelManifest::from_json(std::string_view contents) {
       std::all_of(result.target_.begin() + 2, result.target_.end(),
                   [](unsigned char c) { return std::isdigit(c) != 0; });
   if (result.manifest_id_.empty() || !supported_target ||
-      (!result.native_package() && result.upstream_commit_ != kPinnedCommit) ||
       result.architectures_.empty()) {
-    throw std::runtime_error("Kernel manifest is not compatible with the pinned runtime");
+    throw std::runtime_error("Kernel manifest is missing an ID, supported target or architecture");
   }
   if (const auto modules = root.find("flashinfer_modules"); modules != root.end()) {
-    if (!result.triton_runtime_compile_)
-      throw std::runtime_error("FlashInfer runtime recipes require the compile sidecar (triton_runtime_compile)");
     std::unordered_set<std::string> operations;
     for (const auto& value : modules->second.array()) {
       const auto& item = value.object();
@@ -144,7 +132,7 @@ KernelManifest KernelManifest::from_json(std::string_view contents) {
           module.recipe_sha256.size() != 64 ||
           !std::all_of(module.recipe_sha256.begin(), module.recipe_sha256.end(),
                        [](unsigned char c) { return std::isxdigit(c); }) ||
-          (module.abi_kind != (result.native_package() ? "native_cpp" : "tvm_ffi_safe_call") && module.abi_kind != "cuda_driver"))
+          (module.abi_kind != "native_cpp" && module.abi_kind != "cuda_driver"))
         throw std::runtime_error("invalid or duplicate FlashInfer runtime recipe: " + module.operation);
       if (const auto selectors = item.find("selectors"); selectors != item.end())
         for (const auto& [key, value] : selectors->second.object())
@@ -168,58 +156,52 @@ KernelManifest KernelManifest::from_json(std::string_view contents) {
     if (symbol != item.end() && !symbol->second.is_null()) {
       artifact.symbol = symbol->second.string();
     }
-    if (format_version >= 2) {
-      artifact.operation = required_string(item, "semantic_operation");
-      if (result.find_flashinfer_module(artifact.operation))
-        throw std::runtime_error("FlashInfer operation also has a packaged binary: " + artifact.operation);
-      artifact.architecture = required_string(item, "architecture");
-      artifact.sm_target = required_string(item, "sm_target");
-      artifact.dtype = required_string(item, "dtype");
-      artifact.tensor_parallel_size =
-          item.at("tensor_parallel_size").integer();
-      artifact.forward_mode = required_string(item, "forward_mode");
-      const auto selector = item.find("selectors");
-      if (selector != item.end()) {
-        for (const auto& [key, value] : selector->second.object()) {
-          if (key.empty())
-            throw std::runtime_error("Kernel selector name is empty");
-          artifact.selectors.emplace(key, selector_value(value));
-        }
+    artifact.operation = required_string(item, "semantic_operation");
+    if (result.find_flashinfer_module(artifact.operation))
+      throw std::runtime_error("FlashInfer operation also has a packaged binary: " + artifact.operation);
+    artifact.architecture = required_string(item, "architecture");
+    artifact.sm_target = required_string(item, "sm_target");
+    artifact.dtype = required_string(item, "dtype");
+    artifact.tensor_parallel_size =
+        item.at("tensor_parallel_size").integer();
+    artifact.forward_mode = required_string(item, "forward_mode");
+    const auto selector = item.find("selectors");
+    if (selector != item.end()) {
+      for (const auto& [key, value] : selector->second.object()) {
+        if (key.empty())
+          throw std::runtime_error("Kernel selector name is empty");
+        artifact.selectors.emplace(key, selector_value(value));
       }
-      const auto optional_integer = [&](std::string_view key) {
-        const auto found = item.find(key);
-        return found == item.end() ? std::int64_t{} : found->second.integer();
-      };
-      artifact.num_warps = optional_integer("num_warps");
-      artifact.num_ctas = optional_integer("num_ctas");
-      artifact.dynamic_shared_bytes = optional_integer("dynamic_shared_bytes");
-      const auto launch_pdl = item.find("launch_pdl");
-      artifact.launch_pdl =
-          launch_pdl != item.end() && launch_pdl->second.boolean();
-      if (format_version >= 3) {
-        artifact.abi_kind = required_string(item, "abi_kind");
-        artifact.entrypoints = string_array(item, "entrypoints");
-        artifact.argument_layout = string_array(item, "argument_layout");
-        artifact.grid_rule = required_string(item, "grid_rule");
-        artifact.block_rule = required_string(item, "block_rule");
-        artifact.workspace_rule = required_string(item, "workspace_rule");
-        artifact.source_sha256 = required_string(item, "source_sha256");
-        artifact.instantiation_sha256 =
-            required_string(item, "instantiation_sha256");
-        if (format_version >= 4) {
-          artifact.instantiation_arguments =
-              string_array(item, "instantiation_arguments");
-          artifact.threads_per_block =
-              item.at("threads_per_block").integer();
-          artifact.cluster_size = item.at("cluster_size").integer();
-        }
-      }
-      if (artifact.tensor_parallel_size <= 0 ||
-          artifact.sm_target != result.target_ ||
-          !result.supports_architecture(artifact.architecture)) {
-        throw std::runtime_error(
-            "Kernel v2 record is inconsistent with its manifest");
-      }
+    }
+    const auto optional_integer = [&](std::string_view key) {
+      const auto found = item.find(key);
+      return found == item.end() ? std::int64_t{} : found->second.integer();
+    };
+    artifact.num_warps = optional_integer("num_warps");
+    artifact.num_ctas = optional_integer("num_ctas");
+    artifact.dynamic_shared_bytes = optional_integer("dynamic_shared_bytes");
+    const auto launch_pdl = item.find("launch_pdl");
+    artifact.launch_pdl =
+        launch_pdl != item.end() && launch_pdl->second.boolean();
+    artifact.abi_kind = required_string(item, "abi_kind");
+    artifact.entrypoints = string_array(item, "entrypoints");
+    artifact.argument_layout = string_array(item, "argument_layout");
+    artifact.grid_rule = required_string(item, "grid_rule");
+    artifact.block_rule = required_string(item, "block_rule");
+    artifact.workspace_rule = required_string(item, "workspace_rule");
+    artifact.source_sha256 = required_string(item, "source_sha256");
+    artifact.instantiation_sha256 =
+        required_string(item, "instantiation_sha256");
+    artifact.instantiation_arguments =
+        string_array(item, "instantiation_arguments");
+    artifact.threads_per_block =
+        item.at("threads_per_block").integer();
+    artifact.cluster_size = item.at("cluster_size").integer();
+    if (artifact.tensor_parallel_size <= 0 ||
+        artifact.sm_target != result.target_ ||
+        !result.supports_architecture(artifact.architecture)) {
+      throw std::runtime_error(
+          "Kernel record is inconsistent with its manifest");
     }
     const std::filesystem::path relative(artifact.file);
     if (artifact.file.empty() || relative.has_parent_path() ||
@@ -276,10 +258,6 @@ const KernelArtifactRecord& KernelManifest::resolve(std::string_view file) const
 
 const KernelArtifactRecord&
 KernelManifest::resolve_exact(const KernelSelection& selection) const {
-  if (format_version_ < 2) {
-    throw std::runtime_error(
-        "Semantic AOT resolution requires a format-version-2-or-newer manifest");
-  }
   if (selection.operation.empty() || selection.architecture.empty() ||
       selection.sm_target.empty() || selection.dtype.empty() ||
       selection.tensor_parallel_size <= 0 || selection.forward_mode.empty()) {
@@ -291,7 +269,7 @@ KernelManifest::resolve_exact(const KernelSelection& selection) const {
     selectors.erase("tp_independent");
     auto requested = selection.selectors;
     requested.erase("tp_independent");
-    const bool same_operation = native_package() && artifact.abi_kind == "native_cpp"
+    const bool same_operation = artifact.abi_kind == "native_cpp"
         ? same_sgl_kernel_jit_module(artifact.operation, selection.operation)
         : artifact.operation == selection.operation;
     if (!same_operation ||
@@ -328,10 +306,6 @@ const KernelArtifactRecord& KernelManifest::resolve_cache_artifact(
     std::string_view architecture, std::string_view sm_target,
     std::int64_t tensor_parallel_size, std::string_view cache_family,
     std::string_view cache_key) const {
-  if (format_version_ < 2) {
-    throw std::runtime_error(
-        "AOT cache resolution requires a format-version-2-or-newer manifest");
-  }
   if (architecture.empty() || sm_target.empty() ||
       tensor_parallel_size <= 0 || cache_family.empty() || cache_key.empty()) {
     throw std::invalid_argument("AOT cache selection key is incomplete");
@@ -365,11 +339,7 @@ const KernelArtifactRecord& KernelManifest::resolve_cache_artifact(
 }
 
 void KernelManifest::validate_production_abi() const {
-  if (format_version_ < 3) {
-    throw std::runtime_error(
-        "Production AOT ABI validation requires manifest format-version-3");
-  }
-  const std::string_view call_abi = native_package() ? "native_cpp" : "tvm_ffi_safe_call";
+  const std::string_view call_abi = "native_cpp";
   const std::array<std::string_view, 6> supported_abis = {
       call_abi, "triton_cuda_driver", "deep_gemm_cuda_driver",
       "c10_dispatcher", "native_runtime_dependency", "native_cuda_driver"};
@@ -394,7 +364,7 @@ void KernelManifest::validate_production_abi() const {
     if (artifact.abi_kind == call_abi) {
       static const std::vector<std::string> native_layout = {
           "Context", "const Value*", "size_t", "Value*"};
-      if (native_package() && artifact.argument_layout != native_layout) {
+      if (artifact.argument_layout != native_layout) {
         throw std::runtime_error("Invalid native kernel argument layout: " + artifact.file);
       }
       if (artifact.file.ends_with(".cubin")) {
@@ -402,7 +372,7 @@ void KernelManifest::validate_production_abi() const {
             "Kernel module record points to a cubin: " + artifact.file);
       }
       for (const auto& entrypoint : artifact.entrypoints) {
-        if (!entrypoint.starts_with(native_package() ? "qvac_grid_call_" : "__tvm_ffi_")) {
+        if (!entrypoint.starts_with("qvac_grid_call_")) {
           throw std::runtime_error(
               "Kernel module has an incompatible entrypoint: " +
               artifact.file);
@@ -414,9 +384,8 @@ void KernelManifest::validate_production_abi() const {
             "C10 dispatcher record is not a shared object: " + artifact.file);
       }
       for (const auto& entrypoint : artifact.entrypoints) {
-        const bool registered = native_package()
-            ? entrypoint.starts_with("qvac_grid::") || entrypoint.starts_with("qvac_grid_fa3::")
-            : entrypoint.starts_with("sgl_kernel::") || entrypoint.starts_with("sgl_fa3::");
+        const bool registered = entrypoint.starts_with("qvac_grid::") ||
+                                entrypoint.starts_with("qvac_grid_fa3::");
         if (!registered && !entrypoint.starts_with("flash_mla_legacy::")) {
           throw std::runtime_error(
               "C10 dispatcher record contains an unqualified operator: " +
@@ -434,16 +403,14 @@ void KernelManifest::validate_production_abi() const {
           "CUDA Driver ABI record does not point to a cubin: " +
           artifact.file);
     }
-    if (format_version_ >= 4) {
-      if (artifact.threads_per_block < 0 || artifact.cluster_size <= 0 ||
-          (artifact.abi_kind != call_abi &&
-           artifact.abi_kind != "c10_dispatcher" &&
-           artifact.abi_kind != "native_runtime_dependency" &&
-           (artifact.threads_per_block == 0 ||
-            artifact.instantiation_arguments.empty()))) {
-        throw std::runtime_error(
-            "Incomplete executable AOT launch metadata: " + artifact.file);
-      }
+    if (artifact.threads_per_block < 0 || artifact.cluster_size <= 0 ||
+        (artifact.abi_kind != call_abi &&
+         artifact.abi_kind != "c10_dispatcher" &&
+         artifact.abi_kind != "native_runtime_dependency" &&
+         (artifact.threads_per_block == 0 ||
+          artifact.instantiation_arguments.empty()))) {
+      throw std::runtime_error(
+          "Incomplete executable AOT launch metadata: " + artifact.file);
     }
   }
 }

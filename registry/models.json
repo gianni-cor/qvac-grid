@@ -313,10 +313,10 @@
       "upstream_module": "sglang.srt.models.deepseek_nextn"
     },
     {
-      "aot_manifest_id": "deepseek-v41-sm90-tp8-999a6fa3d",
+      "aot_manifest_id": "deepseek-v41-sm90-tp8",
       "aot_manifest_ids": [
-        "deepseek-v41-sm103-tp4-999a6fa3d",
-        "deepseek-v41-sm103-tp8-999a6fa3d"
+        "deepseek-v41-sm103-tp4",
+        "deepseek-v41-sm103-tp8"
       ],
       "architecture": "DeepseekV41ForCausalLM",
       "capability": "text_generation",
@@ -2361,6 +2361,5 @@
   "entry_count": 292,
   "format_version": 1,
   "generator": "tools/generate_model_registry.py",
-  "upstream_commit": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d",
-  "upstream_version": "source-999a6fa3d"
+  "data_revision": "qvac_grid.data.v1"
 }

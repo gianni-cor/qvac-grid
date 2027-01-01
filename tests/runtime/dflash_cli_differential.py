@@ -10,9 +10,9 @@ from pathlib import Path
 import subprocess
 import sys
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
-PIN = SGLANG_COMMIT
+PIN = REFERENCE_REVISION
 HASHES = {
     "server_args.py": "2dd2945d5ffd012d8093ab966638e5c11f89786e6335058fa90d41e5219980a6",
     "arg_groups/arg_utils.py": "ee860fa73a4f8d72f08ffd87330d10c04678d4131d0345a60e4210f32c8621e6",

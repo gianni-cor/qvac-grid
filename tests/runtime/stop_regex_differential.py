@@ -11,9 +11,9 @@ from pathlib import Path
 import hashlib
 from typing import Optional, Union
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
-PIN = SGLANG_COMMIT
+PIN = REFERENCE_REVISION
 
 
 def main():
@@ -27,7 +27,7 @@ def main():
         raw = subprocess.check_output(["git", "-C", source, "show",
             f"{PIN}:python/sglang/srt/sampling/sampling_params.py"])
     except subprocess.CalledProcessError:
-        print("QVAC_GRID_TEST_SKIPPED: pinned upstream source unavailable")
+        print("QVAC_GRID_TEST_SKIPPED: selected upstream source unavailable")
         return 77
     # The reference admission walk (validate_stop_regex) runs unchanged.
     admission = {}

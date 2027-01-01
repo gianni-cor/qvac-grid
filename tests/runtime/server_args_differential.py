@@ -6,9 +6,9 @@ from pathlib import Path
 import subprocess
 import sys
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
-PIN = SGLANG_COMMIT
+PIN = REFERENCE_REVISION
 
 def reference_parser():
     source = os.environ.get('QVAC_GRID_TEST_UPSTREAM_SOURCE')
@@ -18,7 +18,7 @@ def reference_parser():
     source = Path(source)
     revision = subprocess.check_output(['git', '-C', str(source), 'rev-parse', 'HEAD'], text=True).strip()
     if revision != PIN:
-        raise RuntimeError(f'upstream must be pinned at {PIN}, got {revision}')
+        raise RuntimeError(f'expected selected reference {PIN}, got {revision}')
     # ServerArgs imports the reference runtime's dependencies. The build Python
     # need not have them; use the supplied reference environment when present.
     venv = os.environ.get('QVAC_GRID_TEST_UPSTREAM_VENV')

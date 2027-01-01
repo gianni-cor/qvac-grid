@@ -5,13 +5,13 @@ from pathlib import Path
 import sys
 import urllib.request
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import matches_fixture_revision  # noqa: E402
 
 mode = sys.argv[1]
 prefix = "QVAC_GRID_TEST_" + mode.upper()
 url = os.environ[prefix + "_URL"].rstrip("/")
 reference = json.loads(Path(os.environ[prefix + "_REFERENCE"]).read_text())
-assert reference["upstream_revision"] == SGLANG_COMMIT
+assert matches_fixture_revision(reference["upstream_revision"])
 assert reference["language_model_only"] == (mode == "language_only")
 if mode == "nextn":
     assert reference["speculative_algorithm"] == "NEXTN"
@@ -36,4 +36,4 @@ for index, (response, wanted) in enumerate(zip(responses, expected)):
     ids = response.get("output_ids", [row[1] for row in logs])
     assert ids == wanted, (index, ids, wanted)
     assert len(ids) == body["sampling_params"]["max_new_tokens"]
-print(f"PASS {mode}: {len(responses)} requests match the pin's literal tokens")
+print(f"PASS {mode}: {len(responses)} requests match the recorded tokens")

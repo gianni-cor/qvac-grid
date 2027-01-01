@@ -21,9 +21,9 @@ from sglang.srt.layers.attention.linear.utils import LinearAttnKernelBackend
 from sglang.srt.environ import envs
 from sglang.kernels.ops.mamba.mamba_state_scatter_triton import scatter_mamba_states_after_mtp_verify
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
-pin = SGLANG_COMMIT
+pin = REFERENCE_REVISION
 source = Path(sglang.__file__).resolve().parents[2]
 assert source == Path(os.environ["QVAC_GRID_TEST_UPSTREAM_SOURCE"]).resolve(), "fixture must import the pinned checkout"
 assert subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip() == pin

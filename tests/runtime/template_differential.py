@@ -8,9 +8,9 @@ from pathlib import Path
 import subprocess
 import sys
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
-PIN = SGLANG_COMMIT
+PIN = REFERENCE_REVISION
 models = [Path(p) for p in os.environ.get("QVAC_GRID_TEST_CHAT_TEMPLATE_MODELS", "").split(":") if p]
 source = Path(os.environ.get("QVAC_GRID_TEST_UPSTREAM_SOURCE", ""))
 if not models or not (source / ".git").exists():

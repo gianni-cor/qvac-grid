@@ -56,9 +56,9 @@ os.environ["SGLANG_RUST_BUILD_MODE"] = "never"
 
 import sglang  # noqa: E402
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
-PIN = SGLANG_COMMIT
+PIN = REFERENCE_REVISION
 source = Path(sglang.__file__).resolve().parents[2]
 revision = subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip()
 if revision != PIN:

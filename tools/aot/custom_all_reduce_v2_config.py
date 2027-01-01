@@ -144,7 +144,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--sglang-source", type=Path, required=True,
-                        help="pinned SGLang source tree (qvac_grid_fetch_sglang)")
+                        help="selected SGLang source tree")
     parser.add_argument("--target", required=True, help="artifact target, e.g. sm103")
     parser.add_argument("--output", type=Path, required=True)
     args = parser.parse_args()

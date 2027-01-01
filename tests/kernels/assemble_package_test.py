@@ -33,7 +33,7 @@ class AssembleOnly(unittest.TestCase):
             kept = {"file": "libkept_sm90a.so", "semantic_operation": "kept"}
             existing = {
                 "format_version": 4, "manifest_id": "old-id", "target": "sm90",
-                "upstream_sglang_commit": "old", "architectures": ["A"],
+                "data_revision": "old", "architectures": ["A"],
                 "reference_revision": "r", "qualification_revision": "q",
                 "kernels": [kept], "data_files": [{"name": "serving", "file": "serving.json"}],
                 "triton_runtime_compile": True, "flashinfer_modules": [{"operation": "sampling"}],

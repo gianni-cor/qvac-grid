@@ -18,7 +18,7 @@ def main():
     if not args.worker:
         python = args.venv / "bin/python" if args.venv else None
         if python is None or not python.is_file():
-            print("QVAC_GRID_TEST_SKIPPED: pinned upstream virtualenv missing")
+            print("QVAC_GRID_TEST_SKIPPED: selected upstream virtualenv missing")
             return 77
         env = dict(os.environ, PYTHONPATH=str(Path(source) / "python"),
                    PYTHONDONTWRITEBYTECODE="1")

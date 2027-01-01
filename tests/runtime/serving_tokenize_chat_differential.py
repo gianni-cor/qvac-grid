@@ -7,16 +7,16 @@ import subprocess
 import sys
 from types import SimpleNamespace
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
-PIN = SGLANG_COMMIT
+PIN = REFERENCE_REVISION
 
 
 def main():
     root = os.environ.get("QVAC_GRID_TEST_UPSTREAM_SOURCE", "")
     model = os.environ.get("QVAC_GRID_TEST_QWEN3_5_MODEL", "")
     if not root or not (Path(model) / "tokenizer.json").is_file():
-        print("QVAC_GRID_TEST_SKIPPED: pinned upstream and checkpoint tokenizer required")
+        print("QVAC_GRID_TEST_SKIPPED: selected upstream and checkpoint tokenizer required")
         return 0
     # Full imports exercise the production processor, rather than a callback
     # fixture. Refuse a moving checkout instead of silently testing its HEAD.

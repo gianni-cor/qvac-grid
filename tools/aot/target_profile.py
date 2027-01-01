@@ -51,7 +51,7 @@ def materialize(profile_path, output, base=None):
         if source.name.startswith('.'):
             continue
         original = json.loads(source.read_text())
-        if original.get('recipe_source_revision') == profile['upstream_revision']:
+        if original.get('recipe_source_revision') == profile['data_revision']:
             # Already promoted recipes are copied without applying the migration twice.
             content = source.read_bytes()
             write_changed(output / source.name, content)
@@ -78,7 +78,7 @@ def materialize(profile_path, output, base=None):
         if source.name == 'flashinfer_jit_modules.json':
             for entry in data['modules']:
                 entry.update(profile.get('flashinfer_modules', {}).get(entry['id'], {}))
-        data['recipe_source_revision'] = profile['upstream_revision']
+        data['recipe_source_revision'] = profile['data_revision']
         # Existing capture records are evidence about P, never a qualification
         # of the new recipe source revision.
         data['reference_revision'] = profile['reference_revision']
@@ -87,7 +87,7 @@ def materialize(profile_path, output, base=None):
         write_changed(output / source.name, content)
         hashes[source.name] = hashlib.sha256(content).hexdigest()
     receipt = dict(profile_sha256=hashlib.sha256(profile_path.read_bytes()).hexdigest(),
-                   upstream_revision=profile['upstream_revision'], recipes=hashes,
+                   data_revision=profile['data_revision'], recipes=hashes,
                    abi_handoffs={**profile.get('abi_handoffs', {}), **profile.get('schema_changes', {}),
                                  **profile.get('runtime_abi_handoffs', {}), **profile.get('deferred_tvm_modules', {})})
     write_changed(output / 'target-profile.json', (json.dumps(receipt, indent=2) + '\n').encode())
@@ -106,11 +106,11 @@ def restamp_package_data(profile, package, dest, data):
             if not change.get('restamp'):
                 raise ValueError(f'{package}/{name}: package_data needs restamp or replace')
             value = json.loads(path.read_text())
-            if value.get('upstream_commit') != profile['reference_revision']:
+            if value.get('data_revision') != profile['reference_revision']:
                 raise ValueError(f'{package}/{name} is not stamped with the reference revision')
-            value['upstream_commit'] = profile['upstream_revision']
+            value['data_revision'] = profile['data_revision']
             content = (json.dumps(value, separators=(',', ':')) + '\n').encode()
-        if value.get('upstream_commit') != profile['upstream_revision']:
+        if value.get('data_revision') != profile['data_revision']:
             raise ValueError(f'{package}/{name} must be stamped with the target revision')
         write_changed(path, content)
         record.update(sha256=hashlib.sha256(content).hexdigest(), bytes=len(content))
@@ -130,10 +130,10 @@ def packages(profile_path, specs, target, output):
         shutil.copytree(template, dest, dirs_exist_ok=True)
         path = dest / 'manifest.json'
         data = json.loads(path.read_text())
-        if data['upstream_sglang_commit'] == profile['upstream_revision']:
+        if data['data_revision'] == profile['data_revision']:
             # Production templates already contain the target ABI and measured data.
             continue
-        data['upstream_sglang_commit'] = profile['upstream_revision']
+        data['data_revision'] = profile['data_revision']
         data['reference_revision'] = profile['reference_revision']
         data['preparation_only'] = True
         data['pending_abi_migration'] = profile.get('deferred_tvm_modules', {})
@@ -200,8 +200,7 @@ def registry(profile_path, upstream, output):
     for entry in data['entries']:
         path = upstream/'python'/Path(*entry['upstream_module'].split('.')).with_suffix('.py')
         entry['source_sha256'] = hashlib.sha256(path.read_bytes()).hexdigest()
-    data.update(upstream_commit=profile['upstream_revision'],
-        upstream_version='source-' + profile['upstream_revision'][:9],
+    data.update(data_revision=profile['data_revision'],
         reference_revision=profile['reference_revision'], preparation_only=True)
     output.parent.mkdir(parents=True, exist_ok=True)
     write_changed(output, (json.dumps(data, indent=2, sort_keys=True)+'\n').encode())

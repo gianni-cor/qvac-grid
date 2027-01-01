@@ -8,9 +8,9 @@ import subprocess
 import sys
 from types import SimpleNamespace as NS
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
-PIN = SGLANG_COMMIT
+PIN = REFERENCE_REVISION
 
 
 def main():
@@ -50,7 +50,7 @@ def main():
     result = subprocess.run([sys.argv[1]], input="".join(inputs), text=True,
                             capture_output=True, check=True)
     actual = [[int(i) for i in row.split()] for row in result.stdout.splitlines()]
-    assert actual == expected, "DeepSeek retraction orders differ from pinned upstream"
+    assert actual == expected, "DeepSeek retraction orders differ from selected upstream"
     print(f"DeepSeek FULL+SWA retraction: {len(expected)}/{len(expected)} match {PIN}")
     return 0
 

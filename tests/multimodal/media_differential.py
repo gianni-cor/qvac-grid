@@ -18,9 +18,9 @@ from typing import Optional, Sequence, Union
 from urllib.parse import urlparse, urljoin
 from urllib.parse import unquote
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
-PIN = SGLANG_COMMIT
+PIN = REFERENCE_REVISION
 
 
 def main():

@@ -62,6 +62,6 @@
       "note": "Separate sgl-fa3 wheel; B6 migrates callers from sgl_kernel."
     }
   ],
-  "recipe_source_revision": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d",
-  "reference_revision": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+  "recipe_source_revision": "qvac_grid.data.v1",
+  "reference_revision": "qvac_grid.data.v1"
 }

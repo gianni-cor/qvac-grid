@@ -47,7 +47,7 @@ def main():
                            differing_elements=int(best.sum()),
                            differing_rows=np.flatnonzero(best).tolist()))
     report = dict(passed=all(row["exact"] for row in checks), checks=checks,
-                  reference="actual pinned upstream GPU merge; no CPU processor/encoder oracle")
+                  reference="actual selected upstream GPU merge; no CPU processor/encoder oracle")
     (Path(native).parent / "boundary-comparison.json").write_text(json.dumps(report, indent=2) + "\n")
     print(json.dumps(report))
     assert report["passed"], report

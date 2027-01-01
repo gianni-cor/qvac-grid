@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import torch
 from safetensors.torch import save_file
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
 
 def main():
@@ -24,7 +24,7 @@ def main():
     root = Path(sglang.__file__).resolve().parents[2]
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools/refactor_gate"))
     from reference_identity import source_identity
-    identity = source_identity(root, SGLANG_COMMIT,
+    identity = source_identity(root, REFERENCE_REVISION,
                                args.upstream_tree_manifest)
     assert torch.cuda.get_device_capability() == (9, 0)
     torch.manual_seed(4319)

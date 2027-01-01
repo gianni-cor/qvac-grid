@@ -13,9 +13,9 @@ from safetensors.torch import save_file
 from sglang.kernels.ops.kvcache.mla_buffer import set_mla_kv_buffer_triton
 from sglang.kernels.ops.kvcache.dsa_index_k_cache import SetKAndS
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
-pin = SGLANG_COMMIT
+pin = REFERENCE_REVISION
 source = Path(sglang.__file__).resolve().parents[2]
 relatives = ["python/sglang/kernels/ops/kvcache/mla_buffer.py",
              "python/sglang/kernels/ops/kvcache/dsa_index_k_cache.py"]

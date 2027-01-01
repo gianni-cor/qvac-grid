@@ -15,7 +15,7 @@ def main():
         return 77
     venv=os.environ.get('QVAC_GRID_TEST_UPSTREAM_VENV')
     if not venv or not Path(venv,'bin/python').is_file():
-        print('QVAC_GRID_TEST_SKIPPED: pinned upstream virtualenv missing')
+        print('QVAC_GRID_TEST_SKIPPED: selected upstream virtualenv missing')
         return 77
     if Path(sys.prefix).resolve()!=Path(venv).resolve():
         return subprocess.run([str(Path(venv,'bin/python')),*sys.argv]).returncode

@@ -73,14 +73,14 @@ adds the shared expert shard before storing each child row.
 [Source and modifications](licenses/sglang-moe-finalize-NOTICE.txt)
 
 The V4.1 fused dense prefill scorer adapts SGLang's `_candidate_matmul`
-and `_reduce_32_heads` at the pinned revision. QVAC Grid groups queries and
+and `_reduce_32_heads`. QVAC Grid groups queries and
 performs the reduction in registers.
 [Source attribution](licenses/sglang-indexer-NOTICE.txt) and
 [Apache-2.0 license](licenses/sglang.txt).
 
 The Qwen4Exp split-K QSA sparse decode adapts the selected-column validity
 rule of SGLang's `_fa2_valid_counts` and `_compact_kv` and the gated store of
-`_fused_sigmoid_mul_kernel` at the pinned revision. QVAC Grid reads the
+`_fused_sigmoid_mul_kernel`. QVAC Grid reads the
 selected K/V in place, splits the selection and merges with the gate in one
 pass.
 [Source attribution](licenses/sglang-qsa-sparse-decode-NOTICE.txt) and

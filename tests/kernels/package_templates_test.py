@@ -13,8 +13,8 @@ so the two must agree:
   drift in either direction fails here.
 
 Both are checked for every target on the template a build packages from: a
-template at the pinned SGLang commit as committed, any other as
-tools/aot/target_profile.py prepares it for the pinned commit, against the
+template at the current Grid data version as committed, any other as
+tools/aot/target_profile.py prepares it for the current Grid data version, against the
 specs that preparation writes. Further:
 
 * each template's manifest target matches its directory, and its recorded
@@ -72,9 +72,9 @@ def templates() -> list[Path]:
 
 
 def at_pin(manifest) -> bool:
-    """Templates built from an older SGLang commit are not checked against the
+    """Templates built from an older Grid data version are not checked against the
     current specs: their original recipes are no longer in the repository."""
-    return manifest["upstream_sglang_commit"] == assemble_package.PINNED_COMMIT
+    return manifest["data_revision"] == assemble_package.DATA_REVISION
 
 
 def spec_files(package: str, target: str, specs: Path, abi_family: str | None = None) -> set[str]:
@@ -115,11 +115,11 @@ class PackageTemplates(unittest.TestCase):
     def tearDownClass(cls):
         cls._scratch.cleanup()
 
-    def test_preparation_targets_the_pinned_commit(self):
-        self.assertEqual(json.loads(PROFILE.read_text())["upstream_revision"],
-                         assemble_package.PINNED_COMMIT)
+    def test_preparation_targets_current_grid_data(self):
+        self.assertEqual(json.loads(PROFILE.read_text())["data_revision"],
+                         assemble_package.DATA_REVISION)
         for template, (manifest, _) in self.build.items():
-            self.assertEqual(manifest["upstream_sglang_commit"], assemble_package.PINNED_COMMIT,
+            self.assertEqual(manifest["data_revision"], assemble_package.DATA_REVISION,
                              str(template))
 
     def test_sm120_qwen_package_tp_contract(self):
@@ -276,7 +276,7 @@ class PackageTemplates(unittest.TestCase):
                              "manifest recipes differ from the sidecar's pinned recipes")
         self.assertIn("__tvm_ffi_trtllm_fp4_block_scale_moe",
                       recipes["trtllm_fused_moe"]["entrypoints"])
-        # Preparation for the pinned commit adds the Triton call ABIs.
+        # Preparation for the current Grid data version adds the Triton call ABIs.
         self.assertEqual({d["name"] for d in manifest["data_files"]},
                          {"custom_all_reduce_v2", "tuning", "kernel_dispatch"}
                          | ({"triton_call_abis"} if at_pin(manifest) else set()))
@@ -288,8 +288,8 @@ class PackageTemplates(unittest.TestCase):
         self.assertEqual(policy["mqa_logits"], {"abi": "umma"})
         tuning = json.loads((TEMPLATES / "sm103/glm5_next/tuning.json").read_text())
         self.assertEqual(tuning["provenance"]["target"], "sm103")
-        self.assertEqual(tuning["provenance"]["upstream_sglang_commit"],
-                         manifest["upstream_sglang_commit"])
+        self.assertEqual(tuning["provenance"]["data_revision"],
+                         manifest["data_revision"])
         keys = [(r["kernel"], tuple(r["key"])) for r in tuning["tables"][0]["triton"]]
         self.assertTrue(keys, "default single-token KDA reroute needs recorded tuning")
         self.assertEqual(len(keys), len(set(keys)), "ambiguous Triton tuning key")

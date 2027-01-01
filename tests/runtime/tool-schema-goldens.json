@@ -1,5 +1,4 @@
 {
-  "upstream_revision": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d",
   "source": "sglang.srt.entrypoints.openai.protocol.Tool and Function.model_dump()",
   "cases": [
     {

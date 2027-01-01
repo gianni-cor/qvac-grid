@@ -9,9 +9,9 @@ import subprocess
 import sys
 import tempfile
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
-PIN = SGLANG_COMMIT
+PIN = REFERENCE_REVISION
 SOURCES = ('python/sglang/kernels/ops/sampling/__init__.py',
            'python/sglang/kernels/ops/sampling/argmax_jit.py',
            'python/sglang/kernels/jit/csrc/sampling/argmax.cuh',
@@ -34,7 +34,7 @@ def main():
     package = Path(os.environ.get('QVAC_GRID_TEST_DEEPSEEK_V41_PACKAGE', '/missing'))
     upstream = Path(os.environ.get('QVAC_GRID_TEST_UPSTREAM_SOURCE', '/missing'))
     if not (package / 'manifest.json').is_file() or not (upstream / SOURCES[0]).is_file():
-        print('QVAC_GRID_TEST_SKIPPED: V41 package and pinned upstream source required')
+        print('QVAC_GRID_TEST_SKIPPED: V41 package and selected upstream source required')
         return 77
     venv = os.environ.get('QVAC_GRID_TEST_UPSTREAM_VENV')
     if not venv or not Path(venv, 'bin/python').is_file():
@@ -45,7 +45,7 @@ def main():
     for rel in SOURCES:
         pinned = subprocess.check_output(['git', '-C', str(upstream), 'show', f'{PIN}:{rel}'])
         if (upstream / rel).read_bytes() != pinned:
-            raise RuntimeError(f'{rel} differs from pinned upstream')
+            raise RuntimeError(f'{rel} differs from selected upstream')
         hashes[rel] = hashlib.sha256(pinned).hexdigest()
     accept_dispatch((upstream / SOURCES[3]).read_text())
     import torch
@@ -53,7 +53,7 @@ def main():
         return 77
     import sglang
     if not Path(sglang.__file__).resolve().is_relative_to(upstream.resolve()):
-        raise RuntimeError('the virtualenv does not import the pinned upstream checkout')
+        raise RuntimeError('the virtualenv does not import the selected upstream checkout')
     from safetensors.torch import save_file
     from sglang.kernels.ops.sampling import argmax as sampling_argmax
     from sglang.kernels.ops.sampling.argmax_jit import can_argmax

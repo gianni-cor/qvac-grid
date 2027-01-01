@@ -9,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
 
 def main():
@@ -34,7 +34,7 @@ def main():
     from safetensors.torch import save_file
     from sglang.kernels.ops.gemm.tiny_gemm import tiny_gemm_bf16
     rel = 'python/sglang/kernels/ops/gemm/tiny_gemm.py'
-    source = subprocess.check_output(['git', '-C', str(upstream), 'show', SGLANG_COMMIT + ':' + rel])
+    source = subprocess.check_output(['git', '-C', str(upstream), 'show', REFERENCE_REVISION + ':' + rel])
     if (upstream / rel).read_bytes() != source:
         raise RuntimeError('Tiny-N source differs from pin')
     index = json.loads((checkpoint / 'model.safetensors.index.json').read_text())['weight_map']
@@ -65,7 +65,7 @@ def main():
         (directory / 'model.safetensors.index.json').write_text(json.dumps({
             'weight_map': {name: 'model.safetensors' for name in values}}))
         (directory / 'reference.json').write_text(json.dumps({
-            'pin': SGLANG_COMMIT, 'source_sha256': hashlib.sha256(source).hexdigest(),
+            'pin': REFERENCE_REVISION, 'source_sha256': hashlib.sha256(source).hexdigest(),
             'device': torch.cuda.get_device_name(), 'capability': torch.cuda.get_device_capability(),
             'checkpoint': str(checkpoint), 'router_cases': 12, 'reference_passed': True}, indent=2))
 

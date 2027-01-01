@@ -11,9 +11,9 @@ from safetensors.torch import save_file
 from sglang.kernels.ops.quantization.act_quant_triton import act_quant
 from sglang.srt.layers.attention.dsa.kpool_fp8_index import topk_from_pooled_history_logits
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
-pin = SGLANG_COMMIT
+pin = REFERENCE_REVISION
 source = Path(os.environ["QVAC_GRID_TEST_UPSTREAM_SOURCE"])
 assert subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip() == pin
 for rel in ["python/sglang/kernels/ops/quantization/act_quant_triton.py",

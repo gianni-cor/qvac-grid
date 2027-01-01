@@ -50,7 +50,7 @@ def main() -> int:
     parser.add_argument("--heads", type=int, nargs=2, default=(8, 24),
                         metavar=("KEY", "VALUE"), help="Per-rank key and value heads.")
     parser.add_argument("--dispatcher", action="store_true",
-                        help="Also record SGLang's normalization and log-gate inputs (requires pinned SGLang).")
+                        help="Also record SGLang's normalization and log-gate inputs (requires selected SGLang).")
     args = parser.parse_args()
     HEADS, VALUE_HEADS = args.heads
     device = torch.device("cuda", args.device)

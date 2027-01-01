@@ -10,7 +10,7 @@ import sys
 import tempfile
 from types import SimpleNamespace
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
 
 def main():
@@ -24,7 +24,7 @@ def main():
     if not torch.cuda.is_available():return 77
     from safetensors.torch import save_file
     from sglang.srt.mem_cache.deepseek_v4_compress_state import KVAndScore
-    pin=SGLANG_COMMIT;rel='python/sglang/srt/layers/attention/deepseek_v4_backend.py'
+    pin=REFERENCE_REVISION;rel='python/sglang/srt/layers/attention/deepseek_v4_backend.py'
     text=subprocess.check_output(['git','-C',upstream,'show',pin+':'+rel],text=True)
     assert Path(upstream,rel).read_text()==text
     tree=ast.parse(text);fn=next(n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name=='_low_ratio_pair_partners');fn.decorator_list=[]

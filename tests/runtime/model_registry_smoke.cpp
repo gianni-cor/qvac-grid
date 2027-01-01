@@ -54,7 +54,7 @@ int main(int argc, char** argv) {
     }
 
     std::cout << "component=model_registry\n"
-              << "upstream_commit=" << registry.upstream_commit() << "\n"
+              << "kernel_abi=" << qvac_grid::KernelManifest::native_abi << "\n"
               << "entries=" << registry.entries().size() << "\n"
               << "manifest_artifacts=" << manifest.artifacts().size() << "\n"
               << "target_resolved=" << (target ? "true" : "false") << "\n"

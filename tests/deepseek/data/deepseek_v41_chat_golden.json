@@ -1,5 +1,4 @@
 {
-"upstream": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d",
 "architecture": "DeepseekV41ForCausalLM",
 "deepseek_recipe": "0.2.0",
 "tokenizer_sha256": "c90dfa01249db1be4245780a052ede752e1361c612ac6d08e2bdada7d599476b",

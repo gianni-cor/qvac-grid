@@ -20,9 +20,9 @@ from sglang.srt.server_args import prepare_server_args
 from sglang.srt.layers.layernorm import RMSNorm
 from sglang.kernels.ops.layernorm.fused_eh_norm import fused_eh_norm
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
-pin = SGLANG_COMMIT
+pin = REFERENCE_REVISION
 source = Path(sglang.__file__).resolve().parents[2]
 assert subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip() == pin
 model, root = map(Path, sys.argv[1:3])

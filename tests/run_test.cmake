@@ -167,7 +167,7 @@ set(hint_QWEN3_5_TP2_PROBE "set QVAC_GRID_TEST_QWEN3_5_TP2_PROBE to the matching
 set(hint_QWEN3_5_MODEL "set QVAC_GRID_TEST_QWEN3_5_MODEL to the Qwen3_5 checkpoint")
 set(hint_QWEN3_5_FIXTURES "set QVAC_GRID_TEST_QWEN3_5_FIXTURES to the upstream tensor-dump fixtures")
 set(hint_QWEN3_5_C8_FIXTURES "set QVAC_GRID_TEST_QWEN3_5_C8_FIXTURES to upstream ordered-C8 512-token prefill fixtures")
-set(hint_UPSTREAM_VENV "set QVAC_GRID_TEST_UPSTREAM_VENV to a virtualenv with the pinned upstream SGLang")
+set(hint_UPSTREAM_VENV "set QVAC_GRID_TEST_UPSTREAM_VENV to a virtualenv with the selected SGLang checkout")
 set(hint_COMMON_OPS "build qvac_grid_packages or set QVAC_GRID_TEST_COMMON_OPS")
 
 string(REPLACE "|" ";" required "${QVAC_GRID_TEST_REQUIRES}")

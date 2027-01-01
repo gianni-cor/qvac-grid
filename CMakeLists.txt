@@ -867,8 +867,6 @@ target_include_directories(qvac_grid_libtorch_runtime PRIVATE
   ${QVAC_GRID_MSGPACK_INCLUDE_DIR}
 )
 target_compile_definitions(qvac_grid_libtorch_runtime PUBLIC MSGPACK_NO_BOOST=1)
-set_property(SOURCE src/model_loader/kernel_manifest.cpp APPEND PROPERTY COMPILE_DEFINITIONS
-  "QVAC_GRID_KERNEL_UPSTREAM_COMMIT=\"${QVAC_GRID_DEP_SGLANG_COMMIT}\"")
 set_property(SOURCE src/kernels/autotune_table.cpp APPEND PROPERTY COMPILE_DEFINITIONS
   "QVAC_GRID_FLASHINFER_VERSION=\"${QVAC_GRID_DEP_FLASHINFER_VERSION}\"")
 set_property(SOURCE src/layers/attention/flashinfer_paged_attention.cpp

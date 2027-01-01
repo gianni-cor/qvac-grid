@@ -18,9 +18,9 @@ import sys
 import time
 from typing import NamedTuple, Optional
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
-PIN = SGLANG_COMMIT
+PIN = REFERENCE_REVISION
 PATH = "python/sglang/srt/managers/prefill_delayer.py"
 REASONS = {"": 0, "no_wait": 1, "wait_success": 2, "wait_timeout": 3, "token_watermark": 4, "delay": 5}
 ESTIMATIONS = {"all": 0, "none": 1, "mixed": 2}

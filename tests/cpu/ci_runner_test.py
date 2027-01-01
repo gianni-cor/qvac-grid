@@ -57,16 +57,16 @@ class PackagePreflightTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             preflight.configured_templates('')
 
-    def test_pin_must_match_compiled_receipt(self):
+    def test_abi_must_match_compiled_receipt(self):
         preflight_path = path.with_name('preflight.py')
         spec = importlib.util.spec_from_file_location('ci_preflight', preflight_path)
         preflight = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(preflight)
-        preflight.check_package_pin({'upstream_sglang_commit': 'current'},
-                                    {'dependencies': {'sglang': 'current'}})
-        for receipt in ({}, {'dependencies': {'sglang': 'old'}}):
+        preflight.check_package_abi({'kernel_abi': 'qvac_grid.cuda.v2'},
+                                    {'dependencies': {'kernel_abi': 'qvac_grid.cuda.v2'}})
+        for receipt in ({}, {'dependencies': {'kernel_abi': 'old'}}):
             with self.subTest(receipt=receipt), self.assertRaises(ValueError):
-                preflight.check_package_pin({'upstream_sglang_commit': 'current'}, receipt)
+                preflight.check_package_abi({'kernel_abi': 'qvac_grid.cuda.v2'}, receipt)
 
 
 class GpuProfileTests(unittest.TestCase):

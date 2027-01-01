@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
 probe = sys.argv[1]
 source = Path(os.environ.get("QVAC_GRID_TEST_UPSTREAM_SOURCE", ""))
@@ -14,7 +14,7 @@ path = source / "python/sglang/srt/configs/glm5_next.py"
 if not path.is_file():
     print("QVAC_GRID_TEST_SKIPPED: set QVAC_GRID_TEST_UPSTREAM_SOURCE")
     sys.exit(77)
-pin = SGLANG_COMMIT
+pin = REFERENCE_REVISION
 raw = subprocess.check_output(["git", "-C", str(source), "show", f"{pin}:python/sglang/srt/configs/glm5_next.py"], text=True)
 # Execute the pinned constructor/classes unchanged. PretrainedConfig's generic
 # kwargs storage is the only stand-in; no native resolution code is copied.

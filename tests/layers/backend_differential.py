@@ -342,7 +342,7 @@ def main():
                 subprocess.run([sys.executable, str(repo/'tools/aot/assemble_package.py'),
                     '--package', package, '--target', 'sm90', '--manifest-id', 'target-test-'+package,
                     '--architecture', template['architectures'][0], '--tensor-parallel-size', '1',
-                    '--upstream-commit', profile['upstream_revision'],
+                    '--data-revision', profile['data_revision'],
                     '--built', str(Path(artifacts).parent/'aot/sm90'), '--output', str(target/package)], check=True)
         save_file(tensors, str(directory/'model.safetensors'))
         (directory/'model.safetensors.index.json').write_text(json.dumps({

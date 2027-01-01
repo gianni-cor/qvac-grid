@@ -20,7 +20,7 @@ class StageTests(unittest.TestCase):
         self.package.mkdir()
         data = self.package / 'abi.json'
         data.write_text('{}')
-        self.manifest = dict(preparation_only=True, upstream_sglang_commit='target',
+        self.manifest = dict(preparation_only=True, data_revision='grid-test',
                              reference_revision='old', kernels=[], data_files=[dict(
                                  file=data.name, bytes=data.stat().st_size, sha256=staging.digest(data))])
         self.save_manifest()
@@ -49,7 +49,7 @@ class StageTests(unittest.TestCase):
         (self.package / 'abi.json').write_text('{"new": true}')
         manifest = json.loads((output / 'manifest.json').read_text())
         staging.verify(output, manifest)
-        self.assertEqual(manifest['reference_data_revisions']['target-reference-recordings.json'], 'target')
+        self.assertEqual(manifest['reference_data_revisions']['target-reference-recordings.json'], 'grid-test')
         self.assertNotEqual((output / 'abi.json').stat().st_ino, (self.package / 'abi.json').stat().st_ino)
         with self.assertRaisesRegex(ValueError, 'already exists'):
             self.stage()

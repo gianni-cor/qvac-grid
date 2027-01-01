@@ -9,9 +9,9 @@ import subprocess
 import sys
 import tempfile
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
-PIN = SGLANG_COMMIT
+PIN = REFERENCE_REVISION
 
 def oracle(source, out):
     import torch
@@ -110,7 +110,7 @@ def main():
     source = os.environ.get("QVAC_GRID_TEST_UPSTREAM_SOURCE", "")
     python = Path(venv)/'bin/python'
     if not python.is_file() or not Path(replay).is_file() or not (Path(source)/'.git').exists():
-        print('QVAC_GRID_TEST_SKIPPED: pinned upstream source, virtualenv or replay unavailable')
+        print('QVAC_GRID_TEST_SKIPPED: selected upstream source, virtualenv or replay unavailable')
         sys.exit(77)
     scratch = os.environ.get('TMPDIR')
     if not scratch or not Path(scratch).is_dir():

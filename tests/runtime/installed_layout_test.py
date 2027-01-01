@@ -127,26 +127,12 @@ def main():
             installed = artifacts / args.artifact_target / relative
             assert sha(installed) == sha(manifest), str(relative)
             roots.append(installed.parent)
-        selected_revision = subprocess.check_output(
-            [str(args.registry_probe.resolve()), "--revision"], text=True, env=env).strip()
-        preparation_rejected = 0
         for artifact_root in roots:
-            manifest = artifact_root / 'manifest.json'
-            mismatch = (manifest.is_file() and
-                json.loads(manifest.read_text())['upstream_sglang_commit'] != selected_revision)
             result = subprocess.run([str(args.registry_probe.resolve()), str(artifact_root), str(registry)],
                                     cwd=root, env=env, capture_output=True, text=True)
-            if mismatch:
-                # Package validation follows the selected build profile.
-                # Production builds require a matching SGLang revision;
-                # historical P packages are rejected.
-                assert result.returncode != 0 and 'not compatible with the pinned runtime' in result.stderr, result
-                preparation_rejected += 1
-            else:
-                assert result.returncode == 0, result.stdout + result.stderr
+            assert result.returncode == 0, result.stdout + result.stderr
         print(json.dumps(dict(status='pass', isolated_imports=9, installed_server_help=True,
                               registry_roots=len(roots),
-                              preparation_packages_rejected=preparation_rejected,
                               notices_specs_sources=len(inputs), manifests=len(manifests))))
     return 0
 

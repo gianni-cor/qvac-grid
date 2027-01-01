@@ -11,9 +11,9 @@ import sys
 import time
 from types import MethodType, SimpleNamespace
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
-PIN = SGLANG_COMMIT
+PIN = REFERENCE_REVISION
 SOURCE_HASHES = {
     "python/sglang/srt/constrained/base_grammar_backend.py":
         "2744d82b831ba5e2618a83aaeb9d55003c52231a2ec2270515e713c3f3b2b121",

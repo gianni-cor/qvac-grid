@@ -15,12 +15,11 @@ annotations to the native Grid entry points in the build directory.
 
 ## Refreshing the source subset
 
-Only maintainers refreshing the vendored code need a local checkout of the
-revision recorded in `cmake/QvacGridDependencies.cmake`. From the Grid root,
-choose an unused output path and run
+For a source refresh, select a checkout and review the diff before
+replacing any files. From the Grid root, choose an unused output path and run
 
 ```bash
-python3 tools/aot/vendor_sglang.py /path/to/pinned-checkout --output build-review/native
+python3 tools/aot/vendor_sglang.py /path/to/selected-checkout --output build-review/native
 diff -ru third_party/native build-review/native
 sha256sum build-review/native/sources.json
 ```

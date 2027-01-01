@@ -11,9 +11,9 @@ import sys
 import tempfile
 from types import SimpleNamespace as Obj
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
-PIN = SGLANG_COMMIT
+PIN = REFERENCE_REVISION
 
 
 def main():
@@ -23,7 +23,7 @@ def main():
         return 77
     if subprocess.run(["git", "-C", source, "cat-file", "-e", f"{PIN}^{{commit}}"],
                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
-        print("QVAC_GRID_TEST_SKIPPED: pinned upstream Git object is missing")
+        print("QVAC_GRID_TEST_SKIPPED: selected upstream Git object is missing")
         return 77
 
     def tree(name):

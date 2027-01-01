@@ -1,8 +1,8 @@
 # Contribution rules
 
 These rules apply to every change, whether a person or an agent writes it. A
-change that breaks one of them is not merged. "Upstream" means the pinned
-SGLang revision this project ports (see the
+change that breaks one of them is not merged. "Upstream" means the SGLang
+revision selected and recorded for each comparison (see the
 [completion benchmark gate](docs/ARCHITECTURE.md#completion-benchmark-gate)).
 Deviations from upstream, open performance gaps and their evidence belong in
 the pull request description; the repository keeps no separate records.

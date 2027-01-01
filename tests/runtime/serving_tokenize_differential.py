@@ -14,9 +14,9 @@ from http import HTTPStatus
 from types import ModuleType, SimpleNamespace
 from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple, Union, get_args
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
-PIN = SGLANG_COMMIT
+PIN = REFERENCE_REVISION
 # model_config.vocab_size, as serving_tokenize_smoke passes it to the native
 # handler: larger than the fixture tokenizer's four entries.
 VOCAB_SIZE = 131072

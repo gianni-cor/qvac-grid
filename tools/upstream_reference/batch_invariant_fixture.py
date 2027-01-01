@@ -12,21 +12,12 @@ import torch
 from safetensors.torch import save_file
 from sglang.srt.batch_invariant_ops import batch_invariant_ops as ops
 
-PINS = {
-    '20b3d27495f749db8e0b40d8197ce2451c6224c6254d08def1129b4dc2a2a6b9': '999a6fa3d',
-    '7e9a9c7de51525112d0f7036a7553d3be15324ddb153d66bc6ba555c8a6da9dc':
-        '999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d',
-}
-
-
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('output')
     p.add_argument('--device', type=int, default=0)
     a = p.parse_args()
     source_sha = hashlib.sha256(Path(ops.__file__).read_bytes()).hexdigest()
-    if source_sha not in PINS:
-        raise RuntimeError(f'unknown upstream batch-invariant module: {source_sha}')
     torch.cuda.set_device(a.device)
     torch.manual_seed(51)
     tensors = {}
@@ -102,7 +93,7 @@ def main():
                             prefix+'rms': ops.rms_norm_batch_invariant(x[:rows], weight),
                             prefix+'updated': updated})
     save_file({k: v.contiguous().cpu().clone() for k, v in tensors.items()}, a.output,
-              metadata={'upstream_revision': PINS[source_sha], 'module_sha256': source_sha})
+              metadata={'module_sha256': source_sha})
     print(f'wrote {index} row cases and 3 strided/multidimension cases')
 
 

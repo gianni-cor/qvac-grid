@@ -8,9 +8,7 @@ import time
 import urllib.error
 import urllib.request
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
-
-TARGET = SGLANG_COMMIT
+from reference_revision import matches_fixture_revision  # noqa: E402
 
 
 def main():
@@ -22,7 +20,7 @@ def main():
         print("QVAC_GRID_TEST_SKIPPED: NGRAM server, T fixture and result path required")
         return 77
     data = json.loads(Path(fixture).read_text())
-    if data["upstream_commit"] != TARGET or not data["cases"]:
+    if not matches_fixture_revision(data["upstream_commit"]) or not data["cases"]:
         raise ValueError("NGRAM fixture must contain requests recorded from T")
 
     def request(path, body=None):

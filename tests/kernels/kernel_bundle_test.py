@@ -15,7 +15,7 @@ sys.path.insert(0, str(REPO / "tools/aot"))
 import kernel_bundle as bundle
 import license_inventory
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+
 
 PROBE = sys.argv.pop(1) if len(sys.argv) > 1 else None
 ARGS_PROBE = sys.argv.pop(1) if len(sys.argv) > 1 else None
@@ -141,11 +141,17 @@ class BundleTest(unittest.TestCase):
         original.mkdir()
         (original / "ours.so").write_bytes(b"local kernel")
         (original / "manifest.json").write_text(json.dumps(dict(
-            format_version=1, manifest_id="alias-test", target="sm90",
+            format_version=5, manifest_id="alias-test", target="sm90",
             architectures=["Qwen4ExpForConditionalGeneration"],
-            upstream_sglang_commit=(subprocess.check_output([PROBE, "--revision"], text=True).strip()
-                if PROBE else SGLANG_COMMIT),
-            kernels=[dict(file="ours.so", sha256="old", bytes=12)])))
+            kernel_abi="qvac_grid.cuda.v2", data_revision="test", triton_runtime_compile=True,
+            kernels=[dict(file="ours.so", sha256="old", bytes=12,
+                          architecture="Qwen4ExpForConditionalGeneration", sm_target="sm90",
+                          dtype="mixed", tensor_parallel_size=1, forward_mode="all",
+                          semantic_operation="alias", abi_kind="native_cpp", entrypoints=["qvac_grid_call_test"],
+                          argument_layout=["Context","const Value*","size_t","Value*"],
+                          grid_rule="module_managed", block_rule="module_managed", workspace_rule="module_managed",
+                          source_sha256="a"*64, instantiation_sha256="b"*64,
+                          instantiation_arguments=[], threads_per_block=0, cluster_size=1)])))
         destination = self.root / "stripped-package"
         manifest = bundle.externalize_package(original / "manifest.json", destination,
             bundle.InstalledPackages([installed]), {"ours.so": library})
@@ -178,7 +184,7 @@ class BundleTest(unittest.TestCase):
         stored.write_bytes(data)
         (original / "manifest.json").write_text(json.dumps(dict(
             format_version=1, manifest_id="shared-test", target="sm90",
-            architectures=["Qwen4ExpForConditionalGeneration"], upstream_sglang_commit=SGLANG_COMMIT,
+            architectures=["Qwen4ExpForConditionalGeneration"],
             kernels=[dict(file="both.so", sha256=hashlib.sha256(data).hexdigest(), bytes=len(data),
                           shared=True)])))
         destination = self.root / "elsewhere" / "pkg"

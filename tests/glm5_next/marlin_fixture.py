@@ -16,11 +16,11 @@ from safetensors.torch import save_file
 import sglang
 from sglang.srt.layers.quantization.marlin_utils_fp4 import prepare_nvfp4_layer_for_marlin
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
 model, out = map(Path, sys.argv[1:3])
 source = Path(os.environ["QVAC_GRID_TEST_UPSTREAM_SOURCE"])
-pin = SGLANG_COMMIT
+pin = REFERENCE_REVISION
 assert subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip() == pin
 root = Path(sglang.__file__).resolve().parent
 assert root == (source/'python/sglang').resolve(), "fixture must import the pinned checkout"

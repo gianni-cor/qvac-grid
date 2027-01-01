@@ -37,7 +37,7 @@ void DeepseekV41DSparkModel::load_weights() {
         throw std::runtime_error("draft HC backend policy SHA-256 mismatch");
       std::ifstream file(path);std::ostringstream text;text<<file.rdbuf();
       (void)deepseek_parse_hc_stream_policy(text.str(),
-          kernels_->package()->manifest().upstream_commit(),true);
+          kernels_->package()->manifest().data_revision(),true);
       compensated_hc=true;
     }
   for(std::int64_t i=0;i<static_cast<std::int64_t>(draft_.target_layers.size());++i) {
@@ -59,7 +59,7 @@ void DeepseekV41DSparkModel::load_weights() {
         throw std::runtime_error("draft attention stream policy SHA-256 mismatch");
       std::ifstream file(path);std::ostringstream text;text<<file.rdbuf();
       attention_stream_policy_=deepseek_v41_parse_draft_attention_stream_policy(
-          text.str(),kernels_->package()->manifest().upstream_commit(),true);
+          text.str(),kernels_->package()->manifest().data_revision(),true);
     }
   if(attention_stream_policy_.enabled())
     attention_kv_stream_=deepseek_v4_alt_stream(freqs_.get_device(),0);

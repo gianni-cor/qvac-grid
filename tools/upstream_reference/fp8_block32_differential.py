@@ -12,7 +12,7 @@ from pathlib import Path
 import subprocess
 import sys
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
 
 def dense_shapes(config, tp):
@@ -66,9 +66,9 @@ def main():
     source = Path(fp8_utils.__file__)
     revision = subprocess.run(['git', '-C', str(source.parent), 'rev-parse', 'HEAD'],
                               capture_output=True, text=True)
-    expected = SGLANG_COMMIT
+    expected = REFERENCE_REVISION
     if revision.returncode == 0 and revision.stdout.strip() != expected:
-        raise RuntimeError('reference checkout does not match pinned SGLang ' + expected)
+        raise RuntimeError('reference checkout does not match selected SGLang ' + expected)
     metadata = {'upstream_revision': revision.stdout.strip() if revision.returncode == 0 else None,
                 'fp8_utils_sha256': hashlib.sha256(source.read_bytes()).hexdigest(),
                 'sgl_deep_gemm': importlib.metadata.version('sgl-deep-gemm'),

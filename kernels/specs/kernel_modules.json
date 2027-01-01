@@ -2398,7 +2398,7 @@
       ],
       "extra_cuda_cflags": [],
       "legacy_files": [],
-      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream 390acf84e's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
+      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream previous data's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
     },
     {
       "id": "cuda_ipc",
@@ -2421,7 +2421,7 @@
       ],
       "extra_cuda_cflags": [],
       "legacy_files": [],
-      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream 390acf84e's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
+      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream previous data's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
     },
     {
       "id": "deep_select_topk_bf16_t_int32_t_false_false_false_1024_16_false",
@@ -2456,7 +2456,7 @@
         "deep_select/vendor/3rdparty/kerutils/include"
       ],
       "legacy_files": [],
-      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream 390acf84e's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
+      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream previous data's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
     },
     {
       "id": "deep_select_topk_bf16_t_int32_t_false_false_false_1024_16_true",
@@ -2491,7 +2491,7 @@
         "deep_select/vendor/3rdparty/kerutils/include"
       ],
       "legacy_files": [],
-      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream 390acf84e's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
+      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream previous data's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
     },
     {
       "id": "deep_select_topk_bf16_t_int32_t_false_false_false_1024_2_false",
@@ -2526,7 +2526,7 @@
         "deep_select/vendor/3rdparty/kerutils/include"
       ],
       "legacy_files": [],
-      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream 390acf84e's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
+      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream previous data's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
     },
     {
       "id": "deep_select_topk_bf16_t_int32_t_false_false_false_1024_2_true",
@@ -2561,7 +2561,7 @@
         "deep_select/vendor/3rdparty/kerutils/include"
       ],
       "legacy_files": [],
-      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream 390acf84e's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
+      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream previous data's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
     },
     {
       "id": "deep_select_topk_bf16_t_int32_t_false_false_false_1024_3_false",
@@ -2596,7 +2596,7 @@
         "deep_select/vendor/3rdparty/kerutils/include"
       ],
       "legacy_files": [],
-      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream 390acf84e's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
+      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream previous data's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
     },
     {
       "id": "deep_select_topk_bf16_t_int32_t_false_false_false_1024_3_true",
@@ -2631,7 +2631,7 @@
         "deep_select/vendor/3rdparty/kerutils/include"
       ],
       "legacy_files": [],
-      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream 390acf84e's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
+      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream previous data's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
     },
     {
       "id": "deep_select_topk_bf16_t_int32_t_false_false_false_1024_4_false",
@@ -2666,7 +2666,7 @@
         "deep_select/vendor/3rdparty/kerutils/include"
       ],
       "legacy_files": [],
-      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream 390acf84e's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
+      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream previous data's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
     },
     {
       "id": "deep_select_topk_bf16_t_int32_t_false_false_false_1024_4_true",
@@ -2701,7 +2701,7 @@
         "deep_select/vendor/3rdparty/kerutils/include"
       ],
       "legacy_files": [],
-      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream 390acf84e's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
+      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream previous data's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
     },
     {
       "id": "deep_select_topk_bf16_t_int32_t_false_false_false_1024_8_false",
@@ -2736,7 +2736,7 @@
         "deep_select/vendor/3rdparty/kerutils/include"
       ],
       "legacy_files": [],
-      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream 390acf84e's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
+      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream previous data's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
     },
     {
       "id": "deep_select_topk_bf16_t_int32_t_false_false_false_1024_8_true",
@@ -2771,7 +2771,7 @@
         "deep_select/vendor/3rdparty/kerutils/include"
       ],
       "legacy_files": [],
-      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream 390acf84e's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
+      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream previous data's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
     },
     {
       "id": "deep_select_topk_bf16_t_int32_t_false_false_false_512_1_false",
@@ -2806,7 +2806,7 @@
         "deep_select/vendor/3rdparty/kerutils/include"
       ],
       "legacy_files": [],
-      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream 390acf84e's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
+      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream previous data's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
     },
     {
       "id": "deep_select_topk_bf16_t_int32_t_false_false_false_512_1_true",
@@ -2841,7 +2841,7 @@
         "deep_select/vendor/3rdparty/kerutils/include"
       ],
       "legacy_files": [],
-      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream 390acf84e's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
+      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream previous data's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
     },
     {
       "id": "dpsk_v4_block_amax_true_bf16_t_fp32_t",
@@ -2864,7 +2864,7 @@
       ],
       "extra_cuda_cflags": [],
       "legacy_files": [],
-      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream 390acf84e's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
+      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream previous data's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
     },
     {
       "id": "dpsk_v4_c1_decode_512_64_256_V4_true",
@@ -2887,7 +2887,7 @@
       ],
       "extra_cuda_cflags": [],
       "legacy_files": [],
-      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream 390acf84e's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
+      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream previous data's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
     },
     {
       "id": "dpsk_v4_c2_512_64_128_V4_true",
@@ -2914,7 +2914,7 @@
       ],
       "extra_cuda_cflags": [],
       "legacy_files": [],
-      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream 390acf84e's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
+      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream previous data's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
     },
     {
       "id": "dpsk_v4_candidate_block_table_true",
@@ -2937,7 +2937,7 @@
       ],
       "extra_cuda_cflags": [],
       "legacy_files": [],
-      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream 390acf84e's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
+      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream previous data's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
     },
     {
       "id": "dpsk_v4_flashmla_sched_meta",
@@ -2960,7 +2960,7 @@
       ],
       "extra_cuda_cflags": [],
       "legacy_files": [],
-      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream 390acf84e's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
+      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream previous data's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
     },
     {
       "id": "dpsk_v4_index_k_rope_pack_128_64_128_1_true",
@@ -2983,7 +2983,7 @@
       ],
       "extra_cuda_cflags": [],
       "legacy_files": [],
-      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream 390acf84e's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
+      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream previous data's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
     },
     {
       "id": "dpsk_v4_index_k_rope_pack_128_64_128_2_true",
@@ -3006,7 +3006,7 @@
       ],
       "extra_cuda_cflags": [],
       "legacy_files": [],
-      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream 390acf84e's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
+      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream previous data's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
     },
     {
       "id": "dpsk_v4_index_q_rope_pack_128_64_true",
@@ -3029,7 +3029,7 @@
       ],
       "extra_cuda_cflags": [],
       "legacy_files": [],
-      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream 390acf84e's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
+      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream previous data's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
     },
     {
       "id": "dpsk_v4_main_q_norm_rope_bf16_t_512_64_false_true",
@@ -3052,7 +3052,7 @@
       ],
       "extra_cuda_cflags": [],
       "legacy_files": [],
-      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream 390acf84e's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
+      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream previous data's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
     },
     {
       "id": "dpsk_v4_topk_bf16_small_true",
@@ -3075,7 +3075,7 @@
       ],
       "extra_cuda_cflags": [],
       "legacy_files": [],
-      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream 390acf84e's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
+      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream previous data's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
     },
     {
       "id": "fused_rope_wo_a_g2_m16",
@@ -3098,7 +3098,7 @@
       ],
       "extra_cuda_cflags": [],
       "legacy_files": [],
-      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream 390acf84e's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
+      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream previous data's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
     },
     {
       "id": "fused_rope_wo_a_g2_m32",
@@ -3121,7 +3121,7 @@
       ],
       "extra_cuda_cflags": [],
       "legacy_files": [],
-      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream 390acf84e's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
+      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream previous data's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
     },
     {
       "id": "mhc_post_combine_norm_prefill",
@@ -3144,7 +3144,7 @@
       ],
       "extra_cuda_cflags": [],
       "legacy_files": [],
-      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream 390acf84e's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
+      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream previous data's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
     },
     {
       "id": "moe_finalize_all_reduce_mhc_post_4_5120_1_5_true_fp32_t_true",
@@ -3170,7 +3170,7 @@
       ],
       "extra_cuda_cflags": [],
       "legacy_files": [],
-      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream 390acf84e's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
+      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream previous data's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
     },
     {
       "id": "moe_finalize_all_reduce_mhc_post_8_5120_1_5_true_fp32_t_true",
@@ -3222,7 +3222,7 @@
       ],
       "extra_cuda_cflags": [],
       "legacy_files": [],
-      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream 390acf84e's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
+      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream previous data's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
     },
     {
       "id": "moe_finalize_all_reduce_mhc_post_8_5120_6_5_true_fp32_t_true",
@@ -3270,7 +3270,7 @@
       ],
       "extra_cuda_cflags": [],
       "legacy_files": [],
-      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream 390acf84e's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
+      "note": "Pinned upstream SM100 DeepSeek-V4.1 path: upstream previous data's own B300 JIT build of this module (cuda.cu exports, build.ninja flags), via tools/upstream_reference/jit_specs_from_cache.py."
     },
     {
       "id": "fused_eh_norm_6144_true_bf16_t",
@@ -11307,7 +11307,7 @@
     "tiny_n_gemm_128_5120_16_1_fp32_t_true_bf16_t": "B6: T replaces this entrypoint; no P implementation is built into T packages",
     "moe_finalize_fuse_shared": "B6: T replaces this entrypoint; no P implementation is built into T packages"
   },
-  "recipe_source_revision": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d",
-  "reference_revision": "390acf84e31d3b63dac64e021911d94770e55a8c",
+  "recipe_source_revision": "qvac_grid.data.v1",
+  "reference_revision": "qvac_grid.data.v0",
   "preparation_only": true
 }

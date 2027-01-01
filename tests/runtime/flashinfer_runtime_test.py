@@ -58,9 +58,9 @@ class RuntimeRecipes(unittest.TestCase):
         self.assertTrue(paths)
         for path in paths:
             manifest=json.loads(path.read_text())
-            # Templates still at an older pin keep their original recipes, which
+            # Templates still at an earlier data version keep their original recipes, which
             # are no longer in the repository.
-            if manifest['upstream_sglang_commit'] == assemble_package.PINNED_COMMIT:
+            if manifest['data_revision'] == assemble_package.DATA_REVISION:
                 self.assertEqual(manifest['flashinfer_modules'],fi.runtime_records(path.parent.name,manifest['target']))
             self.assertTrue(manifest['triton_runtime_compile'])
             for record in manifest['kernels']:

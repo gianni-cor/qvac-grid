@@ -31,6 +31,23 @@ from unittest.mock import patch, Mock
 from gate import performance_from_raw, upstream_performance, parity_distributions, upstream_verdict, tail_spreads, load_module, Gate, cpu_regressions, parity, distance, claim, traffic_extra_args, measured_ratio, traffic_cases, performance_verdict, wait_for_load
 
 class GateTests(unittest.TestCase):
+    def test_reference_revision_follows_checkout_and_checks_recorded_fixtures(self):
+        import gate
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {}, clear=True):
+            (Path(directory) / ".git").mkdir()
+            os.environ["QVAC_GRID_TEST_UPSTREAM_SOURCE"] = directory
+            with patch("subprocess.check_output", return_value="a" * 40 + "\n"):
+                reference = load_module("test_revision", gate.HERE.parent / "reference_revision.py")
+            self.assertTrue(reference.matches_fixture_revision("a" * 40))
+            self.assertFalse(reference.matches_fixture_revision("b" * 40))
+            with patch("subprocess.check_output", return_value="b" * 40 + "\n"):
+                self.assertEqual(reference.selected_revision(), "b" * 40)
+            os.environ["QVAC_GRID_TEST_UPSTREAM_REVISION"] = "c" * 40
+            self.assertEqual(reference.selected_revision(), "c" * 40)
+            with patch.object(reference, "REFERENCE_REVISION", "HEAD"):
+                self.assertTrue(reference.matches_fixture_revision("b" * 40))
+                self.assertFalse(reference.matches_fixture_revision("HEAD"))
+
     def test_inductor_reference_uses_selected_nested_source_and_rejects_ambiguity(self):
         import gate
         reference = load_module('inductor_source_test', gate.HERE.parent/'aot/inductor_reference.py')
@@ -43,7 +60,7 @@ class GateTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'expected one upstream function'):
                 reference.source_function(source, 'compute', {})
 
-    def test_target_profiles_resolve_deployed_checkpoints_without_changing_pin(self):
+    def test_target_profiles_resolve_deployed_checkpoints_without_a_default_revision(self):
         import gate
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -53,7 +70,7 @@ class GateTests(unittest.TestCase):
             args = SimpleNamespace(hosts=hosts, profiles=gate.HERE/'profiles.json', exact_profiles=True,
                 host_profile='custom', out=root/'out', root=root, cpus='0-7')
             g = Gate(args)
-            self.assertEqual(g.report['upstream_revision'], gate.PIN)
+            self.assertIsNone(g.report['upstream_revision'])
             for profile in g.profiles.values():
                 self.assertEqual(profile['model'], str(root/profile['checkpoint']))
                 self.assertIn('--disable-model-defaults', profile['native'])
@@ -528,7 +545,7 @@ with open(os.environ['QVAC_TEST_BUILD_LOG'], 'a') as f:
 
     @patch.object(Gate, "reference_identity", lambda self: {"test": "isolated-environment"})
     def test_reference_collection_never_prepares_native(self):
-        from gate import PIN
+        PIN = "a" * 40
         with tempfile.TemporaryDirectory() as directory:
             g=Gate.__new__(Gate)
             g.a=SimpleNamespace(upstream_source=Path(directory),upstream_venv=Path(directory),
@@ -1119,14 +1136,14 @@ with open(os.environ['QVAC_TEST_BUILD_LOG'], 'a') as f:
             try: yield lambda:None
             finally: events.append('release')
         import gate
-        with patch('gate.claim',claimed),patch('gate.capture',return_value=gate.PIN), \
+        with patch('gate.claim',claimed),patch('gate.capture',return_value="a" * 40), \
              patch('gate.load_module',return_value=SimpleNamespace(counts=lambda registries:{})):
             self.assertEqual(g.run(),0)
         self.assertEqual(events,['build/base','build/candidate','cpu/base','cpu/candidate',
             'claim','model/1','release','claim','model/2','release'])
         def fail(*args): raise RuntimeError('model failed')
         g.model=fail
-        with patch('gate.claim',claimed),patch('gate.capture',return_value=gate.PIN), \
+        with patch('gate.claim',claimed),patch('gate.capture',return_value="a" * 40), \
              patch('gate.load_module',return_value=SimpleNamespace(counts=lambda registries:{})):
             with self.assertRaisesRegex(RuntimeError,'model failed'): g.run()
         self.assertEqual(events[-2:],['claim','release'])

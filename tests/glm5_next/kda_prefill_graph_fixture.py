@@ -14,9 +14,9 @@ from sglang.srt.layers.attention.linear.kda_prefill_graph import (
 from sglang.srt.layers.attention.linear.kernels.kda_triton import TritonKDAKernel
 from sglang.kernels.ops.attention.fla import kda, chunk_intra
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
-pin = SGLANG_COMMIT
+pin = REFERENCE_REVISION
 source = Path(sglang.__file__).resolve().parents[2]
 assert subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip() == pin
 parser = argparse.ArgumentParser(description=__doc__)

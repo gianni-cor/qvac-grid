@@ -14,9 +14,9 @@ from sglang.srt.model_executor.forward_batch_info import ForwardMode
 # The FA3 binding the pin's DSA backend calls on CUDA (the sgl-fa3 wheel by default).
 from sglang.srt.layers.attention import dsa_backend as pinned_dsa_backend
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
-PIN = SGLANG_COMMIT
+PIN = REFERENCE_REVISION
 source = Path(os.environ["QVAC_GRID_TEST_UPSTREAM_SOURCE"])
 assert subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip() == PIN
 

@@ -8,7 +8,7 @@
         "torch": ["torch/_inductor/*", "torch/_dynamo/*", "torch/_functorch/*", "torch/_prims/*", "torch/_decomp/*", "torch/fx/*"],
         "triton": ["triton/*"]
       },
-      "note": "Target 999a6fa3d only; unchanged torch.compile(dynamic=True), shape-only launch plan."
+      "note": "Target the reference source only; unchanged torch.compile(dynamic=True), shape-only launch plan."
     }
   }
 }

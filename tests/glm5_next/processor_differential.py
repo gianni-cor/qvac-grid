@@ -12,9 +12,9 @@ import tempfile
 from typing import Any, List, Tuple, Union
 from types import SimpleNamespace
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
-PIN=SGLANG_COMMIT
+PIN=REFERENCE_REVISION
 
 
 def main():
@@ -24,7 +24,7 @@ def main():
     source=os.environ.get("QVAC_GRID_TEST_UPSTREAM_SOURCE")
     model=os.environ.get("QVAC_GRID_TEST_GLM5_NEXT_MODEL")
     if not source or not model or not Path(model,"processor_config.json").is_file():
-        print("QVAC_GRID_TEST_SKIPPED: GLM checkpoint and pinned upstream required");return
+        print("QVAC_GRID_TEST_SKIPPED: GLM checkpoint and selected upstream required");return
     import numpy as np
     import torch
     import transformers

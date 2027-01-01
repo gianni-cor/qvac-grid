@@ -14,11 +14,13 @@ sys.path.insert(0, str(ROOT / 'tools' / 'aot'))
 from package_layout import SHARED_DIRECTORY, kernel_path  # noqa: E402
 
 
-def check_package_pin(manifest, receipt):
-    revision = receipt.get('dependencies', {}).get('sglang')
-    if not revision or revision != manifest.get('upstream_sglang_commit'):
-        raise ValueError(f'package manifest upstream pin {manifest.get("upstream_sglang_commit")} '
-                         f'differs from compiled kernel pin {revision}')
+def check_package_abi(manifest, receipt):
+    from native_package import ABI
+    dependencies = receipt.get('dependencies', {})
+    # FlashMLA exposes its own registered operators and carries a source hash.
+    flashmla = bool(dependencies.get('flashmla')) and 'kernel_abi' not in dependencies
+    if manifest.get('kernel_abi') != ABI or (not flashmla and dependencies.get('kernel_abi') != ABI):
+        raise ValueError('package and compiled receipt must use the native Grid kernel ABI')
 
 
 def configured_templates(cache):
@@ -96,7 +98,10 @@ def inspect(model=None, package=None, server=None, build=None):
                 errors.append('package target does not match the first visible CUDA device')
             if template_root is None:
                 raise ValueError('configured build templates are required')
-            template = json.loads((template_root/package.name/'manifest.json').read_text())
+            from native_package import manifest as native_manifest
+            template = native_manifest(json.loads((template_root/package.name/'manifest.json').read_text()))
+            if manifest.get('data_revision') != template['data_revision']:
+                raise ValueError('package data revision differs from the selected template')
             expected = {k['file']: k for k in template['kernels']}
             report['provenance_basis'] = 'configured build receipts, not last validated binary hashes'
             stale, missing, corrupt = [], [], []
@@ -116,7 +121,7 @@ def inspect(model=None, package=None, server=None, build=None):
                     stale.append(name)
                 else:
                     receipt = json.loads(receipt_path.read_text())
-                    check_package_pin(manifest, receipt)
+                    check_package_abi(manifest, receipt)
                     built_binary = build_source/'aot'/target/name
                     if (receipt.get('sources_sha256') != kernel.get('source_sha256') or
                         not built_binary.is_file() or

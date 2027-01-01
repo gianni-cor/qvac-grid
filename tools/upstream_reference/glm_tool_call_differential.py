@@ -3,7 +3,7 @@
 
 Usage: glm_tool_call_differential.py REFERENCE_SOURCE PROBE [--cases N] [--seed S]
 
-REFERENCE_SOURCE is a checkout of the pinned reference revision; PROBE is
+REFERENCE_SOURCE is a checkout selected for this comparison; PROBE is
 the qvac_grid_glm_tool_call_parser_smoke binary, run with --probe.
 The detector modules are loaded unmodified from the checkout; only the
 request protocol and environment modules they import are replaced by
@@ -27,13 +27,13 @@ import types
 from pathlib import Path
 
 sys.path.append(str(Path(__file__).resolve().parents[1]))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
 
 def load_reference(root: Path):
     head = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
-    if head != SGLANG_COMMIT:
-        raise SystemExit(f"{root} is at {head}, expected {SGLANG_COMMIT}")
+    if REFERENCE_REVISION != "HEAD" and head != REFERENCE_REVISION:
+        raise SystemExit(f"{root} is at {head}, expected {REFERENCE_REVISION}")
     import pydantic
 
     srt = root / "python/sglang/srt"
@@ -76,7 +76,7 @@ def load_reference(root: Path):
 
     def load(name: str, relative: str):
         path = srt / relative
-        pinned = subprocess.check_output(["git", "-C", str(root), "show", f"{SGLANG_COMMIT}:python/sglang/srt/{relative}"])
+        pinned = subprocess.check_output(["git", "-C", str(root), "show", f"{head}:python/sglang/srt/{relative}"])
         if path.read_bytes() != pinned:
             raise SystemExit(f"modified reference source: {path}")
         spec = importlib.util.spec_from_file_location(name, path)

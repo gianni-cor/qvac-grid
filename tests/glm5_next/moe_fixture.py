@@ -23,11 +23,11 @@ from sglang.kernels.ops.activation.silu_and_mul_clamp import silu_and_mul_clamp
 from sglang.kernels.ops.layernorm.mhc import hc_pre, hc_post, mhc_fused_post_pre
 from sglang.srt.runtime_context import get_parallel
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
 model, out = map(Path, sys.argv[1:3])
 collector_sha256 = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
-pin = SGLANG_COMMIT
+pin = REFERENCE_REVISION
 source = Path(os.environ["QVAC_GRID_TEST_UPSTREAM_SOURCE"])
 assert subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip() == pin
 # Rank-local arithmetic fixtures allocate ordinary tensors, without a serving

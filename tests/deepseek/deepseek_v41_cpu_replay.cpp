@@ -48,7 +48,7 @@ int main() {
         const auto registry = ModelRegistry::from_file(input.at("path").string());
         const auto& entry = registry.resolve({"DeepseekV41ForCausalLM"});
         result = V(entry.native_status == NativeModelStatus::Complete &&
-                   entry.aot_manifest_id == "deepseek-v41-sm90-tp8-999a6fa3d" && entry.upstream_module == "sglang.srt.models.deepseek_v4");
+                   entry.aot_manifest_id == "deepseek-v41-sm90-tp8");
       } else throw std::invalid_argument("unknown replay operation");
       std::cout << http_json::serialize_json(result) << '\n';
     } catch (const std::exception& e) {

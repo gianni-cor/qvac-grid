@@ -8,9 +8,9 @@ import subprocess
 import sys
 from types import SimpleNamespace as NS
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
-TARGET = SGLANG_COMMIT
+TARGET = REFERENCE_REVISION
 
 
 def cases():

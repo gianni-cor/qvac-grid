@@ -15,7 +15,7 @@ import sglang
 from safetensors.torch import save_file
 from sglang.srt.layers.rotary_embedding.factory import get_rope, _ROPE_DICT
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
 
 def main():
@@ -26,7 +26,7 @@ def main():
     os.makedirs(args.out, exist_ok=True)
     revision = subprocess.check_output(["git", "-C", str(Path(sglang.__file__).parent),
         "rev-parse", "HEAD"], text=True).strip()
-    assert revision == SGLANG_COMMIT, revision
+    assert revision == REFERENCE_REVISION, revision
     torch.set_num_threads(1)
     torch.set_default_device('cpu')
     cases, tensors = [], {}

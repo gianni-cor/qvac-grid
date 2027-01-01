@@ -830,15 +830,15 @@
     "sglang.kernels.ops.attention.fla.utils": {
       "autotune_cache_kwargs": {
         "source": "autotune_cache_kwargs = {'cache_results': True}",
-        "note": "value upstream 390acf84e evaluates on DGX Spark GB10 (sm_121a)"
+        "note": "value upstream previous data evaluates on DGX Spark GB10 (sm_121a)"
       },
       "is_tf32_supported": {
         "source": "is_tf32_supported = True",
-        "note": "value upstream 390acf84e evaluates on DGX Spark GB10 (sm_121a)"
+        "note": "value upstream previous data evaluates on DGX Spark GB10 (sm_121a)"
       },
       "is_nvidia_hopper": {
         "source": "is_nvidia_hopper = True",
-        "note": "value upstream 390acf84e evaluates on DGX Spark GB10 (sm_121a) (its test is capability >= 9, not Hopper only)"
+        "note": "value upstream previous data evaluates on DGX Spark GB10 (sm_121a) (its test is capability >= 9, not Hopper only)"
       },
       "is_gather_supported": {
         "source": "is_gather_supported = True",
@@ -846,7 +846,7 @@
       },
       "check_shared_mem": {
         "source": "def check_shared_mem(arch='none', tensor_idx=0):\n    return False",
-        "note": "value upstream 390acf84e evaluates on DGX Spark GB10 (sm_121a)"
+        "note": "value upstream previous data evaluates on DGX Spark GB10 (sm_121a)"
       },
       "input_guard": {
         "source": "def input_guard(fn):\n    return fn",
@@ -886,7 +886,7 @@
       }
     }
   },
-  "recipe_source_revision": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d",
-  "reference_revision": "390acf84e31d3b63dac64e021911d94770e55a8c",
+  "recipe_source_revision": "qvac_grid.data.v1",
+  "reference_revision": "qvac_grid.data.v0",
   "preparation_only": true
 }

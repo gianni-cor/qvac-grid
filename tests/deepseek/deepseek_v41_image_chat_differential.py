@@ -7,7 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
 model = Path(os.environ.get("QVAC_GRID_TEST_DEEPSEEK_V41_MODEL", ""))
 source = Path(os.environ.get("QVAC_GRID_TEST_UPSTREAM_SOURCE", ""))
@@ -15,7 +15,7 @@ corpus = Path(os.environ.get("QVAC_GRID_TEST_DEEPSEEK_V41_IMAGE_CORPUS", ""))
 if not (model / "config.json").is_file() or not (source / "python").is_dir() or not (corpus / "image-0.png").is_file():
     print("QVAC_GRID_TEST_SKIPPED: provide original V4.1 checkpoint/pin/image corpus")
     raise SystemExit(77)
-pin = SGLANG_COMMIT
+pin = REFERENCE_REVISION
 assert subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip() == pin
 sys.path.insert(0, str(source / "python"))
 import transformers

@@ -3,10 +3,6 @@
 #include <iostream>
 int main(int argc, char** argv) {
   try {
-    if (argc == 2 && std::string_view(argv[1]) == "--revision") {
-      std::cout << qvac_grid::KernelManifest::runtime_sglang_commit() << '\n';
-      return 0;
-    }
     if (argc != 4 && argc != 5) return 2;
     if (std::string(argv[3]) == "package-alias") {
       const auto manifest = qvac_grid::KernelManifest::from_file(argv[1]);

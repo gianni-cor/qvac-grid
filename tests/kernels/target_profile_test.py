@@ -116,9 +116,9 @@ class TargetProfileTest(unittest.TestCase):
             self.assertTrue(set(direct) <= set(record['entrypoints']), package)
 
     def test_promoted_registry_and_package_closure(self):
-        pin = assemble_package.PINNED_COMMIT
+        pin = assemble_package.DATA_REVISION
         registry = json.loads((REPO/'registry/models.json').read_text())
-        self.assertEqual(registry['upstream_commit'], pin)
+        self.assertEqual(registry['data_revision'], pin)
         ids = {entry.get('aot_manifest_id') for entry in registry['entries']}
         ids.update(x for entry in registry['entries'] for x in entry.get('aot_manifest_ids', []))
         packages = REPO/'kernels/packages'
@@ -127,7 +127,7 @@ class TargetProfileTest(unittest.TestCase):
         for path in [*packages.glob('sm90/*/manifest.json'), *sm103,
                      packages/'sm121/qwen3_5/manifest.json']:
             manifest = json.loads(path.read_text())
-            self.assertEqual(manifest['upstream_sglang_commit'], pin)
+            self.assertEqual(manifest['data_revision'], pin)
             self.assertEqual(manifest['qualification_revision'], pin)
             self.assertFalse(manifest['preparation_only'])
             self.assertNotIn('pending_abi_migration', manifest)
@@ -153,7 +153,7 @@ class TargetProfileTest(unittest.TestCase):
                          {'flashinfer': pin, 'triton': pin})
         profiles = json.loads((REPO/'tools/refactor_gate/profiles.json').read_text())
         self.assertTrue(profiles)
-        self.assertTrue(all(p['oracle_revision'] == pin for p in profiles.values()))
+        self.assertTrue(all('oracle_revision' not in p for p in profiles.values()))
 
     def test_kda_fused_coverage_matches_target(self):
         source = os.environ.get('QVAC_GRID_TEST_UPSTREAM_SOURCE')
@@ -183,7 +183,7 @@ class TargetProfileTest(unittest.TestCase):
             target_profile.registry(profile, Path(source), output)
             actual = json.loads(output.read_text())
             production = json.loads((REPO/'registry/models.json').read_text())
-            self.assertEqual(actual['upstream_commit'], json.loads(profile.read_text())['upstream_revision'])
+            self.assertEqual(actual['data_revision'], json.loads(profile.read_text())['data_revision'])
             self.assertTrue(actual['preparation_only'])
             for before, after in zip(production['entries'], actual['entries']):
                 self.assertEqual({k: v for k, v in before.items() if k != 'source_sha256'},
@@ -293,7 +293,7 @@ class TargetProfileTest(unittest.TestCase):
             sampling = next(e for e in manifest['flashinfer_modules'] if e['operation'] == 'sampling')
             self.assertEqual(sampling['selectors']['rng_offset'], 'pre_increment')
             self.assertEqual(json.loads((out/'compiler_releases.json').read_text())['sgl_deep_gemm_version'], '0.2.8')
-            upstream = json.loads(profile.read_text())['upstream_revision']
+            upstream = json.loads(profile.read_text())['data_revision']
             for path, content in before.items():
                 d = json.loads((out/path.name).read_text())
                 if json.loads(content).get('reference_revision') == upstream:
@@ -354,7 +354,7 @@ class TargetProfileTest(unittest.TestCase):
         for key in ('qualification_revision', 'reference_data_revisions', 'preparation_only',
                     'pending_abi_migration', 'reference_revision'):
             data.pop(key, None)
-        data['upstream_sglang_commit'] = settings['reference_revision']
+        data['data_revision'] = settings['reference_revision']
         kernels = [r for r in data['kernels'] if r['semantic_operation'] not in lacking
                    and r['file'].removeprefix('libqvac_grid_jit_').rsplit('_', 1)[0] not in deferred]
         kernels += [dict(kernels[0], file=f'libqvac_grid_jit_{module}_sm103a.so',

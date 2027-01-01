@@ -1,15 +1,14 @@
 {
-  "upstream_revision": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d",
+  "data_revision": "qvac_grid.data.v1",
   "preparation_only": true,
   "cells": {
     "scaling-qwen": {
       "source": {
-        "revision": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d",
         "tree_sha256": "26198edc3649974dfa36b11a2df38b02f264a8ee4bd542e11422a2f753eb77ca",
         "files": 12540
       },
       "stamp": {
-        "source_file": "<work>/bumpprep/sglang-999a6fa3d/python/sglang/srt/sampling/penaltylib/repetition_penalty.py",
+        "source_file": "<work>/bumpprep/sglang/python/sglang/srt/sampling/penaltylib/repetition_penalty.py",
         "source_sha256": "f9b08e60ebfa9b315f762ddfd71fd955b455f7f9da6dd334c77e1445781e626e",
         "function": "apply_scaling_penalties",
         "shapes": {
@@ -77,12 +76,11 @@
     },
     "hc-mix": {
       "source": {
-        "revision": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d",
         "tree_sha256": "26198edc3649974dfa36b11a2df38b02f264a8ee4bd542e11422a2f753eb77ca",
         "files": 12540
       },
       "stamp": {
-        "source_file": "<work>/bumpprep/sglang-999a6fa3d/python/sglang/srt/layers/hyperconnection.py",
+        "source_file": "<work>/bumpprep/sglang/python/sglang/srt/layers/hyperconnection.py",
         "source_sha256": "45c5631cd347dfc47316b91d5dbc3a67825633a9cd11f674d8883fffe1ac7976",
         "function": "_mix_compute",
         "shapes": {

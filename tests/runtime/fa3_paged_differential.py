@@ -7,7 +7,7 @@ import subprocess
 import sys
 import tempfile
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
 
 def main():
@@ -98,7 +98,7 @@ def main():
             if proc.poll() is None:
                 proc.terminate()
                 proc.wait()
-    print(json.dumps(dict(target=SGLANG_COMMIT[:9], wheel="sgl-fa3==0.1.0", exact=len(cases),
+    print(json.dumps(dict(target=REFERENCE_REVISION[:9], wheel="sgl-fa3==0.1.0", exact=len(cases),
                           native_decode_graph_cases=sum(c["decode"] for c in cases))))
 
 

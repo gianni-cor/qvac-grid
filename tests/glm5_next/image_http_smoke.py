@@ -17,7 +17,7 @@ if not url or not corpus.is_file():
     raise SystemExit(77)
 chat_tokens = os.environ.get("QVAC_GRID_TEST_GLM5_NEXT_IMAGE_CHAT_PROMPT_TOKENS", "")
 if not chat_tokens.isdigit() or int(chat_tokens) <= 0:
-    raise ValueError("provide pinned upstream expanded chat prompt-token count")
+    raise ValueError("provide selected upstream expanded chat prompt-token count")
 manifest = json.loads(corpus.read_text())
 media = manifest["media"]
 for item in media.values():

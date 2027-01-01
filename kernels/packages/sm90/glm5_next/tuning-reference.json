@@ -1,18 +1,16 @@
 {
-  "upstream_revision": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d",
+  "data_revision": "qvac_grid.data.v1",
   "base_manifest_sha256": "d5b4ef89d915aae4fe93fcded85ce82d8383fa052b446bf80234218a698205b6",
   "sections": {
-    "triton": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d",
-    "provenance": "390acf84e31d3b63dac64e021911d94770e55a8c",
-    "unquantized_moe": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+    "triton": "qvac_grid.data.v1",
+    "provenance": "qvac_grid.data.v0",
+    "unquantized_moe": "qvac_grid.data.v1"
   },
   "inputs": [
     {
       "name": "tuning-run26-glm-kda",
       "identity": {
-        "upstream": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d",
         "source": {
-          "revision": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d",
           "tree_sha256": "26198edc3649974dfa36b11a2df38b02f264a8ee4bd542e11422a2f753eb77ca",
           "files": 12540
         },
@@ -55,7 +53,7 @@
         "fixture_sha256": "23385fbbf3fd279212f5ad43a6244996c0feda1be6163686d3b71f7e87597163"
       },
       "stamp": {
-        "source_file": "<work>/bumpprep/sglang-999a6fa3d/python/sglang/kernels/ops/attention/fla/kda.py",
+        "source_file": "<work>/bumpprep/sglang/python/sglang/kernels/ops/attention/fla/kda.py",
         "source_sha256": "559c56d23c66b3ac6a6a0442fa2f77399356b95c990859a35457a6c6da3605a3",
         "function": "chunk_kda",
         "shapes": {
@@ -144,9 +142,7 @@
     {
       "name": "tuning-run26-large-glm-kda",
       "identity": {
-        "upstream": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d",
         "source": {
-          "revision": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d",
           "tree_sha256": "26198edc3649974dfa36b11a2df38b02f264a8ee4bd542e11422a2f753eb77ca",
           "files": 12540
         },
@@ -174,7 +170,7 @@
         "fixture_sha256": "354fc2fd82378fb080b7473d444bb4a47075a2c53bddc49cc2844bf4da8b2078"
       },
       "stamp": {
-        "source_file": "<work>/bumpprep/sglang-999a6fa3d/python/sglang/kernels/ops/attention/fla/kda.py",
+        "source_file": "<work>/bumpprep/sglang/python/sglang/kernels/ops/attention/fla/kda.py",
         "source_sha256": "559c56d23c66b3ac6a6a0442fa2f77399356b95c990859a35457a6c6da3605a3",
         "function": "chunk_kda",
         "shapes": {

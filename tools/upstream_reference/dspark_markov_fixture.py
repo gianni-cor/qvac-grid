@@ -25,9 +25,9 @@ from sglang.srt.models.dspark import VocabShard
 from sglang.srt.runtime_context import get_parallel
 import sys
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
-PIN = SGLANG_COMMIT
+PIN = REFERENCE_REVISION
 SOURCES = {
     markov_sample: 'bbc4a55ed0e8ed36288a4679423bc156252d5a42440ba565735cf8a78d020920',
     dspark_draft: '04c13c5eb52b7db15f87e6f45f04784ad710d07c47d9f14bda0227e92f442a24',

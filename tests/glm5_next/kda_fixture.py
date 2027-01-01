@@ -13,9 +13,9 @@ from pathlib import Path
 import torch
 from safetensors.torch import save_file
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import checkout_revision  # noqa: E402
 
-PIN = SGLANG_COMMIT
+
 
 
 def main():
@@ -28,7 +28,7 @@ def main():
     p.add_argument("--large-batches",action="store_true",help="Safe-gate batches through 64 sequences, including checkpoint concurrency 26")
     p.add_argument("--shape",type=int,nargs=3,action="append",metavar=("HEADS","KEY","VALUE"))
     p.add_argument("--single-token-batches",action="store_true",help="All-single-token extends used by the FlashInfer dispatcher reroute")
-    p.add_argument("--upstream-revision", default=PIN)
+    p.add_argument("--upstream-revision")
     p.add_argument("--upstream-tree-manifest", type=Path,
                    help="Verified git ls-tree for an archived oracle")
     args = p.parse_args()
@@ -36,6 +36,7 @@ def main():
     source = Path(sglang.__file__).resolve().parents[2]
     sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "tools/refactor_gate"))
     from reference_identity import source_identity
+    args.upstream_revision = args.upstream_revision or checkout_revision(source)
     identity = source_identity(source, args.upstream_revision, args.upstream_tree_manifest)
     from sglang.srt.layers.attention.linear.kernels.kda_triton import TritonKDAKernel
     from sglang.kernels.ops.attention.fla import kda, chunk_intra, chunk_intra_token_parallel

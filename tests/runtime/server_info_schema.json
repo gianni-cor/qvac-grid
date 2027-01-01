@@ -1,5 +1,4 @@
 {
-  "pin": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d",
   "reason": "Fields without a native ServerArgs counterpart are omitted, rather than reporting unsupported settings. Native configuration extras retain their existing names. Native frontend metadata is identified separately.",
   "omitted_upstream_configuration": [
     "_max_running_requests_explicitly_set",

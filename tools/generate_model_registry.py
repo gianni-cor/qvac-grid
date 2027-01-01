@@ -15,10 +15,10 @@ from pathlib import Path
 import subprocess
 import sys
 sys.path.append(str(Path(__file__).resolve().parents[1] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
 
 
-PINNED_COMMIT = SGLANG_COMMIT
+
+
 DRAFT_MARKERS = ("nextn", "eagle", "mtp", "draft")
 EXCLUDED_MARKERS = (
     "audio",
@@ -86,7 +86,7 @@ def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--upstream-root", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--upstream-commit", default=PINNED_COMMIT)
+    parser.add_argument("--upstream-commit", help="optionally verify the selected checkout")
     parser.add_argument(
         "--complete-aot-architecture",
         action="append",
@@ -106,9 +106,9 @@ def main() -> int:
         capture_output=True,
         text=True,
     ).stdout.strip()
-    if actual_commit != args.upstream_commit or actual_commit != PINNED_COMMIT:
+    if args.upstream_commit and actual_commit != args.upstream_commit:
         raise RuntimeError(
-            f"upstream checkout is {actual_commit}, expected {PINNED_COMMIT}"
+            f"upstream checkout is {actual_commit}, expected {args.upstream_commit}"
         )
 
     models = args.upstream_root / "python" / "sglang" / "srt" / "models"
@@ -160,8 +160,7 @@ def main() -> int:
 
     payload = {
         "format_version": 1,
-        "upstream_commit": actual_commit,
-        "upstream_version": "source-" + args.upstream_commit[:9],
+        "data_revision": "qvac_grid.data.v1",
         "generator": "tools/generate_model_registry.py",
         "entry_count": len(entries),
         "entries": [entries[name] for name in sorted(entries)],

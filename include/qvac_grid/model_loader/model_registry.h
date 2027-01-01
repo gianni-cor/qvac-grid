@@ -40,9 +40,6 @@ class ModelRegistry final {
   [[nodiscard]] static ModelRegistry from_file(
       const std::filesystem::path& path);
 
-  [[nodiscard]] const std::string& upstream_commit() const noexcept {
-    return upstream_commit_;
-  }
   [[nodiscard]] const std::vector<ModelRegistryEntry>& entries() const noexcept {
     return entries_;
   }
@@ -53,7 +50,6 @@ class ModelRegistry final {
       const KernelManifest& manifest) const;
 
  private:
-  std::string upstream_commit_;
   std::vector<ModelRegistryEntry> entries_;
 };
 

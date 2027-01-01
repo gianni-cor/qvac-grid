@@ -46,18 +46,10 @@ ModelRegistry ModelRegistry::from_json(std::string_view contents) {
   const json::Value root_value = json::parse(contents);
   const auto& root = root_value.object();
   const auto version = root.at("format_version").integer();
-  if (version != 1 && version != 2) {
-    throw std::runtime_error("Unsupported model registry format");
-  }
+  if (version != 2) throw std::runtime_error("Unsupported model registry format");
+  if (root.at("kernel_abi").string() != KernelManifest::native_abi)
+    throw std::runtime_error("Unsupported model registry kernel ABI");
   ModelRegistry result;
-  if (version == 2) {
-    if (root.at("kernel_abi").string() != KernelManifest::native_abi)
-      throw std::runtime_error("Unsupported model registry kernel ABI");
-  } else {
-    result.upstream_commit_ = root.at("upstream_commit").string();
-    if (result.upstream_commit_ != KernelManifest::runtime_sglang_commit())
-      throw std::runtime_error("Model registry was generated for another kernel source commit");
-  }
   std::unordered_set<std::string> architectures;
   for (const auto& value : root.at("entries").array()) {
     const auto& item = value.object();
@@ -71,12 +63,6 @@ ModelRegistry ModelRegistry::from_json(std::string_view contents) {
       for (const auto& value : ids->second.array()) {
         entry.aot_manifest_ids.push_back(value.string());
       }
-    }
-    if (version == 1) {
-      entry.upstream_module = item.at("upstream_module").string();
-      entry.source_sha256 = item.at("source_sha256").string();
-      if (entry.upstream_module.empty() || entry.source_sha256.size() != 64)
-        throw std::runtime_error("Invalid model registry provenance");
     }
     if (entry.architecture.empty() ||
         !architectures.insert(entry.architecture).second) {
@@ -107,11 +93,6 @@ const ModelRegistryEntry& ModelRegistry::resolve(
 void ModelRegistry::require_startable(
     const ModelRegistryEntry& entry,
     const KernelManifest& manifest) const {
-  if (manifest.native_package() != upstream_commit_.empty())
-    throw std::runtime_error("Model registry and AOT package use different ABIs");
-  if (!manifest.native_package() && manifest.upstream_commit() != upstream_commit_) {
-    throw std::runtime_error("Model registry and AOT manifest revisions differ");
-  }
   if (entry.native_status == NativeModelStatus::Excluded) {
     throw std::runtime_error(
         "Model architecture is explicitly excluded from this native runtime: " +

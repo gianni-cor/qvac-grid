@@ -27,10 +27,9 @@ import xml.etree.ElementTree as ET
 from build_config import build_config
 import reference_identity
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import checkout_revision  # noqa: E402
 
 HERE = Path(__file__).resolve().parent
-PIN = SGLANG_COMMIT
 
 def write(path, value):
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -608,12 +607,19 @@ class Gate:
         self.env = dict(item.decode().split('=', 1) for item in environment.split(b'\0') if item)
         self.env.update(OMP_NUM_THREADS='16', CUDA_DISABLE_PTX_JIT='1', PYTHONDONTWRITEBYTECODE='1', MAX_JOBS='32')
         self.a.root.mkdir(parents=True, exist_ok=True)
-        self.report = dict(schema_version=1, host=socket.gethostname(), argv=sys.argv, upstream_revision=getattr(args, 'upstream_revision', PIN),
+        revision = getattr(args, 'upstream_revision', None)
+        source = getattr(args, 'upstream_source', None)
+        if not revision and source and (source/'.git').exists():
+            revision = checkout_revision(source)
+        self.a.upstream_revision = revision
+        self.report = dict(schema_version=1, host=socket.gethostname(), argv=sys.argv, upstream_revision=revision,
                            checks=self.checks, trees=self.trees, raw_root=str(self.out),
                            deployment=deployment, build_preset=self.build_preset, cpu_affinity=args.cpus,
                            harness_sha256={p.name:hashlib.sha256(p.read_bytes()).hexdigest() for p in HERE.iterdir() if p.suffix in ('.py','.sh','.json')})
     def reference_identity(self):
         if not hasattr(self, '_reference_identity'):
+            if not self.report.get('upstream_revision'):
+                raise ValueError('Select a reference checkout or supply --upstream-revision for an archive')
             sp = self.a.toolchain/'venv/lib/python3.12/site-packages'
             cuda = Path(getattr(self, 'cuda_home', None) or sp/'nvidia/cu13')
             env = dict(self.env, CUDA_HOME=str(cuda), PATH=str(cuda/'bin')+':'+self.env['PATH'])
@@ -793,7 +799,7 @@ class Gate:
         scratch = self.a.root/'scratch'; scratch.mkdir(exist_ok=True)
         sp = self.a.toolchain/'venv/lib/python3.12/site-packages'
         cuda = Path(getattr(self, 'cuda_home', None) or sp/'nvidia/cu13')
-        cache = self.a.root/'cache'/getattr(self.a, 'upstream_revision', PIN)
+        cache = self.a.root/'cache'/(getattr(self.a, 'upstream_revision', None) or 'native')
         cache.mkdir(parents=True, exist_ok=True)
         if 'CUDA_VISIBLE_DEVICES' in profile.get('environment', {}):
             raise ValueError('profile environment cannot override the GPU lease')
@@ -991,9 +997,6 @@ class Gate:
             self.check(root.name+'/kernel-trace',sequences[0]==sequences[1] and len(sequences[0])==tp,
                 kernels_per_rank=[{k:len(v) for k,v in seq.items()} for seq in sequences])
     def quick_model(self, name, profile, tp, trees):
-        revision = self.report.get('upstream_revision', PIN)
-        if profile.get('oracle_revision', revision) != revision:
-            raise ValueError('profile oracle revision differs from --upstream-revision')
         root = self.out/f'{name}-tp{tp}'; root.mkdir()
         gpus = self.a.gpus[:tp]
         common = ['--tp-size',str(tp),*profile['common']]
@@ -1040,7 +1043,7 @@ class Gate:
                 out = root/f'{side}-{index}'
                 cached = (self.a.root/'upstream-cache'/f'{name}-tp{tp}-{key}'/f'upstream-{index}') if side=='upstream' else None
                 if cached and (cached/'done.json').exists() and json.loads((cached/'done.json').read_text()) == dict(
-                        pin=self.report.get('upstream_revision',PIN), key=key, identity_sha256=reference_identity.digest(identity)):
+                        pin=self.report.get('upstream_revision'), key=key, identity_sha256=reference_identity.digest(identity)):
                     reference_identity.validate_collective_reference(cached)
                     shutil.copytree(cached,out)
                     upstream_info = json.loads((out/'server-info.json').read_text())
@@ -1105,7 +1108,7 @@ class Gate:
                 runs.append(dict(side=side,parity=result,recordings=recordings,memory=ranks))
                 if side=='upstream':
                     write(out/'reference-identity.json',identity)
-                    write(out/'done.json',dict(pin=self.report.get('upstream_revision',PIN),key=key,
+                    write(out/'done.json',dict(pin=self.report.get('upstream_revision'),key=key,
                         identity_sha256=reference_identity.digest(identity)))
                     if cached.exists(): shutil.rmtree(cached)
                     shutil.copytree(out,cached)
@@ -1273,10 +1276,10 @@ def main():
     p.add_argument('--root',type=Path,default=Path.home()/'gate')
     p.add_argument('--toolchain',type=Path,default=Path.home()/'ds41/toolchain')
     p.add_argument('--build-venv', type=Path, help='Build environment (defaults to --upstream-venv)')
-    p.add_argument('--upstream-venv',type=Path,default=Path.home()/f'ds41/upstream-{PIN[:9]}-venv')
-    p.add_argument('--upstream-revision', default=PIN, help='Explicit oracle revision; defaults to the production pin')
+    p.add_argument('--upstream-venv',type=Path,default=Path.home()/'ds41/upstream-venv')
+    p.add_argument('--upstream-revision', help='Optional comparison revision, defaults to the selected checkout HEAD')
     p.add_argument('--upstream-tree-manifest', type=Path, help='git ls-tree -r of the explicit oracle revision for an archive')
-    p.add_argument('--upstream-source',type=Path,default=Path.home()/f'ds41/sglang-{PIN[:9]}')
+    p.add_argument('--upstream-source',type=Path,default=Path.home()/'ds41/sglang')
     p.add_argument('--profiles',type=Path,default=HERE/'profiles.json')
     p.add_argument('--exact-profiles',action='store_true',help='Use profiles.json as written, without the host profile\'s models and profiles overrides')
     p.add_argument('--hosts',type=Path,default=HERE/'hosts.json',help='Deployment resource and checkpoint locations')

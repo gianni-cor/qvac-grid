@@ -10,14 +10,14 @@ import subprocess
 import sys
 from types import SimpleNamespace
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
 sys.dont_write_bytecode = True
 source = Path(os.environ.get("QVAC_GRID_TEST_UPSTREAM_SOURCE", ""))
 if not (source / "python/sglang/srt/models/glm5_next_nextn.py").is_file():
     print("QVAC_GRID_TEST_SKIPPED: set QVAC_GRID_TEST_UPSTREAM_SOURCE")
     sys.exit(77)
-pin = SGLANG_COMMIT
+pin = REFERENCE_REVISION
 assert subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip() == pin
 sys.path.insert(0, str(source / "python"))
 import torch

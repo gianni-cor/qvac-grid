@@ -25,9 +25,9 @@ from types import SimpleNamespace
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import deepseek_chat_recipe_corpus as corpus  # noqa: E402
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
-UPSTREAM = SGLANG_COMMIT
+UPSTREAM = REFERENCE_REVISION
 # Prompts longer than this are recorded as a digest of their ids and text.
 FULL_IDS_LIMIT = 2048
 SERVERS = {"default": {}, "parsers": {"reasoning_parser": "deepseek-v4",

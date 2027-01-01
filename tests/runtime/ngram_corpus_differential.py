@@ -9,10 +9,8 @@ import shutil
 import subprocess
 import sys
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
-PIN = SGLANG_COMMIT
 
 
 def get(ids, tokens, lengths=None):
@@ -104,7 +102,6 @@ def check_semantics(case, results):
 
 def oracle(source, cases):
     spec = json.loads((ROOT / "kernels/specs/ngram_corpus_sources.json").read_text())
-    assert spec["upstream_commit"] == PIN
     for name, digest in spec["sha256"].items():
         assert hashlib.sha256((source / spec["source_dir"] / name).read_bytes()).hexdigest() == digest, name
     for name, digest in spec["python_sha256"].items():

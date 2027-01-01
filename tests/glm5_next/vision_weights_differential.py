@@ -11,19 +11,19 @@ import subprocess
 import sys
 from unittest.mock import patch
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
 sys.dont_write_bytecode = True
 venv = os.environ.get("QVAC_GRID_TEST_UPSTREAM_VENV")
 if venv and Path(sys.prefix).resolve() != Path(venv).resolve():
     interpreter = Path(venv) / "bin/python"
     if not interpreter.is_file():
-        print("QVAC_GRID_TEST_SKIPPED: pinned upstream interpreter missing")
+        print("QVAC_GRID_TEST_SKIPPED: selected upstream interpreter missing")
         raise SystemExit(0)
     os.execv(str(interpreter), [str(interpreter), *sys.argv])
 binary, model = sys.argv[1], Path(sys.argv[2])
 source = Path(os.environ["QVAC_GRID_TEST_UPSTREAM_SOURCE"])
-pin = SGLANG_COMMIT
+pin = REFERENCE_REVISION
 assert subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip() == pin
 files = ["python/sglang/srt/models/glm5_next.py", "python/sglang/srt/models/glm4v.py",
          "python/sglang/srt/models/glm_ocr.py", "python/sglang/srt/layers/attention/vision.py",

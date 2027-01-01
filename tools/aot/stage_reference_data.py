@@ -39,8 +39,8 @@ def stage(package, output, revision, recordings):
     if output.resolve().is_relative_to(package.resolve()):
         raise ValueError('output must be outside the input package')
     manifest = json.loads((package / 'manifest.json').read_text())
-    if not manifest.get('preparation_only') or manifest['upstream_sglang_commit'] != revision:
-        raise ValueError('requires a preparation package for the selected revision')
+    if not manifest.get('preparation_only') or not manifest.get('data_revision'):
+        raise ValueError('requires a preparation package with a Grid data revision')
     verify(package, manifest)
     cells = []
     for directory in map(Path, recordings):
@@ -71,11 +71,11 @@ def stage(package, output, revision, recordings):
     for file, path in take_shared_kernels(package, manifest['kernels']).items():
         shutil.copy2(path, output / file)
     path = output / name
-    path.write_text(json.dumps(dict(upstream_revision=revision, preparation_only=True,
+    path.write_text(json.dumps(dict(data_revision=manifest['data_revision'], preparation_only=True,
                                     cells=cells), indent=2) + '\n')
     manifest['data_files'].append(dict(name='target_reference_recordings', file=name,
                                       sha256=digest(path), bytes=path.stat().st_size))
-    manifest.setdefault('reference_data_revisions', {})[name] = revision
+    manifest.setdefault('reference_data_revisions', {})[name] = manifest['data_revision']
     (output / 'manifest.json').write_text(json.dumps(manifest, indent=2) + '\n')
     verify(output, manifest)
     return dict(package=output.name, manifest_sha256=digest(output / 'manifest.json'),

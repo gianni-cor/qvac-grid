@@ -15,11 +15,16 @@ namespace fs = std::filesystem;
 void write_manifest(const fs::path& directory, const std::string& id, int tp) {
   fs::create_directories(directory);
   std::ofstream(directory / "manifest.json") << R"({
-    "format_version": 2, "manifest_id": ")" << id << R"(", "target": "sm103",
+    "format_version": 5, "manifest_id": ")" << id << R"(", "target": "sm103",
     "architectures": ["TestForCausalLM"],
-    "upstream_sglang_commit": ")" << qvac_grid::KernelManifest::runtime_sglang_commit() << R"(",
+    "kernel_abi":"qvac_grid.cuda.v2", "data_revision":"test", "triton_runtime_compile":true,
     "kernels": [{
       "file": "test_tp)" << tp << R"(.so", "sha256": ")" << std::string(64, 'a') << R"(",
+      "abi_kind":"native_cpp", "entrypoints":["qvac_grid_call_test"],
+      "argument_layout":["Context","const Value*","size_t","Value*"],
+      "grid_rule":"module_managed", "block_rule":"module_managed", "workspace_rule":"module_managed",
+      "source_sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "instantiation_sha256":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "instantiation_arguments":[], "threads_per_block":0, "cluster_size":1,
       "bytes": 1, "symbol": "test", "semantic_operation": "test",
       "architecture": "TestForCausalLM", "sm_target": "sm103", "dtype": "any",
       "tensor_parallel_size": )" << tp << R"(, "forward_mode": "any", "selectors": {},

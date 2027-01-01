@@ -23,9 +23,9 @@ from sglang.srt.mem_cache.kv.layout.mla import MLAView
 from sglang.srt.runtime_context import get_parallel, publish
 from sglang.srt.server_args import prepare_server_args
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
-pin = SGLANG_COMMIT
+pin = REFERENCE_REVISION
 source = Path(os.environ["QVAC_GRID_TEST_UPSTREAM_SOURCE"])
 assert subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip() == pin
 files = ["python/sglang/srt/models/deepseek_v2.py",

@@ -15,13 +15,13 @@ sys.dont_write_bytecode = True
 
 import torch
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
 root = Path(os.environ.get("QVAC_GRID_TEST_UPSTREAM_SOURCE", ""))
 if not (root / "python/sglang/srt/models/glm5_next.py").is_file():
     print("QVAC_GRID_TEST_SKIPPED: set QVAC_GRID_TEST_UPSTREAM_SOURCE")
     sys.exit(77)
-pin = SGLANG_COMMIT
+pin = REFERENCE_REVISION
 assert subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip() == pin
 sys.path.insert(0, str(root / "python"))
 from sglang.srt.layers import linear as L

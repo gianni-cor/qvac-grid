@@ -133,7 +133,7 @@ def manifest(source):
     # template. Compatibility is determined by kernel_abi, never this tag.
     result = {k: source[k] for k in ("architectures", "target", "manifest_id", "data_files",
                                     "triton_runtime_compile", "flashinfer_modules") if k in source}
-    result.update(format_version=5, kernel_abi=ABI, data_revision=source["upstream_sglang_commit"],
+    result.update(format_version=5, kernel_abi=ABI, data_revision=source["data_revision"],
                   kernels=[kernel(row) for row in source["kernels"]])
     if "flashinfer_modules" in result:
         result["flashinfer_modules"] = [native_call(row) for row in result["flashinfer_modules"]]

@@ -13,7 +13,7 @@ from safetensors.torch import save_file
 # The FA3 binding the pin's DSA backend calls on CUDA (the sgl-fa3 wheel by default).
 from sglang.srt.layers.attention import dsa_backend as pinned_dsa_backend
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
 distributed = "--tp4" in sys.argv[2:]
 rank, world = 0, 1
@@ -23,7 +23,7 @@ if distributed:
     torch.cuda.set_device(rank)
     torch.distributed.init_process_group("nccl")
 
-pin = SGLANG_COMMIT
+pin = REFERENCE_REVISION
 source = Path(os.environ["QVAC_GRID_TEST_UPSTREAM_SOURCE"])
 assert subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip() == pin
 

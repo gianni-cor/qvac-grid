@@ -6,7 +6,7 @@ from pathlib import Path
 import subprocess
 import sys
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
 venv = Path(os.environ.get("QVAC_GRID_TEST_UPSTREAM_VENV", ""))
 if not (venv / "bin/python").is_file():
@@ -20,7 +20,7 @@ source = Path(os.environ.get("QVAC_GRID_TEST_UPSTREAM_SOURCE", ""))
 output = Path(os.environ.get("QVAC_GRID_TEST_V41_VISION_LANGUAGE_OUTPUT", ""))
 if not (model / "config.json").is_file() or not (package / "manifest.json").is_file() or not output.is_dir():
     raise SystemExit(77)
-pin = SGLANG_COMMIT
+pin = REFERENCE_REVISION
 assert subprocess.check_output(["git", "-C", str(source), "rev-parse", "HEAD"], text=True).strip() == pin
 sys.path.insert(0, str(source / "python"))
 import torch

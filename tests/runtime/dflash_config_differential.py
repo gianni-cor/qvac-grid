@@ -17,9 +17,9 @@ from typing import Any, List, Optional
 from numbers import Integral
 from collections.abc import Sequence
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
-PIN = SGLANG_COMMIT
+PIN = REFERENCE_REVISION
 SHA = "296c47d4ba6a769535767ba2aad94c558419583aa8be0f3c85db88457816c3fb"
 
 

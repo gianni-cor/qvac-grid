@@ -12,11 +12,11 @@ probe = sys.argv[1]
 model = Path(os.environ.get("QVAC_GRID_TEST_GLM5_NEXT_MODEL", ""))
 source = Path(os.environ.get("QVAC_GRID_TEST_UPSTREAM_SOURCE", ""))
 if not (model / "chat_template.jinja").is_file() or not (source / ".git").exists():
-    print("QVAC_GRID_TEST_SKIPPED: provide checkpoint and pinned SGLang source")
+    print("QVAC_GRID_TEST_SKIPPED: provide checkpoint and selected SGLang source")
     raise SystemExit(77)
 from transformers.utils.chat_template_utils import _compile_jinja_template
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
 raw_template = (model / "chat_template.jinja").read_text()
 template = _compile_jinja_template(raw_template)
@@ -43,7 +43,7 @@ for messages, effort, clear, generation in itertools.product(histories,
     assert actual == expected, (case, repr(actual), repr(expected))
     count += 1
 
-pin = SGLANG_COMMIT
+pin = REFERENCE_REVISION
 raw = subprocess.check_output(["git", "-C", str(source), "show",
     pin + ":python/sglang/srt/parser/reasoning_parser.py"], text=True)
 tree = ast.parse(raw)

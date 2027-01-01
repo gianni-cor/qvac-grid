@@ -31,7 +31,7 @@
       ],
       "legacy_files": [],
       "requires_gpu": true,
-      "note": "VisionAttention selects fa4 on SM10x at SGLang 390acf84e. Parameters are FA4's SM10x compile key for the call: dtype, Q/KV heads, head dims and q_stage (with tile_m), derived by the caller as interface._flash_attn_fwd does and checked against FA4's choice; Q/K/V layouts and sequence lengths are dynamic. Use the pin's vendored FA4 dispatch, including SM103 TMEM row-max selection; no external flash-attn-4 substitution. Runtime compile only."
+      "note": "VisionAttention selects fa4 on SM10x at SGLang previous data. Parameters are FA4's SM10x compile key for the call: dtype, Q/KV heads, head dims and q_stage (with tile_m), derived by the caller as interface._flash_attn_fwd does and checked against FA4's choice; Q/K/V layouts and sequence lengths are dynamic. Use the pin's vendored FA4 dispatch, including SM103 TMEM row-max selection; no external flash-attn-4 substitution. Runtime compile only."
     },
     {
       "id": "sglang_bf16_gemm",
@@ -86,7 +86,7 @@
       ],
       "legacy_files": [],
       "requires_gpu": true,
-      "note": "--linear-attn-verify-backend nv_cutedsl (GLM-5-Next speculative default on SM10x at 999a6fa3d). Static layouts per call, as fused_kda_decode_mtp_dspark keys its cache; contract misses take the Triton verify kernel. Runtime compile only."
+      "note": "--linear-attn-verify-backend nv_cutedsl (GLM-5-Next speculative default on SM10x at the reference source). Static layouts per call, as fused_kda_decode_mtp_dspark keys its cache; contract misses take the Triton verify kernel. Runtime compile only."
     },
     {
       "id": "flashinfer_kda_prefill",
@@ -595,7 +595,7 @@
       "requires_gpu": false
     }
   ],
-  "recipe_source_revision": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d",
-  "reference_revision": "390acf84e31d3b63dac64e021911d94770e55a8c",
+  "recipe_source_revision": "qvac_grid.data.v1",
+  "reference_revision": "qvac_grid.data.v0",
   "preparation_only": true
 }

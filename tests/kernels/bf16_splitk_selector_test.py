@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "tools/aot"))
 from cute_dsl_kernels import bf16_splitk_selector, compile_with_tvm_ffi_stream
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
 # Keep the original compiler options and tensors while changing only the host
 # ABI and stream transport. Restore the compiler even if compilation fails.
@@ -53,7 +53,7 @@ if not source or not Path(source).is_dir():
     print("QVAC_GRID_TEST_SKIPPED: set QVAC_GRID_TEST_UPSTREAM_SOURCE")
     raise SystemExit(0)
 text = subprocess.check_output(["git", "-C", source, "show",
-    f"{SGLANG_COMMIT}:python/sglang/srt/layers/quantization/unquant.py"], text=True)
+    f"{REFERENCE_REVISION}:python/sglang/srt/layers/quantization/unquant.py"], text=True)
 
 class Source:
     def __init__(self, text): self.text = text

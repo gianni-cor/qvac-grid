@@ -42,9 +42,9 @@ from sglang.srt.runtime_context import get_parallel, publish
 from sglang.srt.server_args import prepare_server_args
 import sys
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
-PIN = SGLANG_COMMIT
+PIN = REFERENCE_REVISION
 TP = 8                                # the checkpoint's attention TP; rank 0's slices
 ROWS = (1, 6, 12, 48, 64, 65)         # SM90's DSparkAttention multi-stream limit is 64 rows
 ITERATIONS = 4

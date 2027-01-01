@@ -107,7 +107,7 @@ def main():
                     'python/sglang/kernels/ops/gemm/small_gemm_bf16.py')
         source = Path(upstream, relative).read_text() if target else subprocess.check_output([
             'git', '-C', upstream, '-c', 'gc.auto=0', 'show',
-            manifest['upstream_sglang_commit'] + ':' + relative], text=True)
+            os.environ.get('QVAC_GRID_TEST_UPSTREAM_REVISION', 'HEAD') + ':' + relative], text=True)
         print('projection policy source SHA256', hashlib.sha256(source.encode()).hexdigest())
         if target:
             # Execute SGLang's CPU-safe policy source with explicit device

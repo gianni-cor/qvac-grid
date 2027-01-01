@@ -60,7 +60,7 @@ except with `--upstream-only`, and `--base` except with `--vs-upstream` or
 | `--profiles FILE` | `profiles.json` next to `gate.py` | Model profile file |
 | `--exact-profiles` | off | Use `profiles.json` as written: the host profile's `models` and `profiles` overrides do not apply |
 | `--build-preset` | host `build_preset`, else `release-sm90` | CMake configure preset |
-| `--upstream-revision` | `PIN` in `gate.py` | Full 40-character revision of the oracle |
+| `--upstream-revision` | HEAD of `--upstream-source` | Full reference revision for this comparison |
 | `--upstream-source`, `--upstream-venv` | | Reference source tree and its installed environment |
 | `--upstream-tree-manifest` | | `git ls-tree -r` output of the oracle revision, for a source archive without Git |
 | `--build-venv` | `--upstream-venv` | Environment for the build and the compile sidecar, with the same locked dependencies |
@@ -112,7 +112,6 @@ The model profile file (`--profiles`) defines each comparable launch.
 | `parity_pass_rate` | `--vs-upstream`: use the leave-one-out pass-rate rule (below) |
 | `parity_informational` | Record the token and logprob verdict without failing on it |
 | `speculative_counters` | Require speculative acceptance counters in every probe cell |
-| `oracle_revision` | The profile rejects any other `--upstream-revision` |
 
 | File | Contents |
 |---|---|

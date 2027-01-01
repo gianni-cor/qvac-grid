@@ -34,9 +34,9 @@ from sglang.srt.models import deepseek_v4_mhc as mhc
 from sglang.srt.models.deepseek_v4 import DeepseekV4DecoderLayerBase
 import sys
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
-PIN = SGLANG_COMMIT
+PIN = REFERENCE_REVISION
 ROWS = (5, 31, 32, 40, 48, 65)
 ITERATIONS = 2
 

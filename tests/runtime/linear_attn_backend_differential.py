@@ -9,9 +9,9 @@ import subprocess
 import sys
 from types import ModuleType, SimpleNamespace
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
-PIN = SGLANG_COMMIT
+PIN = REFERENCE_REVISION
 
 
 def main():
@@ -159,7 +159,7 @@ def main():
         else:
             assert actual == "flashinfer", actual
         count += 1
-    print(f"GDN/KDA backend resolution: {count} pinned upstream differential cases passed")
+    print(f"GDN/KDA backend resolution: {count} selected upstream differential cases passed")
 
 
 if __name__ == "__main__":

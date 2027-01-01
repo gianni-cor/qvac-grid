@@ -20,7 +20,7 @@ def main():
         if root:
             source = Path(root) / "python/sglang/srt/arg_groups/cuda_graph_hook.py"
     if source is None or not source.is_file():
-        print("SKIP: set QVAC_GRID_TEST_UPSTREAM_SOURCE to pinned SGLang source")
+        print("SKIP: set QVAC_GRID_TEST_UPSTREAM_SOURCE to selected SGLang source")
         return 77
     # Execute only this dependency-free function; avoid importing the server,
     # Torch, CUDA or platform initialization for a CPU formula check.

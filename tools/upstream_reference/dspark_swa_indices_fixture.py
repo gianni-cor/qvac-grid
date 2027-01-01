@@ -23,9 +23,9 @@ from sglang.srt.layers.attention.deepseek_v4_backend import (
 from sglang.srt.utils import ceil_align
 import sys
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+from reference_revision import REFERENCE_REVISION  # noqa: E402
 
-PIN = SGLANG_COMMIT
+PIN = REFERENCE_REVISION
 
 
 def main():

@@ -1,7 +1,7 @@
 {
-  "upstream_revision": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d",
+  "data_revision": "qvac_grid.data.v1",
   "source": {
-    "source_file": "<work>/bumpprep/sglang-999a6fa3d/python/sglang/kernels/ops/attention/fla/chunk_fwd.py",
+    "source_file": "<work>/bumpprep/sglang/python/sglang/kernels/ops/attention/fla/chunk_fwd.py",
     "source_sha256": "2cbb787b5f88e480a5cbd0ec87f0c6f2ad8ff0072ead5a78f6a227ee6beb78af",
     "function": "chunk_gated_delta_rule_fwd_kkt_solve_kernel",
     "shapes": {
@@ -52,9 +52,9 @@
     }
   ],
   "sections": {
-    "flashinfer": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d",
-    "triton": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d",
-    "triton_attention": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d",
-    "vision_triton_attention": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+    "flashinfer": "qvac_grid.data.v1",
+    "triton": "qvac_grid.data.v1",
+    "triton_attention": "qvac_grid.data.v1",
+    "vision_triton_attention": "qvac_grid.data.v1"
   }
 }

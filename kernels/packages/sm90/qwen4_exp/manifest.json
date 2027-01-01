@@ -9,8 +9,7 @@
   "model_types": [
     "qwen4_exp"
   ],
-  "upstream_sglang_version": "0.5.24.dev1469+g999a6fa3d",
-  "upstream_sglang_commit": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d",
+  "data_revision": "qvac_grid.data.v1",
   "sgl_kernel_version": "0.4.6.post1",
   "triton_version": "3.8.0",
   "kernels": [
@@ -69,7 +68,6 @@
         "cuda_compiler": "NVIDIA 13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d",
           "flashinfer_source": "bc29697ba20b7e6bdb728ded98f04788e16ee021",
           "libtorch": "2.14.1",
           "cuda_toolkit": "13.0.88",
@@ -120,8 +118,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "deef5c41cf5efec30b6765e9042fb53a115ad2d48ea0398d6254949387bf5f91"
       }
@@ -168,8 +165,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "85d625a97f0d14a0a4412ba9595d735ff0782d62a47d12eaad7ac0dd3e844ffa"
       }
@@ -196,8 +192,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "e397b62ec0793db3b90d89b1c103afd905e7420c5fd5ba712ca8e3601767e275"
       },
@@ -252,8 +247,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "0a829337380e8938a1afd2bb3bbfcf5d3a904589f2ff85abe7ca06c0829851c5"
       },
@@ -282,8 +276,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "fd44a9186c1cd0e25185fb4f57413535c6019b6fbad3c7ecdf3654a0f88ab4c5"
       },
@@ -345,8 +338,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "eb5d899ecdb98660f7f89fe304583c524f57245b9c350595782e9ce385a68862"
       }
@@ -391,8 +383,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "a0e651e6ace6d1a07087ff2d2e3764b92b41e96c6e85592dea9bcdba5be29916"
       }
@@ -419,8 +410,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "cd62bd20ced3e5acd2cfec8d5d556dad373e911892a71c7a820ec4a96e96e396"
       },
@@ -487,8 +477,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "47ec94603b9c9922da18d177f9ffb8ee075051caf2e7379c3deb87acb24188bf"
       }
@@ -515,8 +504,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "ff40a519cf306ef66062889a441c4ae2d1dd9195e0cc8e5fd7975ccd988a7abd"
       },
@@ -573,8 +561,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "e797538645b9ea9eba6cd801b52aa982f35bf71d335974ec47653571cdbd482a"
       },
@@ -618,8 +605,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "3706239b5ca15686d8208e008edef25d9da9d0bae525f3f690e27febae9b34a9"
       },
@@ -663,8 +649,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "b97ac09a11837e6eaf649998963b566be8e714f30323b3c63192f829c13d0c57"
       },
@@ -714,8 +699,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "c431f7631b3a4661d386691b9d6ab2f22a6473dbf368e520c440f45e8557c422"
       },
@@ -757,8 +741,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "75824291677478bff234848f72a4c4eb9df068f26926409a0aa67ae18d2a9121"
       },
@@ -802,8 +785,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "7ffeac9d5c3e6724425e05fc0378af435f8d1e39705861b29699b8ddfa82fbe9"
       },
@@ -847,8 +829,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "67ecc97ce0ec32a05a79b507dacf4e95f7e363f2d35679db8bdc5f7fdba8623d"
       },
@@ -892,8 +873,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "af51106a1320e134f425520ba9333d15fdaba3d35734dc200bae3eb7d34ad2a7"
       },
@@ -939,8 +919,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "d449966682a8e575f0df5e6989239158731fea370f34e198a3b00390c990a2b1"
       },
@@ -984,8 +963,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "5f91b02a3958762ff4e2e89bef1c9ee82f5935e5f99a60408463938543d28173"
       },
@@ -1031,8 +1009,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "358a9785c2c95660603036da6c865ebb018f543d04e5494cbf6c31a9a30649bd"
       },
@@ -1076,8 +1053,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "8bf0e23fe4dc55fdaf9e29e4647d3674c017e259a1e32e432499d225bfd70509"
       },
@@ -1123,8 +1099,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "81b8a2355e2c8c35be10719b2e8cc5cd6d174f93624cb823ea4348eb0ec9dc08"
       },
@@ -1168,8 +1143,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "da1786b2f490759abb31c21411e569b2f06816e21403f4f54d338e4e410ccf44"
       },
@@ -1215,8 +1189,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "73ae5f82dc3a30a9a171641519496f2edcf98080028cb9515718687debb5c07b"
       },
@@ -1260,8 +1233,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "62175989dbbaf81a6ec2856b4f51cd9afe1a4305a761ccee1ba67c8453d3186e"
       },
@@ -1307,8 +1279,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "972ffbbdfb9bbcce39b42b6ea8f3473c4f0a3e68ea18429f74e53750c4a4dd99"
       },
@@ -1352,8 +1323,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "8115ace84db5d230a799abf6e333b49a289738f0f71dc79aefcdbaa47eab0e54"
       },
@@ -1399,8 +1369,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "6d7a6a184a8d6c006a952c7ac08831b58ddb0b6ce103f928a950ecf35ee165d8"
       },
@@ -1444,8 +1413,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "637315153b79c0ea3968d445c0453625af8af657d22f86869eb32773c6b9be36"
       },
@@ -1491,8 +1459,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "ced9d14cd978555686ea32e3394f00e75982f1cfacb1ff5c728474b31af2a59d"
       },
@@ -1536,8 +1503,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "b14d392f10ded280ca09afca8aa0374c6828bdf4df5432eb963398d716b746c5"
       },
@@ -1583,8 +1549,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "c25e738ce37b3e271549ae4ab5c17ab8a23229551c6eb3e9285a672f272a192f"
       },
@@ -1628,8 +1593,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "91c26b8f18d34bcbe212f87695809a292412ff24f47826ff859f0cb37235d839"
       },
@@ -1673,8 +1637,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "8e73b30765b7b5e5d90bde4cfffc0895f1e9cb8c1b8fefe70ed3725df9916ef5"
       },
@@ -1717,8 +1680,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "db2df0d5c32e13b45027050a285c8376e4671575191a346b301b52927b427a95"
       },
@@ -1761,8 +1723,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "18720ee901d288bd7f7f6f44a5ab41c66a77bfa99957c7d59035b5aa8f7bac15"
       },
@@ -1806,8 +1767,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "41e81c2066914266fce68e11011c5c14095eb33993fc0f8f229d51e474596a0b"
       },
@@ -1850,8 +1810,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "45139c7fd1d040ae23b983e24a88ded808d036237acfff91948d441e2830a7d6"
       },
@@ -1894,8 +1853,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "884af6c3815a43b2b8aab366996679ad7f055bd8842b4545cc12db805b51d11e"
       },
@@ -1939,8 +1897,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "6d6aad96139ca54e803bcc2ce46eb31ae84b68163ead41e378f79cc500837f8e"
       },
@@ -1983,8 +1940,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "d1c1dcc7914e2292e49d33c472e2a5d1e1386bf33b5cf9a4d8a0001053b2982c"
       },
@@ -2027,8 +1983,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "e3bfa5fec3286cc32c1e433dd80642fab040f5c491682370f9e84e582e6749b9"
       },
@@ -2072,8 +2027,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "e97abed8da3294bded01f66bd0c4ac513e971a721b3724f6efb6a89ce9dfd8ed"
       },
@@ -2116,8 +2070,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "9a27e295e2beb573ee9a94435c1385bfe755a7057df582e730cd89635aceb022"
       },
@@ -2160,8 +2113,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "fcccc6c0664d5189feff7bf8017c39ad8cdd8857bf1ad6b883289947ff3227fc"
       },
@@ -2205,8 +2157,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "7846e6201f26286428bd23ddee1c81353f25a7df7a4b8158d14e0e9e35333fe1"
       },
@@ -2249,8 +2200,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "10d02fea9671542f6f1634a2ee92cb6d8b7c0c3719408d313ada70540995ec75"
       },
@@ -2293,8 +2243,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "fef86447767a6921936306cb86309520a8cd98b4f6e9c1c26290c84b1ebd583f"
       },
@@ -2338,8 +2287,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "3cb496f44431dca8c546347c9f45f4c0204612ffafcf26feb95c56ad6a3907f4"
       },
@@ -2382,8 +2330,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "5db5cacdd692225bc035f1e770272bf1155300c787af61e55ee0e7754c766970"
       },
@@ -2426,8 +2373,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "881a12550a8b650e14154d4d843dfacfcbb330c3884e419b26ea83993cfeb494"
       },
@@ -2471,8 +2417,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "42a58c0ce57b80e9d3980c578a609d824da5df6b6a07a14afe5f0d2b087f04da"
       },
@@ -2515,8 +2460,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "fb2c464aa787377125111097cd66616e523dd4f019ba362105e68669e9b70a88"
       },
@@ -2559,8 +2503,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "b225bb0b1972aab6e3cb445eec015eda1d6bec1e4749bc0f0061ca0502be11c5"
       },
@@ -2604,8 +2547,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "8fdb2671334d68ae7c9dcab725a0e1714ec6e87464aa3f4eb970debb1282efa9"
       },
@@ -2648,8 +2590,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "1df54b8315bbd76f8b9df9c9fddf828bcaac41ead37749b0ab4cdc8c230baad5"
       },
@@ -2692,8 +2633,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "00f08454b2790a5bd2fd77b44392c645ed796bf9841b28dfa0b92002525ec3c1"
       },
@@ -2737,8 +2677,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "9638b47ca9682dbdf3b40bd1cc0a1005eb1f3bb4efa71b3e9f6edbdc136f9204"
       },
@@ -2781,8 +2720,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "a0e0e979c050ed413eef97f3b914e0377842393e3c4d9ac3e8bb013e79c9bdd8"
       },
@@ -2825,8 +2763,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "84c182f0cb307ce41a300566a9a852b6f1041cbf3f56065ceef48b2a26a1feb5"
       },
@@ -2870,8 +2807,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "e15fd5bed037f4e770ac073f5a5a365684102590aeaedcf7b4d9cf828a5dabb1"
       },
@@ -2914,8 +2850,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "89e61864694bd7527e873a98c9ca067fcb4c5d2bd330d2867f6d85e5b7acca8e"
       },
@@ -2958,8 +2893,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "75fffd14e6615dcea1a8ef4742dce42ae8794ef2bf4d1b3a467f0e6c07729e03"
       },
@@ -3003,8 +2937,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "3b368d066a878d93d2c2f1b2a7b63ac983577edbe9f0cfca6d7c50ca460937c3"
       },
@@ -3047,8 +2980,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "3b5d819504e816aeb6fe2e9a6f38a337efc7d51ec1780af3a9794fbcf6ddf76e"
       },
@@ -3091,8 +3023,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "0b85270d237aa1bfea93c2197147bdd315b470e469adddf7715651d174d293af"
       },
@@ -3140,8 +3071,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "e90647f03957e27072f14bfb4648ad92ed8e98e69103cb8050d19c9c20d8a0ad"
       },
@@ -3187,8 +3117,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "02eb68828936c58c16f1f5c36b8916715cd2ccccf17d0e0db6446d449a19f369"
       },
@@ -3234,8 +3163,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "b71415d78f4627ec4dc62c1ee32175acd641af9b2ba835e8b959bdd3a30a445d"
       },
@@ -3281,8 +3209,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "77b70dd5851e00a499054b7eba4ef6a81e12e0c57c6ff2021939718daa19de11"
       },
@@ -3328,8 +3255,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "74f6b1468e5df77b152f6bdb83d4c27fe89cdd4c3a2e114b8c6c795f24dc7add"
       },
@@ -3375,8 +3301,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "a766c3d9f552c1c3e8800df3bb4fcbed697f9c62d33b073b02e9df64292849e2"
       },
@@ -3422,8 +3347,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "420d237ed93ee46fce639d1779ce3e61c52bca9814a10e96139ffae395e14d02"
       },
@@ -3469,8 +3393,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "d0863465c43d72a02c8beebfe09303f2960ef1f618792d4e3f3d3b0309f98213"
       },
@@ -3516,8 +3439,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "07acc0a9a498c9d79cae83535239d82637213774a4356646d4313b2322ed308a"
       },
@@ -3563,8 +3485,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "1480629dec824088b73133a217f7e8755d24450a066c1d19a0b578790b50d485"
       },
@@ -3610,8 +3531,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "85dc89b5090620321a527872203df9fe8e432fa471edaf0b11efd59960380003"
       },
@@ -3640,7 +3560,6 @@
         "cuda_compiler": "NVIDIA 13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d",
           "flashattention": "4d03021a0ffc92b6bf76cdab97a680d33dcba8a5",
           "libtorch": "2.14.1",
           "cuda_toolkit": "13.0.88",
@@ -3687,8 +3606,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "c3d31adaa258b505466598264884d446aeea28338437bc8c3fbcd9396e895b3d"
       },
@@ -3730,8 +3648,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "95a59bc90cbb9ec1650fc2950aa763f06c4284813a1dbfd61a60f78dba2e0380"
       },
@@ -3772,8 +3689,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "559a7ca6502154475dc47c2c8ebbfa1dec505cca0a374c7bff18ff7c136f0c25"
       },
@@ -3814,8 +3730,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "d0866186b392f99d431dab539922d25a655d36d8b40dfc1c0bf356a7e0cccba7"
       },
@@ -3856,8 +3771,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "251ee2f298085f798345e56b0bb0bb4d0d54dee973f6ae10255b3bf22e7f2593"
       },
@@ -3898,8 +3812,7 @@
         "cuda_compiler": "NVIDIA release 13.0, V13.0.88",
         "cxx_compiler": "GNU 11.4.0",
         "dependencies": {
-          "apache_tvm_ffi": "0.1.11",
-          "sglang": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+          "apache_tvm_ffi": "0.1.11"
         },
         "kernel_sources_sha256": "434356072ca1ac8b0d82ae0fa4d7d5b75e90cc7fe219b73d08fc617ae5f09c48"
       },
@@ -3936,20 +3849,20 @@
     {
       "name": "target_reference_recordings",
       "file": "target-reference-recordings.json",
-      "sha256": "3027450d78a49ccc806fb86c033fe1543d9677d6c8a74a61ddc785102350323d",
-      "bytes": 2553
+      "sha256": "21b08117b53b9c366fcd121ae76c837989d3f49977507c7a583241d9e605fd8b",
+      "bytes": 2398
     },
     {
       "name": "tuning_reference",
       "file": "tuning-reference.json",
-      "sha256": "ca38bc8a4b9914dee007e84d25c47d9c9ec535b70137918b6cd6d5d9fc602492",
-      "bytes": 568
+      "sha256": "30e073b15e7b1e4116ae22b3e727c5b4840935deb588a0b1119d2bed43cc3fc3",
+      "bytes": 444
     },
     {
       "name": "target_inductor_recordings",
       "file": "target-inductor-recordings.json",
-      "sha256": "eebe25d4d8af3673f8f3fbd58413c2b367c5d6d086bd41ad63c38da305130618",
-      "bytes": 8550
+      "sha256": "fac54fcc829e8e4621132750c3d53271d46e35ec647cbb7e95db00b292498926",
+      "bytes": 8375
     }
   ],
   "flashinfer_modules": [
@@ -3993,7 +3906,7 @@
     },
     {
       "operation": "flashinfer_globaltimer",
-      "recipe_sha256": "28fc01bfb55cbb398dc9007182f84b82e35b4bb7487491d1f9eaaa060becae64",
+      "recipe_sha256": "b2971283542ad5349dee212c818ade13a61c0f5e22c8a7032c0f943fde7dd0cb",
       "abi_kind": "cuda_driver",
       "entrypoints": [
         "_get_globaltimer_timestamp"
@@ -4012,25 +3925,24 @@
       "selectors": {}
     }
   ],
-  "reference_revision": "390acf84e31d3b63dac64e021911d94770e55a8c",
+  "reference_revision": "qvac_grid.data.v0",
   "preparation_only": false,
   "reference_data_revisions": {
-    "target-reference-recordings.json": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d",
+    "target-reference-recordings.json": "qvac_grid.data.v1",
     "tuning.json": {
-      "flashinfer": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d",
-      "triton": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+      "flashinfer": "qvac_grid.data.v1",
+      "triton": "qvac_grid.data.v1"
     },
-    "target-inductor-recordings.json": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+    "target-inductor-recordings.json": "qvac_grid.data.v1"
   },
   "target_preparation": {
-    "upstream_revision": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d",
+    "data_revision": "qvac_grid.data.v1",
     "recording_cells": 2,
     "source": {
-      "revision": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d",
       "tree_sha256": "26198edc3649974dfa36b11a2df38b02f264a8ee4bd542e11422a2f753eb77ca",
       "files": 12540
     },
     "final_qualification": "B12"
   },
-  "qualification_revision": "999a6fa3dc7cb4f9e10d7be8fab9ce5853ae2d4d"
+  "qualification_revision": "qvac_grid.data.v1"
 }

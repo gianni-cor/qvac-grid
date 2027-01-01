@@ -35,11 +35,11 @@ import subprocess
 import sys
 from pathlib import Path
 sys.path.append(str(Path(__file__).resolve().parents[2] / "tools"))
-from sglang_commit import SGLANG_COMMIT  # noqa: E402
+
 
 REPO = Path(__file__).resolve().parents[2]
 SPECS = kernel_specs.directory()
-PINNED_COMMIT = SGLANG_COMMIT
+DATA_REVISION = "qvac_grid.data.v1"
 
 
 def sha256(path: Path) -> str:
@@ -97,7 +97,7 @@ def collect(package: str, target: str, arch_tag: str) -> list[tuple[str, dict]]:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__,
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--upstream-commit", default=PINNED_COMMIT)
+    parser.add_argument("--data-revision", default=DATA_REVISION)
     parser.add_argument("--package", required=True)
     parser.add_argument("--target", required=True, help="artifact target, e.g. sm120")
     parser.add_argument("--manifest-id", required=True)
@@ -200,7 +200,7 @@ def main() -> int:
         "format_version": 4,
         "manifest_id": args.manifest_id,
         "target": args.target,
-        "upstream_sglang_commit": args.upstream_commit,
+        "data_revision": args.data_revision,
         "architectures": args.architecture,
         "kernels": records,
         "data_files": data_files,
