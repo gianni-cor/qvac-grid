@@ -190,8 +190,14 @@ DeepseekV41TpModelWorker::DeepseekV41TpModelWorker(Config args) {
     if(topology.attn_tp_size()==1)
       dp_row_transport_=DpRowTransport::make(group_,*kernels_,n("hidden_size"),at::kBFloat16,
           args.max_requests*std::max<std::int64_t>(1,reserve));
+    // An eager serial decode can gather just one row. Preserve that router
+    // reduction when peers join, including on idle ranks running experts.
+    std::vector<std::int64_t> serial(topology.attn_dp_size(), 0);
+    serial.front() = topology.attn_tp_size();
+    const bool single_row_router = !args.cuda_graph && !args.dspark && serial.front() == 1 &&
+        get_dp_padding_mode(false, serial, *dp_config) == DpPaddingMode::SUM_LEN;
     executable_->set_dp_attention({*dp_config,group_,runner_->attention_tp_group(),kernels_.get(),
-                                   dp_row_transport_},args.enable_dp_lm_head);
+                                   dp_row_transport_,single_row_router},args.enable_dp_lm_head);
     executable_->agree_prequant_input_scales(*group_,topology.attn_tp_size());
     if(args.rank==0)std::cerr<<"V4.1 attention-DP MoE row transport: "
         <<(dp_row_transport_ ? "custom all-reduce planes" : "NCCL")

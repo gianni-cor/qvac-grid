@@ -396,7 +396,7 @@ class DeepseekAotOps final {
                                         std::int64_t min_topk, std::int64_t max_topk,
                                         std::int64_t max_requests) const;
   [[nodiscard]] at::Tensor tiny_router_gemm(
-      const at::Tensor& input, const at::Tensor& weight);
+      const at::Tensor& input, const at::Tensor& weight, bool single_row_schedule = false);
   // linear_bf16_fp32 cuBLAS path used when the router/compressor
   // token count exceeds the tiny-GEMM specialization.
   [[nodiscard]] at::Tensor linear_bf16_fp32(

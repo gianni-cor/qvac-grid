@@ -35,6 +35,7 @@ struct DeepseekV4DpRows : DpAttentionRows {
   // (null otherwise): the MoE gather and return over the custom all-reduce
   // planes instead of the NCCL all-gather and all-reduce plus dp_scatter.
   DpRowTransport* row_transport = nullptr;
+  bool single_row_router = false;
 };
 
 // MoE transport on CUDA without an expert all-to-all: the gathered MoE operand
@@ -113,6 +114,7 @@ struct DeepseekV4DpAttention {
   // DpRowTransport::make over `tp` (null when the group or package cannot
   // run it); used by MAX_LEN forwards with attention TP 1.
   std::shared_ptr<DpRowTransport> row_transport;
+  bool single_row_decode_router = false;
 };
 
 // The layer call of one MLP-synchronized forward under attention DP (the

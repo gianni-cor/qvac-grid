@@ -474,7 +474,8 @@ DeepseekHcState DeepseekV41DecoderLayer::forward(
     }
     // Vision routing renormalizes with a 1e-20 sum epsilon.
     auto routing=gathered ? std::move(gathered->routing)
-        : moe_->route(x,moe.input_ids,vision_correction_bias_,image_token_id_,image_token_id_?1e-20:0.0);
+        : moe_->route(x, moe.input_ids, vision_correction_bias_, image_token_id_,
+                      image_token_id_ ? 1e-20 : 0.0, rows && rows->single_row_router);
     dump(".mlp.gate",routing.logits);
     dump(".mlp.topk_weights",routing.weights);
     dump(".mlp.topk_ids",routing.ids);
@@ -704,7 +705,8 @@ void DeepseekV41DecoderLayer::forward_idle(const AllReduce& call) const {
     return;
   }
   auto routing=gathered ? std::move(gathered->routing)
-      : moe_->route(moe.input,moe.input_ids,vision_correction_bias_,image_token_id_,image_token_id_?1e-20:0.0);
+      : moe_->route(moe.input, moe.input_ids, vision_correction_bias_, image_token_id_,
+                    image_token_id_ ? 1e-20 : 0.0, call.dp_rows()->single_row_router);
   moe_->exclude_rows(routing,moe.padding_rows);
   auto routed = moe_->routed_experts(moe.input,routing);
   if (deepseek_v41_local_shared(moe_config_.moe_runner_backend,

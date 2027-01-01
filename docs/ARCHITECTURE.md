@@ -1708,6 +1708,14 @@ first and decode second, with idle ranks participating in both collectives.
 Each request advances once. Uniform prefill and decode steps still use one
 forward.
 
+The router keeps the reduction schedule used by a single request in the
+selected execution mode. With CUDA graphs disabled, a sparse decode can
+gather just one row. In that layout the router uses the single-row GEMM
+schedule for the whole decode batch, including idle ranks that run experts.
+It tiles larger inputs to fit the kernel. A captured decode can have padded
+slots even for one request, so greedy IDs can still differ between graph
+and eager execution.
+
 ### Two-batch overlap
 
 DeepSeek V4.1 can overlap communication and computation during eager

@@ -5556,10 +5556,13 @@ public:
   void note_dp_decode_graph(const ScheduleBatch& batch, EpochMetrics& metrics) const {
     if (!batch.global_num_tokens || batch.global_num_tokens->empty())
       throw std::logic_error("DP graph replay has no global token counts");
-    const auto rows = *std::max_element(batch.global_num_tokens->begin(),
-                                      batch.global_num_tokens->end());
-    note_decode_graph(rows, metrics);
-    metrics.concurrent_batch_cuda_graph_used = batch.batch_size() > 1;
+    // A replay during a mixed step covers only the decode partition.
+    // Prompt lengths are unrelated to the captured decode bucket.
+    const auto& counts = batch.dp_decode_partition ? batch.dp_decode_partition->tokens
+                                                   : *batch.global_num_tokens;
+    note_decode_graph(*std::max_element(counts.begin(), counts.end()), metrics);
+    metrics.concurrent_batch_cuda_graph_used =
+        metrics.cuda_graph_used_this_epoch && batch.batch_size() > 1;
   }
 
   // Ordinary and overlapped decode share ModelRunner's graph counters.

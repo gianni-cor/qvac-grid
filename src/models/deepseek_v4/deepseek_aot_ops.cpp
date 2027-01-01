@@ -2091,7 +2091,7 @@ void DeepseekAotOps::prepare_combine_topk_swa_indices(
 }
 
 at::Tensor DeepseekAotOps::tiny_router_gemm(
-    const at::Tensor& input, const at::Tensor& weight) {
+    const at::Tensor& input, const at::Tensor& weight, bool single_row_schedule) {
   if (!input.is_cuda() || input.get_device()!=device_index_ ||
       input.scalar_type()!=at::kBFloat16 || input.dim()!=2 ||
       !input.is_contiguous() || input.size(0)<=0 || input.size(0)>16 ||
@@ -2109,7 +2109,7 @@ at::Tensor DeepseekAotOps::tiny_router_gemm(
     const auto shape=std::make_pair(weight.size(0),weight.size(1));
     auto& gemm=tiny_gemms_[shape];
     if(!gemm)gemm=std::make_unique<TinyGemm>(*kernels_,shape.first,shape.second,at::kFloat);
-    return gemm->forward(input,weight);
+    return gemm->forward(input, weight, single_row_schedule);
   }
   // Tiny-N occupancy heuristic. The package records compiled shapes
   // and splits; another shape never reuses the first loaded module.
