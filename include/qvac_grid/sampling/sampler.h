@@ -57,6 +57,8 @@ struct SampledToken {
 //     - sampling_backend=pytorch: top_k_top_p_min_p_sampling_from_probs_torch
 //       (sorted top-k, top-p and min-p masks, then torch.multinomial, or
 //       multinomial_with_seed with seeds);
+//     In mixed batches, replace greedy rows with the same processed-logit
+//     argmax used for an all-greedy batch before gathering logprobs.
 //     logprobs = log(probs) before renormalisation, or under deterministic
 //     inference log_softmax of the temperature-scaled logits.
 // Renormalization is deterministic for TP>1 and deterministic inference.

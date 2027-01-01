@@ -124,7 +124,7 @@ std::unique_ptr<Sampler::Pending> Sampler::launch(
     at::Tensor probs = at::softmax(logits, -1);
     if (want_logprobs && !seeded)
       logprobs = at::log(probs).clamp_(std::numeric_limits<float>::lowest());
-    const bool explicit_seed = !seeded && info.positions.defined();
+    const bool explicit_seed = info.has_explicit_seeds();
     const bool all_seeded = explicit_seed && std::all_of(info.params.begin(), info.params.end(),
         [](auto* p) { return p->seed.has_value(); });
     if (all_seeded) {
@@ -176,6 +176,12 @@ std::unique_ptr<Sampler::Pending> Sampler::launch(
       auto draws = seeded_predictions(logits, info, info.positions, 1);
       for (std::int64_t i = 0; i < batch; ++i)
         if (info.params[i]->seed) token_ids[i].copy_(draws[i]);
+    }
+    // A neighbor's top-k can reorder tied maxima. Keep the same argmax
+    // as a greedy-only batch, after every draw so sampled rows retain
+    // their RNG offsets. Greedy rows have unit temperature.
+    if (info.has_greedy_rows()) {
+      token_ids = at::where(info.top_ks.eq(1), sampling_argmax(kernels_, logits), token_ids);
     }
   }
   // Logprobs of the sampled tokens, then the TP token sync: with a grammar,

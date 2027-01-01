@@ -7,6 +7,7 @@
 
 #include <ATen/ATen.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -45,6 +46,13 @@ struct SamplingBatchInfo {
 
   [[nodiscard]] std::int64_t size() const noexcept {
     return static_cast<std::int64_t>(params.size());
+  }
+  [[nodiscard]] bool has_greedy_rows() const {
+    return std::any_of(params.begin(), params.end(), [](const auto* p) { return p->is_greedy(); });
+  }
+  [[nodiscard]] bool has_explicit_seeds() const {
+    // Deterministic inference supplies its own seed tensor for every row.
+    return positions.defined() && !sampling_seed.defined();
   }
   // In place on contiguous fp32 [B, V] logits.
   void apply_logits_bias(at::Tensor& logits, const PackageKernels& kernels) const;

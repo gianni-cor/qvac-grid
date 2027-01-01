@@ -1015,7 +1015,7 @@ DFlashVerifyCompletionOutput DFlashWorkerV2::forward_decode_batch(
   target_sampling.top_ks = sampling.top_ks;
   target_sampling.top_ps = sampling.top_ps;
   if (sampling.need_min_p_sampling) target_sampling.min_ps = sampling.min_ps;
-  if (sampling.positions.defined() && !sampling.sampling_seed.defined())
+  if (!sampling.is_all_greedy && (sampling.has_explicit_seeds() || sampling.has_greedy_rows()))
     target_sampling.requests = &sampling;
   target_sampling.need_top_k = sampling.need_top_k_sampling;
   target_sampling.need_top_p = sampling.need_top_p_sampling;
@@ -1322,22 +1322,43 @@ DFlashVerifyCompletionOutput DFlashWorkerV2::complete_verify_selector(
     return complete_verify_greedy(std::move(target), in);
   auto& logits = target.logits_output.next_token_logits;
   adjust_verify_logits(logits, in);
-  // For seeded rows compare each draft token to a position-keyed target
-  // draw. The draft can change the number accepted but never the stream.
+  // Compare greedy rows against the same target argmax as greedy-only
+  // verification. A sampled peer's filters can select a different tied
+  // maximum. Explicitly seeded samples still use position-keyed draws.
   if (const auto* rows = sampling.requests) {
-    auto scaled = logits / rows->temperatures.repeat_interleave(block_size_, 0);
-    auto draws = sampler.seeded_predictions(scaled, *rows, in.prefix_lens, block_size_);
+    const bool explicit_seed = rows->has_explicit_seeds();
+    at::Tensor draws;
+    if (explicit_seed) {
+      auto scaled = logits / rows->temperatures.repeat_interleave(block_size_, 0);
+      draws = sampler.seeded_predictions(scaled, *rows, in.prefix_lens, block_size_);
+      if (rows->has_greedy_rows()) {
+        auto greedy = rows->top_ks.eq(1).view({-1, 1});
+        draws = at::where(greedy, at::argmax(logits, -1).view({-1, block_size_}),
+                          draws.view({-1, block_size_}));
+      }
+    }
     auto accepted = accept_block_greedy(in.candidates, logits, in.prefix_lens,
                                         draws, in.sync_target_predict);
-    if (std::any_of(rows->params.begin(), rows->params.end(), [](auto* p) { return !p->seed; })) {
+    // Keep consuming the same random draws for a mixed batch.
+    if (!explicit_seed || std::any_of(rows->params.begin(), rows->params.end(),
+                                     [](auto* p) { return !p->seed; })) {
       auto random = accept_block_selector_sampled(in.candidates, logits, ids, q,
           sampling, sampler, block_verification, in.sync_target_predict);
-      for (std::int64_t i = 0; i < rows->size(); ++i) {
-        if (rows->params[i]->seed) continue;
-        accepted.accept_len[i].copy_(random.accept_len[i]);
-        accepted.commit_lens[i].copy_(random.commit_lens[i]);
-        accepted.bonus[i].copy_(random.bonus[i]);
-        accepted.out_tokens[i].copy_(random.out_tokens[i]);
+      if (!explicit_seed) {
+        // Merge on device without a set of copies per sampled request.
+        auto greedy = rows->top_ks.eq(1);
+        accepted.accept_len = at::where(greedy, accepted.accept_len, random.accept_len);
+        accepted.commit_lens = at::where(greedy, accepted.commit_lens, random.commit_lens);
+        accepted.bonus = at::where(greedy, accepted.bonus, random.bonus);
+        accepted.out_tokens = at::where(greedy.unsqueeze(1), accepted.out_tokens, random.out_tokens);
+      } else {
+        for (std::int64_t i = 0; i < rows->size(); ++i) {
+          if (rows->params[i]->is_greedy() || rows->params[i]->seed) continue;
+          accepted.accept_len[i].copy_(random.accept_len[i]);
+          accepted.commit_lens[i].copy_(random.commit_lens[i]);
+          accepted.bonus[i].copy_(random.bonus[i]);
+          accepted.out_tokens[i].copy_(random.out_tokens[i]);
+        }
       }
       accepted.new_seq_lens = at::Tensor{};
     }

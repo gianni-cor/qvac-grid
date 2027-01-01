@@ -57,6 +57,29 @@ def main():
 
         for case in cases:
             check_case(case)
+        # Short prefixes can have tied maxima. Compare each greedy row
+        # with its own serial output while a neighbor uses a wider top-k
+        # or min-p, which take different filter paths during verification.
+        if info.get("speculative_algorithm") in (None, "", "DFLASH"):
+            prefixes = list(dict.fromkeys(tuple(c["input_ids"][:7]) for c in cases))[:3]
+            greedy_params = dict(ignore_eos=True)
+            serial = [generate(greedy_params, input_ids=ids, routed_dp_rank=0)["output_ids"]
+                      for ids in prefixes]
+            with ThreadPoolExecutor(max_workers=len(prefixes) + 1) as pool:
+                for filters in (dict(top_p=0.9, sampling_seed=321), dict(min_p=0.08)):
+                    barrier = Barrier(len(prefixes) + 1, timeout=30)
+
+                    def same_batch(index):
+                        barrier.wait()
+                        if index == len(prefixes):
+                            return generate(dict(temperature=0.8, top_k=32, max_new_tokens=32,
+                                                 ignore_eos=True, **filters), routed_dp_rank=0)
+                        return generate(greedy_params, input_ids=prefixes[index],
+                                        routed_dp_rank=0)["output_ids"]
+
+                    results = list(pool.map(same_batch, range(len(prefixes) + 1)))
+                    assert results[:-1] == serial, (filters, results[:-1], serial)
+
         if ranks > 1 and len(cases) > 1:
             # Put short and multi-chunk prompts on separate ranks to exercise
             # local decode while a peer is still processing its prompt.

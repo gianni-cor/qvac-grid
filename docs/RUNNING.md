@@ -10,6 +10,8 @@ Deterministic inference always selects PyTorch.
 
 The native MoE build supports regex and JSON Schema constraints. Ordinary
 and DFlash decoding support temperature, top-k, top-p and min-p filtering.
+When greedy and sampled requests share a batch, greedy requests use the
+same argmax tie-breaking rule as when they run alone.
 Set `sampling_params.sampling_seed` on `/generate` or `seed` on an OpenAI
 request for repeatable target draws at each token position. This does not
 require deterministic model kernels. Results can still differ if logits change.

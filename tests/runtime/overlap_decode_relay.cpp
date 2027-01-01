@@ -25,6 +25,34 @@ int main(int argc,char** argv) {
     auto package=std::make_shared<AotKernelPackage>(KernelManifest::from_file(manifest),manifest.parent_path());
     PackageKernels kernels(package,0);
     Sampler sampler(kernels,device,19,SamplingBackend::kPyTorch);
+    // A sampled neighbor can change the order of tied values returned
+    // by top-k. Greedy selection must agree with the standalone argmax.
+    {
+      ResolvedSamplingParameters greedy, sampled;
+      greedy.top_k = 1;
+      greedy.return_logprobs = true;
+      sampled.temperature = 0.8f;
+      sampled.top_k = 32;
+      sampled.top_p = 0.9f;
+      auto scores = at::zeros({2, 256}, at::TensorOptions().device(device).dtype(at::kFloat));
+      scores[1][17].fill_(100);
+      std::vector<SamplingRow> rows{{&greedy, -1, nullptr, 42, 3}, {&sampled, -1, nullptr, 42, 7}};
+      SamplingBatchInfo alone(std::span<const SamplingRow>(rows).first(1), 256, device, nullptr, false);
+      auto single = scores.narrow(0, 0, 1).clone();
+      const auto reference = sampler.sample(single, alone).front();
+      for (bool seeded : {false, true}) {
+        if (seeded) sampled.seed = 123;
+        for (bool deterministic : {false, true}) {
+          SamplingBatchInfo mixed(rows, 256, device, nullptr, deterministic);
+          auto input = scores.clone();
+          const auto result = sampler.sample(input, mixed);
+          tokens(result, {reference.token_id, 17});
+          if (!reference.logprob || !result.front().logprob ||
+              std::abs(*result.front().logprob - *reference.logprob) > 1e-5)
+            throw std::runtime_error("greedy logprob changed in a mixed sampling batch");
+        }
+      }
+    }
     OverlapDecodeRelay relay(device,5,sampler);
     ResolvedSamplingParameters params;params.top_k=1;
     std::vector<SamplingRow> sampling_rows(2);for (auto& row:sampling_rows) row.params=&params;
