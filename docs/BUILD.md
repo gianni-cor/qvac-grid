@@ -280,6 +280,24 @@ CUDA_DISABLE_PTX_JIT=1 CUDA_CACHE_DISABLE=1 build-moe-sm90/qvac_grid_route_permu
   "$pkg/manifest.json" "$pkg" 0
 ```
 
+A fresh native MoE build enables `QVAC_GRID_NATIVE_PACKAGES`. It generates
+a v2 model registry and v5 kernel packages together. Deploy the entire
+`artifacts/` directory, including `registry/` and the target's `_shared/`
+directory. For an existing build, check the cached option explicitly.
+Prebuilt v4 packages require `-DQVAC_GRID_NATIVE_PACKAGES=OFF` and their
+matching v1 registry. The legacy template refresh target is available only
+with native packages disabled.
+
+By default, configuration exports the licensed C++ and CUDA inputs from
+`third_party/sglang/` into `<build>/native-sources/`. To build without that
+vendor tree, copy the complete export, including notices and `sources.json`,
+and add `-DQVAC_GRID_NATIVE_SOURCE_DIR=/path/to/native-sources` to the same
+configure command. Configuration verifies the inventory against
+`kernels/native/sources.sha256` and checks each file. No SGLang Python package,
+source checkout or runtime compiler is needed for this path. Python is still
+used for build tools. TVM-FFI, LibTorch and the other kernel dependencies
+listed above are still required.
+
 CMake loads `kernels/native/<target>/build.cmake` for the selected package
 target. The experimental implementation currently covers `sm90`. Python runs [the generator](../tools/aot/native_specializations.py) at
 configure time. It reads [the target specifications](../kernels/specs/README.md#experimental-native-cuda)

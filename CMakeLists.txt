@@ -149,8 +149,11 @@ endif()
 # Kernel sources are downloaded at configure time from pinned archives and
 # patched where needed (cmake/QvacGridDependencies.cmake, patches/). kernels/
 # holds the specialization lists and third-party notices.
+option(QVAC_GRID_NATIVE_PACKAGES "Use the Grid native CUDA package ABI" ${QVAC_GRID_NATIVE_MOE_CUDA})
 include(cmake/QvacGridDependencies.cmake)
-include(cmake/QvacGridNgramCorpus.cmake)
+if(QVAC_GRID_NATIVE_PACKAGES AND NOT QVAC_GRID_NATIVE_MOE_CUDA)
+  message(FATAL_ERROR "QVAC_GRID_NATIVE_PACKAGES requires QVAC_GRID_NATIVE_MOE_CUDA")
+endif()
 set(QVAC_GRID_KERNELS_DIR "${CMAKE_CURRENT_SOURCE_DIR}/kernels")
 set(QVAC_GRID_KERNEL_SPECS_DIR "${QVAC_GRID_KERNELS_DIR}/specs" CACHE PATH "Kernel recipe directory")
 
@@ -181,11 +184,35 @@ set(QVAC_GRID_MODEL_REGISTRY_FILE "${QVAC_GRID_MODEL_REGISTRY_SOURCE_DIR}/models
   CACHE FILEPATH "Model registry for the selected dependency profile")
 set(QVAC_GRID_MODEL_REGISTRY_BUILD_DIR "${CMAKE_CURRENT_BINARY_DIR}/artifacts/registry")
 file(MAKE_DIRECTORY "${QVAC_GRID_MODEL_REGISTRY_BUILD_DIR}")
-configure_file(
-  "${QVAC_GRID_MODEL_REGISTRY_FILE}"
-  "${QVAC_GRID_MODEL_REGISTRY_BUILD_DIR}/models.json"
-  COPYONLY
-)
+if(QVAC_GRID_NATIVE_PACKAGES)
+  find_package(Python3 REQUIRED COMPONENTS Interpreter)
+  set(QVAC_GRID_NATIVE_SOURCE_DIR "" CACHE PATH "Verified standalone native kernel sources")
+  set(native_import "${PROJECT_SOURCE_DIR}/tools/aot/native_package.py")
+  if(QVAC_GRID_NATIVE_SOURCE_DIR)
+    set(QVAC_GRID_KERNEL_SOURCE_ROOT "${QVAC_GRID_NATIVE_SOURCE_DIR}")
+    set(native_source_args --sources "${QVAC_GRID_KERNEL_SOURCE_ROOT}")
+    set(native_input_root "${QVAC_GRID_KERNEL_SOURCE_ROOT}")
+  else()
+    set(QVAC_GRID_KERNEL_SOURCE_ROOT "${CMAKE_CURRENT_BINARY_DIR}/native-sources")
+    set(native_input_root "${PROJECT_SOURCE_DIR}/third_party/sglang")
+    set(native_source_args --vendor "${native_input_root}" --output "${QVAC_GRID_KERNEL_SOURCE_ROOT}")
+  endif()
+  file(GLOB_RECURSE native_inputs CONFIGURE_DEPENDS "${native_input_root}/*")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${native_inputs}
+    "${native_import}" "${PROJECT_SOURCE_DIR}/tools/aot/native_codegen.py"
+    "${QVAC_GRID_MODEL_REGISTRY_FILE}" "${PROJECT_SOURCE_DIR}/kernels/native/sources.sha256")
+  execute_process(COMMAND "${Python3_EXECUTABLE}" -B "${native_import}" ${native_source_args}
+      --registry "${QVAC_GRID_MODEL_REGISTRY_FILE}"
+      --registry-output "${QVAC_GRID_MODEL_REGISTRY_BUILD_DIR}/models.json"
+    COMMAND_ERROR_IS_FATAL ANY)
+  add_compile_definitions(QVAC_GRID_NATIVE_PACKAGES=1)
+else()
+  qvac_grid_fetch_sglang(QVAC_GRID_SGLANG_SOURCE_DIR)
+  set(QVAC_GRID_KERNEL_SOURCE_ROOT "${QVAC_GRID_SGLANG_SOURCE_DIR}/python/sglang/kernels")
+  configure_file("${QVAC_GRID_MODEL_REGISTRY_FILE}" "${QVAC_GRID_MODEL_REGISTRY_BUILD_DIR}/models.json" COPYONLY)
+endif()
+set(QVAC_GRID_JIT_KERNEL_ROOT "${QVAC_GRID_KERNEL_SOURCE_ROOT}/jit")
+include(cmake/QvacGridNgramCorpus.cmake)
 
 # Every from-source kernel build writes here (see cmake/QvacGridAotKernels.cmake).
 set(QVAC_GRID_AOT_OUTPUT_DIR "${CMAKE_CURRENT_BINARY_DIR}/aot/${QVAC_GRID_ARTIFACT_TARGET}")
@@ -784,8 +811,6 @@ if(QVAC_GRID_ENABLE_QSA_AOT)
   # Every tvm-ffi kernel module (kernels/specs/tvm_ffi_modules.json), built
   # from the SGLang JIT kernel sources with explicit nvcc
   # invocations: CMake 3.22 predates nvcc 13's CUDA20 dialect table.
-  qvac_grid_fetch_sglang(QVAC_GRID_SGLANG_SOURCE_DIR)
-  set(QVAC_GRID_JIT_KERNEL_ROOT "${QVAC_GRID_SGLANG_SOURCE_DIR}/python/sglang/kernels/jit")
   # DeepGEMM headers provide the modules' CUTLASS dependency. The optional
   # native MoE target also instantiates the SM90a GEMMs from these headers.
   set(QVAC_GRID_DEEP_GEMM_ROOT "" CACHE PATH
@@ -980,33 +1005,35 @@ if(QVAC_GRID_ENABLE_QSA_AOT)
     RUNTIME DESTINATION bin)
 endif()
 
-# The run-time compile sidecar and what it reads (kernel specs, first-party
-# Python kernels), in the source layout the tools expect. An installed server
-# finds it through QVAC_GRID_TRITON_COMPILE_SCRIPT=
-# <prefix>/share/qvac-grid/tools/aot/triton_compile_sidecar.py.
-install(FILES
-  tools/aot/triton_compile_sidecar.py
-  tools/aot/kernel_bundle.py
-  tools/aot/package_layout.py
-  tools/aot/license_inventory.py
-  tools/aot/flashinfer_runtime.py
-  tools/aot/flashinfer_globaltimer.py
-  tools/aot/flashinfer_jit_modules.py
-  tools/aot/kernel_specs.py
-  tools/aot/extract_python_kernels.py
-  tools/aot/triton_kernels.py
-  tools/aot/deep_gemm_kernels.py
-  tools/aot/humming_kernels.py
-  tools/aot/tilelang_kernels.py
-  tools/aot/cute_dsl_kernels.py
-  tools/aot/inductor_kernels.py
-  tools/aot/inductor_reference.py
-  DESTINATION share/qvac-grid/tools/aot)
-install(DIRECTORY "${QVAC_GRID_KERNEL_SPECS_DIR}/" DESTINATION share/qvac-grid/kernels/specs
-  FILES_MATCHING PATTERN "*.json")
-install(DIRECTORY kernels/build/python_kernels/
-  DESTINATION share/qvac-grid/kernels/build/python_kernels
-  FILES_MATCHING PATTERN "*.py")
+if(NOT QVAC_GRID_NATIVE_PACKAGES)
+  # The run-time compile sidecar and what it reads (kernel specs, first-party
+  # Python kernels), in the source layout the tools expect. An installed server
+  # finds it through QVAC_GRID_TRITON_COMPILE_SCRIPT=
+  # <prefix>/share/qvac-grid/tools/aot/triton_compile_sidecar.py.
+  install(FILES
+    tools/aot/triton_compile_sidecar.py
+    tools/aot/kernel_bundle.py
+    tools/aot/package_layout.py
+    tools/aot/license_inventory.py
+    tools/aot/flashinfer_runtime.py
+    tools/aot/flashinfer_globaltimer.py
+    tools/aot/flashinfer_jit_modules.py
+    tools/aot/kernel_specs.py
+    tools/aot/extract_python_kernels.py
+    tools/aot/triton_kernels.py
+    tools/aot/deep_gemm_kernels.py
+    tools/aot/humming_kernels.py
+    tools/aot/tilelang_kernels.py
+    tools/aot/cute_dsl_kernels.py
+    tools/aot/inductor_kernels.py
+    tools/aot/inductor_reference.py
+    DESTINATION share/qvac-grid/tools/aot)
+  install(DIRECTORY "${QVAC_GRID_KERNEL_SPECS_DIR}/" DESTINATION share/qvac-grid/kernels/specs
+    FILES_MATCHING PATTERN "*.json")
+  install(DIRECTORY kernels/build/python_kernels/
+    DESTINATION share/qvac-grid/kernels/build/python_kernels
+    FILES_MATCHING PATTERN "*.py")
+endif()
 install(FILES LICENSE NOTICE DESTINATION share/qvac-grid)
 install(FILES kernels/LICENSE_INVENTORY.md kernels/THIRD_PARTY_NOTICES.md
   DESTINATION share/qvac-grid/kernels)

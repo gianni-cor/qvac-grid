@@ -72,9 +72,12 @@ endfunction()
 
 set(common_ops "$ENV{QVAC_GRID_TEST_COMMON_OPS}")
 if(NOT common_ops)
+  package_kernel(native_common_ops "${qwen_pkg}" libqvac_grid_common_ops_sm90a.so)
   package_kernel(packaged_common_ops "${qwen_pkg}" libsgl_kernel_common_ops_sm90a.so)
   foreach(candidate
+      "${native_common_ops}"
       "${packaged_common_ops}"
+      "${QVAC_GRID_TEST_BUILD_DIR}/aot/sm90/libqvac_grid_common_ops_sm90a.so"
       "${QVAC_GRID_TEST_BUILD_DIR}/aot/sm90/libsgl_kernel_common_ops_sm90a.so")
     if(EXISTS "${candidate}")
       set(common_ops "${candidate}")

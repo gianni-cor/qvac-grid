@@ -1,3 +1,4 @@
+#include "qvac_grid/kernels/dispatcher_names.h"
 #include "qvac_grid/models/glm5_next/glm5_next_model.h"
 #include "qvac_grid/model_executor/speculative_cuda_graph_runner.h"
 #include "qvac_grid/models/glm5_next/glm5_next_tp_model_worker.h"
@@ -54,7 +55,7 @@ int main() {
     bindings.rotary_cache_reservation.speculative_drafts = width;
     const KernelArtifactRecord* fa3 = nullptr;
     for (const auto& a : package->manifest().artifacts())
-      if ((a.operation=="sgl_kernel_fwd" || a.operation=="sgl_fa3_fwd") &&
+      if (a.symbol==QVAC_GRID_FA3_OP("fwd") &&
           a.abi_kind=="c10_dispatcher") fa3=&a;
     if (!fa3) throw std::runtime_error("missing FA3 module");
     auto backend = make_glm5_next_attention_backend(config,pools,*kernels,*tuning,

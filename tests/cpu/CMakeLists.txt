@@ -78,6 +78,7 @@ foreach(pair IN ITEMS
   set_tests_properties(qvac_grid_${name} PROPERTIES LABELS "cpu;ci_fast" TIMEOUT 120
     ENVIRONMENT "PYTHONDONTWRITEBYTECODE=1")
 endforeach()
+set_tests_properties(qvac_grid_vendor_sglang PROPERTIES SKIP_RETURN_CODE 77)
 # kernel_bundle_test.py makes its scratch directories in $TMPDIR, never in the
 # system's: give it one in the build tree when CTest runs it directly.
 file(MAKE_DIRECTORY "${PROJECT_BINARY_DIR}/kernel_bundle_tmp")

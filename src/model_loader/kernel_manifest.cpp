@@ -96,19 +96,28 @@ KernelManifest KernelManifest::from_json(std::string_view contents) {
   const auto& root = root_value.object();
   const std::int64_t format_version = root.at("format_version").integer();
   if (format_version != 1 && format_version != 2 && format_version != 3 &&
-      format_version != 4) {
+      format_version != 4 && format_version != 5) {
     throw std::runtime_error("Unsupported kernel manifest format");
   }
   KernelManifest result;
   result.format_version_ = format_version;
   result.manifest_id_ = root.at("manifest_id").string();
   result.target_ = root.at("target").string();
-  result.upstream_commit_ = root.at("upstream_sglang_commit").string();
+  if (result.native_package()) {
+    if (required_string(root, "kernel_abi") != native_abi)
+      throw std::runtime_error("Unsupported Grid kernel ABI");
+    // Opaque origin of the package's recorded model data, not a runtime pin.
+    result.upstream_commit_ = required_string(root, "data_revision");
+  } else {
+    result.upstream_commit_ = root.at("upstream_sglang_commit").string();
+  }
   result.architectures_ = string_array(root, "architectures");
   // A package whose Triton kernels are compiled at run time ships no Triton
   // cubins (docs/ARCHITECTURE.md, Triton kernels).
   if (const auto runtime = root.find("triton_runtime_compile"); runtime != root.end())
     result.triton_runtime_compile_ = runtime->second.boolean();
+  if (result.native_package() && !result.triton_runtime_compile_)
+    throw std::runtime_error("Native packages must declare triton_runtime_compile");
   // One package per SASS target ("sm<major><minor>"); whether it matches the
   // GPU is checked when the package's kernels are opened on a device.
   const bool supported_target =
@@ -116,7 +125,7 @@ KernelManifest KernelManifest::from_json(std::string_view contents) {
       std::all_of(result.target_.begin() + 2, result.target_.end(),
                   [](unsigned char c) { return std::isdigit(c) != 0; });
   if (result.manifest_id_.empty() || !supported_target ||
-      result.upstream_commit_ != kPinnedCommit ||
+      (!result.native_package() && result.upstream_commit_ != kPinnedCommit) ||
       result.architectures_.empty()) {
     throw std::runtime_error("Kernel manifest is not compatible with the pinned runtime");
   }
@@ -282,7 +291,10 @@ KernelManifest::resolve_exact(const KernelSelection& selection) const {
     selectors.erase("tp_independent");
     auto requested = selection.selectors;
     requested.erase("tp_independent");
-    if (artifact.operation != selection.operation ||
+    const bool same_operation = native_package() && artifact.abi_kind == "tvm_ffi_safe_call"
+        ? same_sgl_kernel_jit_module(artifact.operation, selection.operation)
+        : artifact.operation == selection.operation;
+    if (!same_operation ||
         artifact.architecture != selection.architecture ||
         artifact.sm_target != selection.sm_target ||
         artifact.dtype != selection.dtype ||
@@ -396,11 +408,10 @@ void KernelManifest::validate_production_abi() const {
             "C10 dispatcher record is not a shared object: " + artifact.file);
       }
       for (const auto& entrypoint : artifact.entrypoints) {
-        // The operator namespaces packaged as C10 libraries: sgl-kernel, the
-        // separate FA3 wheel, and FlashMLA's `_C_legacy`.
-        if (!entrypoint.starts_with("sgl_kernel::") &&
-            !entrypoint.starts_with("sgl_fa3::") &&
-            !entrypoint.starts_with("flash_mla_legacy::")) {
+        const bool registered = native_package()
+            ? entrypoint.starts_with("qvac_grid::") || entrypoint.starts_with("qvac_grid_fa3::")
+            : entrypoint.starts_with("sgl_kernel::") || entrypoint.starts_with("sgl_fa3::");
+        if (!registered && !entrypoint.starts_with("flash_mla_legacy::")) {
           throw std::runtime_error(
               "C10 dispatcher record contains an unqualified operator: " +
               artifact.file);

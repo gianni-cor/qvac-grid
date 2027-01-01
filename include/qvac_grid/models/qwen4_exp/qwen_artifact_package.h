@@ -9,6 +9,7 @@
 #include <string_view>
 #include <vector>
 
+#include "qvac_grid/kernels/dispatcher_names.h"
 #include "qvac_grid/model_loader/kernel_manifest.h"
 #include "qvac_grid/utils/process_environment.h"
 #include "qvac_grid/models/qwen4_exp/qwen_decoder_layer.h"
@@ -188,9 +189,17 @@ resolve_qwen_artifact_package(const std::filesystem::path &artifact_root,
   result.registry = find_registry(std::filesystem::absolute(artifact_root),
                                   result.target_directory);
 
-  // Built from the sgl-kernel sources (kernels/build/common_ops).
-  result.artifacts.common_ops = required_artifact(
-      manifest, result.target_directory, "libsgl_kernel_common_ops_sm90a.so");
+  for (const auto &record : manifest.artifacts()) {
+    if (record.abi_kind != "c10_dispatcher" ||
+        std::find(record.entrypoints.begin(), record.entrypoints.end(),
+                  QVAC_GRID_COMMON_OP("rmsnorm")) == record.entrypoints.end())
+      continue;
+    if (!result.artifacts.common_ops.empty())
+      throw std::runtime_error("ambiguous Qwen common_ops library");
+    result.artifacts.common_ops = required_artifact(manifest, result.target_directory, record.file);
+  }
+  if (result.artifacts.common_ops.empty())
+    throw std::runtime_error("Qwen package is missing " QVAC_GRID_COMMON_OP("rmsnorm"));
   result.artifacts.qsa_indexer_module = required_artifact(
       manifest, result.target_directory,
       "libqvac_grid_qsa_indexer_bf16_h128_neox_sm90a.so");

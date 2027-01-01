@@ -97,6 +97,8 @@ struct PackageDataFile {
 class KernelManifest final {
  public:
   // Exact dependency-profile identity of this build, never an allow-list.
+  static constexpr std::string_view native_abi = "qvac_grid.cuda.v1";
+  [[nodiscard]] bool native_package() const noexcept { return format_version_ == 5; }
   [[nodiscard]] static std::string_view runtime_sglang_commit() noexcept;
   [[nodiscard]] static KernelManifest from_json(std::string_view contents);
   [[nodiscard]] static KernelManifest from_file(

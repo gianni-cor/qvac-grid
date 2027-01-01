@@ -1,3 +1,4 @@
+#include "qvac_grid/kernels/dispatcher_names.h"
 #include "qvac_grid/mem_cache/hicache_attachment.h"
 #include "qvac_grid/mem_cache/host_allocator.h"
 #include "qvac_grid/mem_cache/hybrid_prefix_cache.h"
@@ -371,9 +372,9 @@ void cpu() {
 }
 
 void mla_gpu(const std::shared_ptr<PackageKernels>& kernels) {
-  for (const auto* op : {"sgl_kernel::transfer_kv_direct",
-                        "sgl_kernel::transfer_kv_per_layer_direct_pf_lf",
-                        "sgl_kernel::transfer_kv_all_layer_direct_lf_pf"})
+  for (const auto* op : {QVAC_GRID_COMMON_OP("transfer_kv_direct"),
+                        QVAC_GRID_COMMON_OP("transfer_kv_per_layer_direct_pf_lf"),
+                        QVAC_GRID_COMMON_OP("transfer_kv_all_layer_direct_lf_pf")})
     kernels->require_c10_operator(op);
   const at::Device device(at::kCUDA, 0);
   int cycles = 0;

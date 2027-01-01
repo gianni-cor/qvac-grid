@@ -16,7 +16,13 @@ set(QVAC_GRID_KERNEL_COMPILE_THREADS 8 CACHE STRING "nvcc --threads value")
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/../../../cmake/QvacGridDependencies.cmake")
 qvac_grid_fetch_cutlass("${QVAC_GRID_DEP_CUTLASS_VERSION}" "${QVAC_GRID_DEP_CUTLASS_SHA256}" cutlass_SOURCE_DIR)
-qvac_grid_fetch_sglang(SGLANG_ROOT)
+if(QVAC_GRID_NATIVE_PACKAGES)
+  set(SGLANG_ROOT "${QVAC_GRID_KERNEL_SOURCE_ROOT}")
+  set(K "${QVAC_GRID_KERNEL_SOURCE_ROOT}/aot")
+else()
+  qvac_grid_fetch_sglang(SGLANG_ROOT)
+  set(K "${SGLANG_ROOT}/python/sglang/kernels/aot")
+endif()
 qvac_grid_fetch_flashinfer_src(FI)
 
 # Two variants of one source list: fast math with sm_90 + sm_90a for H100,
@@ -37,11 +43,15 @@ else()
   message(FATAL_ERROR "sgl-kernel common_ops has no variant for sm_${QVAC_GRID_CUDA_ARCH}")
 endif()
 
-set(K "${SGLANG_ROOT}/python/sglang/kernels/aot")
-if(EXISTS "${SGLANG_ROOT}/SHA256SUMS" AND EXISTS "${SGLANG_ROOT}/common_ops.txt")
+if(QVAC_GRID_NATIVE_PACKAGES OR EXISTS "${SGLANG_ROOT}/common_ops.txt")
   # Generated together with the reduced common_extension.cc registration.
   file(STRINGS "${SGLANG_ROOT}/common_ops.txt" QVAC_GRID_KERNEL_SOURCES)
   list(TRANSFORM QVAC_GRID_KERNEL_SOURCES PREPEND "${K}/csrc/")
+  if(QVAC_GRID_NATIVE_PACKAGES)
+    list(REMOVE_ITEM QVAC_GRID_KERNEL_SOURCES "${K}/csrc/common_extension.cc")
+    qvac_grid_register_dispatcher("${K}/csrc/common_extension.cc" sgl_kernel qvac_grid registration)
+    list(APPEND QVAC_GRID_KERNEL_SOURCES "${registration}")
+  endif()
   list(APPEND QVAC_GRID_KERNEL_SOURCES "${FI}/csrc/norm.cu")
 else()
   # Full source overrides still have upstream's complete registration.
@@ -152,7 +162,7 @@ if(QVAC_GRID_NVCC_RANDOM_SEED)
   list(APPEND QVAC_GRID_KERNEL_CUDA_FLAGS_RECORDED "--frandom-seed=<source path>")
 endif()
 qvac_grid_seed_sources(SOURCES ${QVAC_GRID_KERNEL_SOURCES}
-  PREFIXES "${SGLANG_ROOT}=sglang" "${FI}=flashinfer")
+  PREFIXES "${SGLANG_ROOT}=sglang" "${CMAKE_CURRENT_BINARY_DIR}=registration" "${FI}=flashinfer")
 target_include_directories(sgl_kernel_common_ops PRIVATE
   "${K}/include"
   "${K}/csrc"
@@ -191,8 +201,12 @@ target_link_options(sgl_kernel_common_ops PRIVATE "LINKER:--strip-all")
 target_link_libraries(sgl_kernel_common_ops PRIVATE
   ${TORCH_LIBRARIES} c10 CUDA::cuda_driver
   "${QVAC_GRID_cublas_LIBRARY}" "${QVAC_GRID_cublasLt_LIBRARY}")
+set(common_name "sgl_kernel_common_ops")
+if(QVAC_GRID_NATIVE_PACKAGES)
+  set(common_name "qvac_grid_common_ops")
+endif()
 set_target_properties(sgl_kernel_common_ops PROPERTIES
-  OUTPUT_NAME "sgl_kernel_common_ops_sm${QVAC_GRID_CUDA_ARCH}"
+  OUTPUT_NAME "${common_name}_sm${QVAC_GRID_CUDA_ARCH}"
   LIBRARY_OUTPUT_DIRECTORY "${QVAC_GRID_AOT_OUTPUT_DIR}"
   SKIP_BUILD_RPATH ON)
 
@@ -201,6 +215,9 @@ set_target_properties(sgl_kernel_common_ops PROPERTIES
 # version or commit).
 qvac_grid_tree_digest(QVAC_GRID_KERNEL_SOURCES_SHA256 "${SGLANG_ROOT}/.."
   "${K}/include" "${K}/csrc" "${FI}/include" "${FI}/csrc")
+if(QVAC_GRID_NATIVE_PACKAGES)
+  string(SHA256 QVAC_GRID_KERNEL_SOURCES_SHA256 "${QVAC_GRID_KERNEL_SOURCES_SHA256}:${QVAC_GRID_REGISTRATION_DIGEST}")
+endif()
 list(JOIN QVAC_GRID_KERNEL_CUDA_FLAGS_RECORDED " " QVAC_GRID_KERNEL_CUDA_FLAGS_TEXT)
 file(GENERATE
   OUTPUT "${QVAC_GRID_AOT_OUTPUT_DIR}/$<TARGET_FILE_NAME:sgl_kernel_common_ops>.provenance.json"
@@ -210,7 +227,7 @@ file(GENERATE
   \"cuda_compiler\": \"${CMAKE_CUDA_COMPILER_ID} ${CMAKE_CUDA_COMPILER_VERSION}\",
   \"cxx_compiler\": \"${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}\",
   \"dependencies\": {
-    \"sglang\": \"${QVAC_GRID_DEP_SGLANG_COMMIT}\",
+    \"${QVAC_GRID_KERNEL_ID_KEY}\": \"${QVAC_GRID_KERNEL_ID}\",
     \"flashinfer_source\": \"${QVAC_GRID_DEP_FLASHINFER_SRC_COMMIT}\",
     \"libtorch\": \"${Torch_VERSION}\",
     \"cuda_toolkit\": \"${CUDAToolkit_VERSION}\",

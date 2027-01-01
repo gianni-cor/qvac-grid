@@ -1,12 +1,16 @@
 #include "qvac_grid/kernels/boxed_operator.h"
+#include "qvac_grid/kernels/dispatcher_names.h"
 #include "qvac_grid/kernels/flash_attention_ops.h"
 #include <torch/library.h>
 #include <iostream>
 
-// Only the sgl_fa3 namespace is registered: construction must not require
-// common_ops' removed sgl_kernel:: FA3 operators, and a package recording them
-// is rejected. The GPU numerical test exercises the real wheel.
+// Register only FA3. An operator with the same name in common_ops must
+// never satisfy the FA3 contract.
+#ifdef QVAC_GRID_NATIVE_PACKAGES
+TORCH_LIBRARY(qvac_grid_fa3, m) {
+#else
 TORCH_LIBRARY(sgl_fa3, m) {
+#endif
   m.def("fwd(Tensor q) -> Tensor");
   m.def("get_scheduler_metadata(Tensor q) -> Tensor");
 }
@@ -19,11 +23,18 @@ TORCH_LIBRARY(qvac_grid_abi_test, m) {
 int main() {
   try {
     qvac_grid::FlashAttentionOps fa3(std::unique_ptr<qvac_grid::AotLibrary>{});
-    for (const std::string name : {"sgl_kernel", "sgl_fa3"}) {
+    for (const std::string name : {QVAC_GRID_COMMON_NAMESPACE, QVAC_GRID_FA3_NAMESPACE}) {
+#ifdef QVAC_GRID_NATIVE_PACKAGES
+      const std::string record = R"({"format_version":5,"manifest_id":"abi-test","target":"sm90",
+        "architectures":["Test"],"kernel_abi":"qvac_grid.cuda.v1","data_revision":"test",
+        "triton_runtime_compile":true,"kernels":[{
+        "instantiation_arguments":[],"threads_per_block":0,"cluster_size":1,)"
+#else
       const std::string record = R"({"format_version":3,"manifest_id":"abi-test","target":"sm90",
         "architectures":["Test"],"upstream_sglang_commit":")" +
-        std::string(qvac_grid::KernelManifest::runtime_sglang_commit()) + R"(","kernels":[{
-        "file":"test.so","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        std::string(qvac_grid::KernelManifest::runtime_sglang_commit()) + R"(","kernels":[{)"
+#endif
+        R"("file":"test.so","sha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         "bytes":1,"semantic_operation":")" + name + R"(_fwd","architecture":"Test","sm_target":"sm90",
         "dtype":"any","tensor_parallel_size":1,"forward_mode":"any","abi_kind":"c10_dispatcher",
         "argument_layout":["c10_schema"],"grid_rule":"module_managed","block_rule":"module_managed",
@@ -44,11 +55,11 @@ int main() {
       if (!invalid_abi) throw std::runtime_error("unqualified dispatcher ABI accepted");
       qvac_grid::KernelSelection selection;
       selection.architecture = "Test"; selection.sm_target = "sm90"; selection.tensor_parallel_size = 1;
-      if (name == "sgl_kernel") {
+      if (name == QVAC_GRID_COMMON_NAMESPACE) {
         bool rejected = false;
         try { (void)qvac_grid::resolve_fa3_artifact(manifest, selection); }
         catch (const std::invalid_argument&) { rejected = true; }
-        if (!rejected) throw std::runtime_error("sgl_kernel:: FA3 exports accepted");
+        if (!rejected) throw std::runtime_error("common_ops FA3 exports accepted");
         continue;
       }
       if (qvac_grid::resolve_fa3_artifact(manifest, selection).operation != name + "_fwd")
@@ -73,6 +84,6 @@ int main() {
     try { qvac_grid::append_boxed_defaults(lookup("qvac_grid_abi_test::required"), args); }
     catch (const std::runtime_error&) { rejected = true; }
     if (!rejected) throw std::runtime_error("required ABI extension accepted");
-    std::cout << "sgl_fa3 namespace and boxed ABI defaults pass\n";
+    std::cout << QVAC_GRID_FA3_NAMESPACE " namespace and boxed ABI defaults pass\n";
   } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }
 }

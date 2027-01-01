@@ -150,6 +150,24 @@ The build rejects a missing implementation. At startup the linked target and
 the package target must both match the device. The default build keeps its
 compile sidecar.
 
+Native MoE builds with `QVAC_GRID_NATIVE_PACKAGES` use the
+`qvac_grid.cuda.v1` ABI. The [importer](../tools/aot/native_package.py)
+converts the shared registry and package templates at build time. The v2
+registry identifies architectures and supported manifests. The v5 manifest
+uses the ABI for runtime compatibility and records `data_revision` for
+model policy tables that verify their own origin. Registry and package
+formats must match. Legacy packages retain their upstream revision checks.
+
+The common and FA3 libraries register their Torch schemas under
+`qvac_grid::` and `qvac_grid_fa3::`. CMake generates the registration units
+without modifying the licensed source files. FlashMLA keeps its own namespace.
+TVM-FFI calls use the same exported functions, with bare module names in the
+manifest. The target's `custom_all_reduce_v2.json` supplies the recorded
+collective dispatch table. The packager verifies its bytes against each
+template and checks the dispatcher build receipts before copying binaries.
+The native installation omits the compile sidecar. The shared recipe metadata
+and `triton_runtime_compile` declaration remain in the manifest.
+
 The [model profiles](../kernels/specs/README.md#experimental-native-cuda)
 describe supported shapes and tuning for each operator. The generator combines
 them into one registry per target. Each target has architecture defaults in

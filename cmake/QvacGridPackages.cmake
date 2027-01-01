@@ -31,18 +31,27 @@ if(QVAC_GRID_BUILD_AOT_KERNELS)
     return()
   endif()
   find_package(Python3 COMPONENTS Interpreter REQUIRED)
+  if(QVAC_GRID_NATIVE_PACKAGES)
+    set(package_args --native-specs "${native_specs}")
+  else()
+    set(package_args --sglang-source "${QVAC_GRID_SGLANG_SOURCE_DIR}"
+                     --upstream-revision "${QVAC_GRID_DEP_SGLANG_COMMIT}")
+  endif()
   add_custom_target(qvac_grid_packages ALL
     COMMAND "${Python3_EXECUTABLE}"
       "${QVAC_GRID_REPO_ROOT}/tools/aot/build_package.py"
       --template "${QVAC_GRID_PACKAGE_TEMPLATE_DIR}"
       --built "${QVAC_GRID_AOT_OUTPUT_DIR}"
       --output "${QVAC_GRID_PACKAGE_OUTPUT_DIR}"
-      --sglang-source "${QVAC_GRID_SGLANG_SOURCE_DIR}"
-      --upstream-revision "${QVAC_GRID_DEP_SGLANG_COMMIT}"
+      ${package_args}
     COMMENT "Building kernel packages into ${QVAC_GRID_PACKAGE_OUTPUT_DIR}"
     VERBATIM)
   add_dependencies(qvac_grid_packages artifacts)
 
+  # Native output has its own ABI and must never overwrite legacy templates.
+  if(QVAC_GRID_NATIVE_PACKAGES)
+    return()
+  endif()
   # Records this build's hashes as the validated ones in the templates
   # (kernel records and generated data files; no binaries are copied) and
   # regenerates kernels/LICENSE_INVENTORY.md. Run explicitly, after validating

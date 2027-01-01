@@ -1,3 +1,4 @@
+#include "qvac_grid/kernels/dispatcher_names.h"
 #include "qvac_grid/models/deepseek_v41/deepseek_v41_vision.h"
 #include "qvac_grid/models/deepseek_v41/deepseek_v41_weight_mapping.h"
 #include "qvac_grid/models/deepseek_v41/deepseek_v41_multimodal.h"
@@ -59,7 +60,7 @@ int main(int argc,char** argv) {
     const auto& package=*shared;
     const KernelArtifactRecord* record=nullptr;
     for(const auto& item:package.manifest().artifacts())
-      if(item.operation=="sgl_kernel_fwd" && item.abi_kind=="c10_dispatcher") {
+      if(item.symbol==QVAC_GRID_FA3_OP("fwd") && item.abi_kind=="c10_dispatcher") {
         if(record)throw std::runtime_error("ambiguous vision FA package");record=&item;
       }
     if(!record)throw std::runtime_error("missing vision FA package");

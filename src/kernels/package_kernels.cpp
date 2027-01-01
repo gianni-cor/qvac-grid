@@ -43,6 +43,13 @@ PackageKernels::PackageKernels(std::shared_ptr<const AotKernelPackage> package,
                                int device_index)
     : package_(std::move(package)), device_index_(device_index) {
   if (!package_) throw std::invalid_argument("PackageKernels needs a package");
+#ifdef QVAC_GRID_NATIVE_PACKAGES
+  if (!manifest().native_package())
+    throw std::runtime_error("Grid native CUDA requires a native v5 package. Rebuild the kernel packages.");
+#else
+  if (manifest().native_package())
+    throw std::runtime_error("Grid native v5 packages require QVAC_GRID_NATIVE_PACKAGES");
+#endif
   // Packaged modules hold SASS for exactly one architecture.
   cudaDeviceProp properties{};
   if (const cudaError_t status = cudaGetDeviceProperties(&properties, device_index_);
@@ -160,6 +167,9 @@ cudaStream_t PackageKernels::current_stream() const {
 
 const KernelArtifactRecord& PackageKernels::module_record(
     std::string_view operation) const {
+  constexpr std::string_view prefix = "sgl_kernel_jit_";
+  if (manifest().native_package() && operation.starts_with(prefix))
+    operation.remove_prefix(prefix.size());
   for (const auto& artifact : package_->manifest().artifacts()) {
     if (artifact.abi_kind == "tvm_ffi_safe_call" && artifact.operation == operation)
       return artifact;

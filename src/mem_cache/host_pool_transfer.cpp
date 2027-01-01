@@ -1,5 +1,6 @@
 // Host pool transfer paths (MHA, MLA, DSA, Mamba). Direct operators and
 // recurrent kernel callbacks are resolved before attachment.
+#include "qvac_grid/kernels/dispatcher_names.h"
 #include "qvac_grid/mem_cache/host_pool_transfer.h"
 #include <ATen/core/dispatch/Dispatcher.h>
 #include <c10/cuda/CUDAGuard.h>
@@ -13,11 +14,11 @@ using Tensors = std::vector<at::Tensor>;
 
 struct DirectOps {
   c10::OperatorHandle same = c10::Dispatcher::singleton().findSchemaOrThrow(
-      "sgl_kernel::transfer_kv_direct", "");
+      QVAC_GRID_COMMON_OP("transfer_kv_direct"), "");
   c10::OperatorHandle load = c10::Dispatcher::singleton().findSchemaOrThrow(
-      "sgl_kernel::transfer_kv_per_layer_direct_pf_lf", "");
+      QVAC_GRID_COMMON_OP("transfer_kv_per_layer_direct_pf_lf"), "");
   c10::OperatorHandle backup = c10::Dispatcher::singleton().findSchemaOrThrow(
-      "sgl_kernel::transfer_kv_all_layer_direct_lf_pf", "");
+      QVAC_GRID_COMMON_OP("transfer_kv_all_layer_direct_lf_pf"), "");
 
   void copy(const c10::OperatorHandle& op, const Tensors& src, const Tensors& dst,
             const at::Tensor& si, const at::Tensor& di, std::int64_t page,
@@ -64,13 +65,13 @@ struct MLAOps {
   c10::OperatorHandle per_layer, load, backup;
   explicit MLAOps(const std::string& layout)
       : per_layer(c10::Dispatcher::singleton().findSchemaOrThrow(
-            "sgl_kernel::transfer_kv_per_layer_mla", "")),
+            QVAC_GRID_COMMON_OP("transfer_kv_per_layer_mla"), "")),
         load(c10::Dispatcher::singleton().findSchemaOrThrow(
-            layout == "layer_first" ? "sgl_kernel::transfer_kv_per_layer_mla" :
-                                      "sgl_kernel::transfer_kv_per_layer_mla_pf_lf", "")),
+            layout == "layer_first" ? QVAC_GRID_COMMON_OP("transfer_kv_per_layer_mla") :
+                                      QVAC_GRID_COMMON_OP("transfer_kv_per_layer_mla_pf_lf"), "")),
         backup(c10::Dispatcher::singleton().findSchemaOrThrow(
-            layout == "layer_first" ? "sgl_kernel::transfer_kv_all_layer_mla" :
-                                      "sgl_kernel::transfer_kv_all_layer_mla_lf_pf", "")) {}
+            layout == "layer_first" ? QVAC_GRID_COMMON_OP("transfer_kv_all_layer_mla") :
+                                      QVAC_GRID_COMMON_OP("transfer_kv_all_layer_mla_lf_pf"), "")) {}
   static void call(const c10::OperatorHandle& op, std::vector<c10::IValue> args) {
     // The kernel's default CUDA launch quotas, not model geometry.
     args.emplace_back(std::int64_t{2});
@@ -353,10 +354,10 @@ struct MHAOps {
   c10::OperatorHandle load, backup;
   explicit MHAOps(const std::string& layout)
       : load(c10::Dispatcher::singleton().findSchemaOrThrow(
-          ("sgl_kernel::transfer_kv_per_layer" +
+          (QVAC_GRID_COMMON_OP("transfer_kv_per_layer") +
            std::string(layout == "layer_first" ? "" : layout == "page_first" ? "_pf_lf" : "_ph_lf")).c_str(), "")),
         backup(c10::Dispatcher::singleton().findSchemaOrThrow(
-          ("sgl_kernel::transfer_kv_all_layer" +
+          (QVAC_GRID_COMMON_OP("transfer_kv_all_layer") +
            std::string(layout == "layer_first" ? "" : layout == "page_first" ? "_lf_pf" : "_lf_ph")).c_str(), "")) {}
   void call(bool to_device, std::vector<c10::IValue> args) const {
     // The kvcacheio kernels' default CUDA launch quotas.

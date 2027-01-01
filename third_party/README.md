@@ -1,12 +1,20 @@
 # SGLang source subset
 
-Production builds and the compile sidecar use [sglang/](sglang/) from this
+Legacy package builds and the compile sidecar use [sglang/](sglang/) from this
 checkout. The first line of [SHA256SUMS](sglang/SHA256SUMS) records the
 [upstream project](https://github.com/sgl-project/sglang) and revision.
 CMake checks that revision against `QVAC_GRID_DEP_SGLANG_COMMIT` and
 verifies the selected files before use. The normal build does not download
 the SGLang archive. FlashMLA, sgl-flash-attn, FlashInfer, CUTLASS and the
 Python wheels still have separate installation or download steps.
+
+The [native MoE build](../docs/BUILD.md#experimental-native-moe-build-for-h100)
+can use a standalone export of the C++ and CUDA subset. The export includes
+the licenses, third-party notices and source inventory. It excludes Python
+modules. After updating the vendored inputs, review the exported files and
+update `kernels/native/sources.sha256` with the SHA-256 of the resulting
+`sources.json`. Check the recorded collective dispatch table against the
+updated generator before changing its package record.
 
 ## Contents and changes
 

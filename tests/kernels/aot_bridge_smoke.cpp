@@ -1,3 +1,4 @@
+#include "qvac_grid/kernels/dispatcher_names.h"
 #include <ATen/ATen.h>
 #include <ATen/core/dispatch/Dispatcher.h>
 #include <c10/core/Device.h>
@@ -32,18 +33,18 @@ bool process_maps_python_runtime() {
 int main(int argc, char** argv) {
   try {
     if (argc != 2) {
-      std::cerr << "usage: " << argv[0] << " /path/to/libsgl_kernel_common_ops_sm90a.so\n";
+      std::cerr << "usage: " << argv[0] << " COMMON_OPS_LIBRARY\n";
       return 2;
     }
 
     qvac_grid::AotOps qvac_grid_ops(argv[1]);
     // MHAOps resolves these by layout, outside the package's static entry points.
-    for (const char* name : {"sgl_kernel::transfer_kv_per_layer",
-                             "sgl_kernel::transfer_kv_per_layer_pf_lf",
-                             "sgl_kernel::transfer_kv_per_layer_ph_lf",
-                             "sgl_kernel::transfer_kv_all_layer",
-                             "sgl_kernel::transfer_kv_all_layer_lf_pf",
-                             "sgl_kernel::transfer_kv_all_layer_lf_ph"}) {
+    for (const char* name : {QVAC_GRID_COMMON_OP("transfer_kv_per_layer"),
+                             QVAC_GRID_COMMON_OP("transfer_kv_per_layer_pf_lf"),
+                             QVAC_GRID_COMMON_OP("transfer_kv_per_layer_ph_lf"),
+                             QVAC_GRID_COMMON_OP("transfer_kv_all_layer"),
+                             QVAC_GRID_COMMON_OP("transfer_kv_all_layer_lf_pf"),
+                             QVAC_GRID_COMMON_OP("transfer_kv_all_layer_lf_ph")}) {
       (void)c10::Dispatcher::singleton().findSchemaOrThrow(name, "");
     }
 
@@ -125,9 +126,9 @@ int main(int argc, char** argv) {
 
     const bool python_runtime_mapped = process_maps_python_runtime();
 
-    std::cout << "backend=libtorch+sgl_kernel_aot\n"
+    std::cout << "backend=libtorch+" QVAC_GRID_COMMON_NAMESPACE "_aot\n"
               << "device=" << input.device() << "\n"
-              << "operator=sgl_kernel::rmsnorm\n"
+              << "operator=" QVAC_GRID_COMMON_OP("rmsnorm") "\n"
               << "shape=" << rows << "x" << width << "\n"
               << "max_abs_error=" << max_abs_error << "\n"
               << "rmsnorm_matches_reference=" << (matches ? "true" : "false") << "\n"

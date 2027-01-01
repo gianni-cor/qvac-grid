@@ -1,4 +1,5 @@
 #ifdef QVAC_GRID_NATIVE_MOE_CUDA
+#include "qvac_grid/kernels/dispatcher_names.h"
 #include "qvac_grid/kernels/native_moe.h"
 #include "native_shapes.h"
 #endif
@@ -233,18 +234,18 @@ void Mxfp4HummingMoEMethod::create_weights(FusedMoE& layer) {
   for (const auto& artifact : kernels_->manifest().artifacts())
     if (artifact.abi_kind == "c10_dispatcher")
       for (const auto& entry : artifact.entrypoints)
-        if (entry == "sgl_kernel::moe_align_block_size") record = &artifact;
+        if (entry == QVAC_GRID_COMMON_OP("moe_align_block_size")) record = &artifact;
   if (!record)
-    throw std::invalid_argument("Humming MoE: the package has no sgl_kernel::moe_align_block_size");
+    throw std::invalid_argument("Humming MoE: the package has no " QVAC_GRID_COMMON_NAMESPACE "::moe_align_block_size");
   c10_library_ = std::shared_ptr<AotLibrary>(kernels_->package()->load_c10_dispatcher(*record));
-  align_op_ = c10::Dispatcher::singleton().findSchemaOrThrow("sgl_kernel::moe_align_block_size", "");
-  // Gated SiLU without a clamp runs sgl_kernel::silu_and_mul from the same
+  align_op_ = c10::Dispatcher::singleton().findSchemaOrThrow(QVAC_GRID_COMMON_OP("moe_align_block_size"), "");
+  // Gated SiLU without a clamp runs silu_and_mul from the same
   // operator library.
   if (c.activation == "silu" && !c.swiglu_limit) {
     if (std::find(record->entrypoints.begin(), record->entrypoints.end(),
-                  "sgl_kernel::silu_and_mul") == record->entrypoints.end())
-      throw std::invalid_argument("Humming MoE: the package has no sgl_kernel::silu_and_mul for unclamped SiLU");
-    silu_and_mul_op_ = c10::Dispatcher::singleton().findSchemaOrThrow("sgl_kernel::silu_and_mul", "");
+                  QVAC_GRID_COMMON_OP("silu_and_mul")) == record->entrypoints.end())
+      throw std::invalid_argument("Humming MoE: the package has no " QVAC_GRID_COMMON_NAMESPACE "::silu_and_mul for unclamped SiLU");
+    silu_and_mul_op_ = c10::Dispatcher::singleton().findSchemaOrThrow(QVAC_GRID_COMMON_OP("silu_and_mul"), "");
   }
 }
 
@@ -457,7 +458,7 @@ Mxfp4HummingMoEMethod::Alignment Mxfp4HummingMoEMethod::align(const at::Tensor& 
 
 void Mxfp4HummingMoEMethod::activation(const at::Tensor& gate_up, at::Tensor& output,
                                       const at::Tensor& live_rows) const {
-  // Unclamped SiLU: sgl_kernel::silu_and_mul over the logical gate/up
+  // Unclamped SiLU: silu_and_mul over the logical gate/up
   // columns.
   if (silu_and_mul_op_) {
     const auto width = 2 * output.size(-1);

@@ -1,9 +1,8 @@
 # The n-gram CPU corpus is native C++, compiled once at build time. Do not
 # compile its Python/TVM-FFI binding or copy/reimplement the trie and suffix
 # automaton.
-qvac_grid_fetch_sglang(QVAC_GRID_NGRAM_SGLANG_SOURCE_DIR)
 set(QVAC_GRID_NGRAM_SOURCE_DIR
-  "${QVAC_GRID_NGRAM_SGLANG_SOURCE_DIR}/python/sglang/kernels/jit/csrc/ngram_corpus")
+  "${QVAC_GRID_JIT_KERNEL_ROOT}/csrc/ngram_corpus")
 file(READ "${PROJECT_SOURCE_DIR}/kernels/specs/ngram_corpus_sources.json" ngram_spec)
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS
   "${PROJECT_SOURCE_DIR}/kernels/specs/ngram_corpus_sources.json")

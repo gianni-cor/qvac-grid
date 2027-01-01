@@ -9,12 +9,22 @@
 # Requires: QVAC_GRID_NVCC_EXECUTABLE, QVAC_GRID_TVM_FFI_INCLUDE_DIR, QVAC_GRID_TVM_FFI_ROOT,
 # QVAC_GRID_CUDART_LIBRARY, QVAC_GRID_CUDA_ARCH(_NUMBER), QVAC_GRID_JIT_CUDA_ARCH, QVAC_GRID_ARCH_TAG,
 # QVAC_GRID_ARTIFACT_TARGET, QVAC_GRID_KERNELS_DIR (specs), QVAC_GRID_AOT_OUTPUT_DIR,
-# QVAC_GRID_SGLANG_SOURCE_DIR and QVAC_GRID_JIT_KERNEL_ROOT (qvac_grid_fetch_sglang).
+# QVAC_GRID_KERNEL_SOURCE_ROOT and QVAC_GRID_JIT_KERNEL_ROOT.
 
 include("${CMAKE_CURRENT_LIST_DIR}/QvacGridTvmFfiFlags.cmake")
 set(QVAC_GRID_TVM_FFI_SPEC "${QVAC_GRID_KERNEL_SPECS_DIR}/tvm_ffi_modules.json")
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${QVAC_GRID_TVM_FFI_SPEC}")
 file(READ "${QVAC_GRID_TVM_FFI_SPEC}" QVAC_GRID_TVM_FFI_SPEC_TEXT)
+
+if(QVAC_GRID_NATIVE_PACKAGES)
+  set(source_base "${QVAC_GRID_KERNEL_SOURCE_ROOT}")
+  set(source_label "native-sources")
+  set(source_prefix "")
+else()
+  set(source_base "${QVAC_GRID_SGLANG_SOURCE_DIR}")
+  set(source_label "sglang")
+  set(source_prefix "python/sglang/kernels/")
+endif()
 
 # Digest of the kernel tree the modules compile from; recorded in provenance.
 file(GLOB_RECURSE QVAC_GRID_JIT_TREE_FILES
@@ -23,7 +33,7 @@ list(SORT QVAC_GRID_JIT_TREE_FILES)
 set(QVAC_GRID_JIT_TREE_LISTING "")
 foreach(file IN LISTS QVAC_GRID_JIT_TREE_FILES)
   file(SHA256 "${file}" digest)
-  file(RELATIVE_PATH rel "${QVAC_GRID_SGLANG_SOURCE_DIR}" "${file}")
+  file(RELATIVE_PATH rel "${source_base}" "${file}")
   string(APPEND QVAC_GRID_JIT_TREE_LISTING "${rel}:${digest}\n")
 endforeach()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${QVAC_GRID_JIT_TREE_FILES})
@@ -35,7 +45,7 @@ set(QVAC_GRID_TVM_FFI_CUDA_FLAGS
   -DSGL_CUDA_ARCH=${QVAC_GRID_CUDA_ARCH_NUMBER}
   -std=c++20 -O3 --expt-relaxed-constexpr
   -Xcompiler=-fPIC
-  "-Xcompiler=-ffile-prefix-map=${QVAC_GRID_SGLANG_SOURCE_DIR}=sglang"
+  "-Xcompiler=-ffile-prefix-map=${source_base}=${source_label}"
   "-Xcompiler=-ffile-prefix-map=${CMAKE_CURRENT_BINARY_DIR}=build")
 qvac_grid_check_nvcc_random_seed("${QVAC_GRID_NVCC_EXECUTABLE}")
 execute_process(COMMAND "${QVAC_GRID_NVCC_EXECUTABLE}" --version
@@ -79,8 +89,8 @@ foreach(index RANGE ${QVAC_GRID_TVM_FFI_LAST})
     # reuse its device helpers; the tree digest below covers those sources.
     set(pinned_source_include "-I${QVAC_GRID_JIT_KERNEL_ROOT}/csrc")
   else()
-    set(source_dir "${QVAC_GRID_SGLANG_SOURCE_DIR}/python/sglang/kernels/${source_root}")
-    set(listing_prefix "python/sglang/kernels/${source_root}")
+    set(source_dir "${QVAC_GRID_KERNEL_SOURCE_ROOT}/${source_root}")
+    set(listing_prefix "${source_prefix}${source_root}")
   endif()
   set(source_listing "")
   string(JSON nfiles LENGTH "${module}" cuda_files)
@@ -238,7 +248,7 @@ ${exports}}  // namespace sglang
   \"component\": \"tvm-ffi module ${id} (${QVAC_GRID_ARCH_TAG})\",
   \"cuda_compiler\": \"NVIDIA ${QVAC_GRID_NVCC_VERSION}\",
   \"cxx_compiler\": \"${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}\",
-  \"dependencies\": {\"apache_tvm_ffi\": \"${QVAC_GRID_TVM_FFI_VERSION}\", \"sglang\": \"${QVAC_GRID_DEP_SGLANG_COMMIT}\"},
+  \"dependencies\": {\"apache_tvm_ffi\": \"${QVAC_GRID_TVM_FFI_VERSION}\", \"${QVAC_GRID_KERNEL_ID_KEY}\": \"${QVAC_GRID_KERNEL_ID}\"},
   \"cuda_flags\": \"${flags_text}\",
   \"symbols\": [${symbols_json}],
   \"legacy_files\": ${legacy},

@@ -120,4 +120,7 @@ endif()
 
 
 if __name__ == "__main__":
+    if not VENDOR.exists():
+        print(f"missing vendor test input: {VENDOR}")
+        sys.exit(77)
     unittest.main()

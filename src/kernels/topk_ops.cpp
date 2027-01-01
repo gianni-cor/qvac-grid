@@ -1,3 +1,4 @@
+#include "qvac_grid/kernels/dispatcher_names.h"
 #include "qvac_grid/kernels/topk_ops.h"
 #include "qvac_grid/kernels/tvm_ffi_call.h"
 #include <c10/cuda/CUDAGuard.h>
@@ -81,11 +82,11 @@ void TopkV2Ops::load_common_ops() {
   const KernelArtifactRecord* record = nullptr;
   for (const auto& a : package_.manifest().artifacts()) {
     if (a.abi_kind != "c10_dispatcher" ||
-        std::find(a.entrypoints.begin(), a.entrypoints.end(), "sgl_kernel::fast_topk") == a.entrypoints.end()) continue;
-    if (record) throw std::runtime_error("ambiguous packaged sgl_kernel::fast_topk operator");
+        std::find(a.entrypoints.begin(), a.entrypoints.end(), QVAC_GRID_COMMON_OP("fast_topk")) == a.entrypoints.end()) continue;
+    if (record) throw std::runtime_error("ambiguous packaged " QVAC_GRID_COMMON_NAMESPACE "::fast_topk operator");
     record = &a;
   }
-  if (!record) throw std::runtime_error("package is missing sgl_kernel::fast_topk / fast_topk_transform_fused");
+  if (!record) throw std::runtime_error("package is missing " QVAC_GRID_COMMON_NAMESPACE "::fast_topk / fast_topk_transform_fused");
   common_ops_ = package_.load_c10_dispatcher(*record);
 }
 
@@ -98,7 +99,7 @@ at::Tensor TopkV2Ops::select(const at::Tensor& scores, const at::Tensor& lengths
   auto out = at::empty({scores.size(0), topk}, scores.options().dtype(at::kInt));
   std::vector<c10::IValue> stack{scores, out, lengths,
       starts.defined() ? c10::IValue(starts) : c10::IValue()};
-  c10::Dispatcher::singleton().findSchemaOrThrow("sgl_kernel::fast_topk", "").callBoxed(&stack);
+  c10::Dispatcher::singleton().findSchemaOrThrow(QVAC_GRID_COMMON_OP("fast_topk"), "").callBoxed(&stack);
   return out;
 }
 
@@ -111,7 +112,7 @@ at::Tensor TopkV2Ops::transform_paged(const at::Tensor& scores, const at::Tensor
   auto out = at::empty({scores.size(0), topk}, scores.options().dtype(at::kInt));
   std::vector<c10::IValue> stack{scores, lengths, out, pages, cu_q,
       starts.defined() ? c10::IValue(starts) : c10::IValue()};
-  c10::Dispatcher::singleton().findSchemaOrThrow("sgl_kernel::fast_topk_transform_fused", "").callBoxed(&stack);
+  c10::Dispatcher::singleton().findSchemaOrThrow(QVAC_GRID_COMMON_OP("fast_topk_transform_fused"), "").callBoxed(&stack);
   return out;
 }
 

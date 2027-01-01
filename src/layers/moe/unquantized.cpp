@@ -1,3 +1,4 @@
+#include "qvac_grid/kernels/dispatcher_names.h"
 #include "qvac_grid/layers/moe/unquantized.h"
 #include "qvac_grid/layers/moe/trtllm_moe_common.h"
 #include "qvac_grid/model_executor/runtime_options.h"
@@ -237,14 +238,14 @@ UnquantizedFusedMoEMethod::UnquantizedFusedMoEMethod(const PackageKernels& kerne
   activation_ = kernels.tvm_function("sgl_kernel_jit_dpsk_v4_silu_and_mul_clamp_bf16_t_true", "run");
   for (const auto& record : kernels.manifest().artifacts())
     if (record.abi_kind == "c10_dispatcher" &&
-        std::find(record.entrypoints.begin(),record.entrypoints.end(),"sgl_kernel::moe_sum_reduce") != record.entrypoints.end())
+        std::find(record.entrypoints.begin(),record.entrypoints.end(),QVAC_GRID_COMMON_OP("moe_sum_reduce")) != record.entrypoints.end())
       sum_library_ = std::shared_ptr<AotLibrary>(kernels.package()->load_c10_dispatcher(record));
-  if (!sum_library_) throw std::invalid_argument("unquantized MoE package missing sgl_kernel::moe_sum_reduce");
-  auto op = c10::Dispatcher::singleton().findSchemaOrThrow("sgl_kernel::moe_sum_reduce", "");
+  if (!sum_library_) throw std::invalid_argument("unquantized MoE package missing " QVAC_GRID_COMMON_NAMESPACE "::moe_sum_reduce");
+  auto op = c10::Dispatcher::singleton().findSchemaOrThrow(QVAC_GRID_COMMON_OP("moe_sum_reduce"), "");
   sum_ = [op](const at::Tensor& x, at::Tensor& out, double scale) {
     std::vector<c10::IValue> stack{x,out,scale}; op.callBoxed(&stack);
   };
-  auto align = c10::Dispatcher::singleton().findSchemaOrThrow("sgl_kernel::moe_align_block_size", "");
+  auto align = c10::Dispatcher::singleton().findSchemaOrThrow(QVAC_GRID_COMMON_OP("moe_align_block_size"), "");
   align_ = [align](const at::Tensor& ids,int64_t experts,int64_t block,at::Tensor& sorted,
       at::Tensor& expert_ids,at::Tensor& count,at::Tensor& cumsum) {
     std::vector<c10::IValue> stack{ids,experts,block,sorted,expert_ids,count,cumsum,true,false};

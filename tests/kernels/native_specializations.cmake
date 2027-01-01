@@ -21,3 +21,18 @@ add_test(NAME qvac_grid_native_specializations
   COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tests/kernels/native_specializations_test.py"
           $<TARGET_FILE:qvac_grid_native_plan_probe> "${CMAKE_CXX_COMPILER}")
 set_tests_properties(qvac_grid_native_specializations PROPERTIES LABELS "cpu;kernels;ci_cpu" TIMEOUT 60)
+
+add_executable(qvac_grid_native_package_probe "${PROJECT_SOURCE_DIR}/tests/kernels/native_package_probe.cpp")
+if(QVAC_GRID_CPU_TESTS_ONLY)
+  target_sources(qvac_grid_native_package_probe PRIVATE
+    "${PROJECT_SOURCE_DIR}/src/model_loader/kernel_manifest.cpp"
+    "${PROJECT_SOURCE_DIR}/src/model_loader/model_registry.cpp")
+  target_link_libraries(qvac_grid_native_package_probe PRIVATE qvac_grid_hash)
+  target_compile_definitions(qvac_grid_native_package_probe PRIVATE QVAC_GRID_KERNEL_UPSTREAM_COMMIT="legacy")
+else()
+  target_link_libraries(qvac_grid_native_package_probe PRIVATE qvac_grid_checkpoint)
+endif()
+add_test(NAME qvac_grid_native_package
+  COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tests/kernels/native_package_test.py"
+          $<TARGET_FILE:qvac_grid_native_package_probe>)
+set_tests_properties(qvac_grid_native_package PROPERTIES LABELS "cpu;kernels;ci_cpu" TIMEOUT 60)

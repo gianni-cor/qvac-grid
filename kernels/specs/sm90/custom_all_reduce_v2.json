@@ -1,0 +1,202 @@
+{
+  "description": "CustomAllReduceV2 dispatch table (upstream get_all_reduce_config) for this package's GPU architecture",
+  "upstream_source": "python/sglang/srt/distributed/device_communicators/configs/custom_all_reduce_v2.py",
+  "upstream_source_sha256": "eba9ea810f89d2532bf274bce5d98a7975679dc5519f0b737421f1d1b7ff3275",
+  "workspace_abi": "shared_epoch_v1",
+  "target": "sm90",
+  "compute_capability": [
+    9,
+    0
+  ],
+  "world_sizes": {
+    "2": {
+      "graph": {
+        "one_shot_push_threshold": 16777216,
+        "one_shot_pull_threshold": 134217728,
+        "two_shot_pull_threshold": 134217728,
+        "mc": [
+          0,
+          0
+        ],
+        "two_shot_push_threshold": 0
+      },
+      "eager": {
+        "one_shot_push_threshold": 33554432,
+        "one_shot_pull_threshold": 134217728,
+        "two_shot_pull_threshold": 134217728,
+        "mc": [
+          0,
+          0
+        ],
+        "two_shot_push_threshold": 0
+      },
+      "num_push_blocks": {
+        "sm_count": true
+      },
+      "num_pull_blocks": 64,
+      "num_mc_blocks": null
+    },
+    "3": {
+      "graph": {
+        "one_shot_push_threshold": 1310720,
+        "one_shot_pull_threshold": 1310720,
+        "two_shot_pull_threshold": 134217728,
+        "mc": [
+          0,
+          0
+        ],
+        "two_shot_push_threshold": 0
+      },
+      "eager": {
+        "one_shot_push_threshold": 3145728,
+        "one_shot_pull_threshold": 3145728,
+        "two_shot_pull_threshold": 16777216,
+        "mc": [
+          0,
+          0
+        ],
+        "two_shot_push_threshold": 0
+      },
+      "num_push_blocks": {
+        "sm_count": true
+      },
+      "num_pull_blocks": 64,
+      "num_mc_blocks": null
+    },
+    "4": {
+      "graph": {
+        "one_shot_push_threshold": 393216,
+        "one_shot_pull_threshold": 393216,
+        "two_shot_pull_threshold": 134217728,
+        "mc": [
+          0,
+          0
+        ],
+        "two_shot_push_threshold": 0
+      },
+      "eager": {
+        "one_shot_push_threshold": 917504,
+        "one_shot_pull_threshold": 917504,
+        "two_shot_pull_threshold": 33554432,
+        "mc": [
+          0,
+          33554432
+        ],
+        "two_shot_push_threshold": 0
+      },
+      "num_push_blocks": {
+        "sm_count": true
+      },
+      "num_pull_blocks": 64,
+      "num_mc_blocks": 32
+    },
+    "5": {
+      "graph": {
+        "one_shot_push_threshold": 196608,
+        "one_shot_pull_threshold": 196608,
+        "two_shot_pull_threshold": 33554432,
+        "mc": [
+          0,
+          0
+        ],
+        "two_shot_push_threshold": 0
+      },
+      "eager": {
+        "one_shot_push_threshold": 393216,
+        "one_shot_pull_threshold": 393216,
+        "two_shot_pull_threshold": 33554432,
+        "mc": [
+          0,
+          33554432
+        ],
+        "two_shot_push_threshold": 0
+      },
+      "num_push_blocks": {
+        "sm_count": true
+      },
+      "num_pull_blocks": 64,
+      "num_mc_blocks": 25
+    },
+    "6": {
+      "graph": {
+        "one_shot_push_threshold": 131072,
+        "one_shot_pull_threshold": 131072,
+        "two_shot_pull_threshold": 33554432,
+        "mc": [
+          8388608,
+          33554432
+        ],
+        "two_shot_push_threshold": 0
+      },
+      "eager": {
+        "one_shot_push_threshold": 196608,
+        "one_shot_pull_threshold": 196608,
+        "two_shot_pull_threshold": 33554432,
+        "mc": [
+          0,
+          33554432
+        ],
+        "two_shot_push_threshold": 0
+      },
+      "num_push_blocks": {
+        "sm_count": true
+      },
+      "num_pull_blocks": 64,
+      "num_mc_blocks": 21
+    },
+    "7": {
+      "graph": {
+        "one_shot_push_threshold": 131072,
+        "one_shot_pull_threshold": 131072,
+        "two_shot_pull_threshold": 33554432,
+        "mc": [
+          1048576,
+          33554432
+        ],
+        "two_shot_push_threshold": 0
+      },
+      "eager": {
+        "one_shot_push_threshold": 131072,
+        "one_shot_pull_threshold": 131072,
+        "two_shot_pull_threshold": 33554432,
+        "mc": [
+          0,
+          33554432
+        ],
+        "two_shot_push_threshold": 0
+      },
+      "num_push_blocks": {
+        "sm_count": true
+      },
+      "num_pull_blocks": 64,
+      "num_mc_blocks": 18
+    },
+    "8": {
+      "graph": {
+        "one_shot_push_threshold": 131072,
+        "one_shot_pull_threshold": 131072,
+        "two_shot_pull_threshold": 33554432,
+        "mc": [
+          524288,
+          134217728
+        ],
+        "two_shot_push_threshold": 0
+      },
+      "eager": {
+        "one_shot_push_threshold": 131072,
+        "one_shot_pull_threshold": 131072,
+        "two_shot_pull_threshold": 134217728,
+        "mc": [
+          0,
+          134217728
+        ],
+        "two_shot_push_threshold": 0
+      },
+      "num_push_blocks": {
+        "sm_count": true
+      },
+      "num_pull_blocks": 64,
+      "num_mc_blocks": 16
+    }
+  }
+}

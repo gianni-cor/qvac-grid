@@ -357,3 +357,28 @@ set(QVAC_GRID_DEPENDENCY_PROFILE "" CACHE FILEPATH "Experimental kernel dependen
 if(QVAC_GRID_DEPENDENCY_PROFILE)
   include("${QVAC_GRID_DEPENDENCY_PROFILE}")
 endif()
+if(QVAC_GRID_NATIVE_PACKAGES)
+  set(QVAC_GRID_KERNEL_ID_KEY "kernel_abi")
+  set(QVAC_GRID_KERNEL_ID "qvac_grid.cuda.v1")
+else()
+  set(QVAC_GRID_KERNEL_ID_KEY "sglang")
+  set(QVAC_GRID_KERNEL_ID "${QVAC_GRID_DEP_SGLANG_COMMIT}")
+endif()
+
+# Keep the licensed CUDA implementation and its exact Torch schemas. Only
+# the registration unit changes namespace. Never edit a dependency in place.
+function(qvac_grid_register_dispatcher source original replacement out)
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${source}")
+  file(READ "${source}" text)
+  string(REPLACE "TORCH_LIBRARY(${original}," "TORCH_LIBRARY(${replacement}," generated "${text}")
+  string(REPLACE "TORCH_LIBRARY_FRAGMENT(${original}," "TORCH_LIBRARY_FRAGMENT(${replacement},"
+    generated "${generated}")
+  if(text STREQUAL generated)
+    message(FATAL_ERROR "Expected a Torch registration for ${original} in ${source}")
+  endif()
+  set(path "${CMAKE_CURRENT_BINARY_DIR}/${replacement}_registration.cc")
+  file(CONFIGURE OUTPUT "${path}" CONTENT "// Modified by QVAC Grid for native dispatcher registration.\n${generated}" @ONLY)
+  file(SHA256 "${path}" digest)
+  set(QVAC_GRID_REGISTRATION_DIGEST "${digest}" PARENT_SCOPE)
+  set(${out} "${path}" PARENT_SCOPE)
+endfunction()

@@ -1,3 +1,4 @@
+#include "qvac_grid/kernels/dispatcher_names.h"
 #include "qvac_grid/kernels/flash_attention_ops.h"
 
 #include <c10/cuda/CUDAGuard.h>
@@ -10,11 +11,10 @@
 namespace qvac_grid {
 namespace {
 c10::OperatorHandle fa3_operator(const char* name) {
-  // The sgl_fa3 dispatcher library registers these operators.
-  const std::string qualified = std::string("sgl_fa3::") + name;
+  // The FA3 dispatcher library registers these operators.
+  const std::string qualified = std::string(QVAC_GRID_FA3_OP("")) + name;
   if (auto op = c10::Dispatcher::singleton().findSchema({qualified, ""})) return *op;
-  throw std::invalid_argument("FA3 library does not register " + qualified +
-                              " (the sgl_fa3 dispatcher library)");
+  throw std::invalid_argument("FA3 library does not register " + qualified);
 }
 }  // namespace
 
@@ -27,7 +27,7 @@ const KernelArtifactRecord& resolve_fa3_artifact(const KernelManifest& manifest,
       return std::find(record.entrypoints.begin(), record.entrypoints.end(), name) != record.entrypoints.end();
     };
     if (record.abi_kind != "c10_dispatcher" ||
-        !(has("sgl_fa3::fwd") && has("sgl_fa3::get_scheduler_metadata"))) continue;
+        !(has(QVAC_GRID_FA3_OP("fwd")) && has(QVAC_GRID_FA3_OP("get_scheduler_metadata")))) continue;
     if (record.architecture != selection.architecture || record.sm_target != selection.sm_target ||
         !record.supports_tensor_parallel_size(selection.tensor_parallel_size)) continue;
     selection.operation = record.operation;
@@ -38,7 +38,7 @@ const KernelArtifactRecord& resolve_fa3_artifact(const KernelManifest& manifest,
   }
   if (!found)
     throw std::invalid_argument(
-        "FA3 package is missing matching sgl_fa3::fwd/get_scheduler_metadata dispatcher exports");
+        "FA3 package is missing matching " QVAC_GRID_FA3_NAMESPACE "::fwd/get_scheduler_metadata dispatcher exports");
   return *found;
 }
 

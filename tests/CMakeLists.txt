@@ -1798,19 +1798,20 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
 endif()
 qvac_grid_test(qvac_grid_optimized_collectives_smoke qwen3_5/optimized_collectives_smoke.cpp LINK ${R})
 qvac_grid_test(qvac_grid_custom_all_reduce_v2_smoke qwen3_5/custom_all_reduce_v2_smoke.cpp LINK ${R})
-# The SM10x CustomAllReduceV2 table (target sm103), generated from the SGLang
-# source as tools/aot/build_package.py generates a package's.
+# Standalone native builds use the recorded SM10x fixture. The legacy
+# build also exercises the upstream table generator.
 if(Python3_FOUND)
-  if(NOT DEFINED QVAC_GRID_SGLANG_SOURCE_DIR)
-    qvac_grid_fetch_sglang(QVAC_GRID_SGLANG_SOURCE_DIR)
+  if(QVAC_GRID_NATIVE_PACKAGES)
+    set(QVAC_GRID_TEST_CAR_V2_TABLE "${S}/tests/kernels/fixtures/custom_all_reduce_v2_sm103.json")
+  else()
+    set(QVAC_GRID_TEST_CAR_V2_TABLE "${CMAKE_CURRENT_BINARY_DIR}/custom_all_reduce_v2_sm103.json")
+    add_custom_command(OUTPUT "${QVAC_GRID_TEST_CAR_V2_TABLE}"
+      COMMAND "${Python3_EXECUTABLE}" "${S}/tools/aot/custom_all_reduce_v2_config.py"
+        --sglang-source "${QVAC_GRID_SGLANG_SOURCE_DIR}" --target sm103
+        --output "${QVAC_GRID_TEST_CAR_V2_TABLE}"
+      DEPENDS "${S}/tools/aot/custom_all_reduce_v2_config.py"
+      VERBATIM)
   endif()
-  set(QVAC_GRID_TEST_CAR_V2_TABLE "${CMAKE_CURRENT_BINARY_DIR}/custom_all_reduce_v2_sm103.json")
-  add_custom_command(OUTPUT "${QVAC_GRID_TEST_CAR_V2_TABLE}"
-    COMMAND "${Python3_EXECUTABLE}" "${S}/tools/aot/custom_all_reduce_v2_config.py"
-      --sglang-source "${QVAC_GRID_SGLANG_SOURCE_DIR}" --target sm103
-      --output "${QVAC_GRID_TEST_CAR_V2_TABLE}"
-    DEPENDS "${S}/tools/aot/custom_all_reduce_v2_config.py"
-    VERBATIM)
   add_custom_target(qvac_grid_custom_all_reduce_v2_sm103_table
     DEPENDS "${QVAC_GRID_TEST_CAR_V2_TABLE}")
   qvac_grid_test(qvac_grid_custom_all_reduce_v2_config_smoke runtime/custom_all_reduce_v2_config_smoke.cpp

@@ -1,4 +1,5 @@
 #ifdef QVAC_GRID_NATIVE_MOE_CUDA
+#include "qvac_grid/kernels/dispatcher_names.h"
 #include "qvac_grid/kernels/native_moe.h"
 #endif
 #include "qvac_grid/layers/moe/marlin_runner.h"
@@ -61,7 +62,7 @@ MarlinMoeKernels make_marlin_moe_kernels(const PackageKernels& package) {
   const std::string fast_module = module_name(package, "activation_bf16_t_" + p);
   const auto fast_activation = package.has_module(fast_module)
       ? package.tvm_function(fast_module, "run_activation") : nullptr;
-  // Optional per package: moe_topk_sum (MXFP4) or sgl_kernel::moe_sum_reduce (NVFP4).
+  // Optional per package: moe_topk_sum (MXFP4) or moe_sum_reduce (NVFP4).
   const std::string topk_module = module_name(package, "moe_topk_sum_256_256_" + p);
   const auto topk = package.has_module(topk_module) ? package.tvm_function(topk_module, "run") : nullptr;
   if (topk) {
@@ -81,7 +82,7 @@ MarlinMoeKernels make_marlin_moe_kernels(const PackageKernels& package) {
   for (const auto& a : package.manifest().artifacts())
     if (a.abi_kind == "c10_dispatcher")
       for (const auto& entry : a.entrypoints)
-        if (entry == "sgl_kernel::moe_sum_reduce") record = &a;
+        if (entry == QVAC_GRID_COMMON_OP("moe_sum_reduce")) record = &a;
   MarlinMoeKernels ops;
   ops.l2_cache_bytes = properties.l2CacheSize;
   const auto& files = package.manifest().data_files();
@@ -164,7 +165,7 @@ MarlinMoeKernels make_marlin_moe_kernels(const PackageKernels& package) {
   }
   if (record) {
     auto library = std::shared_ptr<AotLibrary>(package.package()->load_c10_dispatcher(*record));
-    const auto sum = c10::Dispatcher::singleton().findSchemaOrThrow("sgl_kernel::moe_sum_reduce", "");
+    const auto sum = c10::Dispatcher::singleton().findSchemaOrThrow(QVAC_GRID_COMMON_OP("moe_sum_reduce"), "");
     ops.moe_sum_reduce = [library, sum](const at::Tensor& x, double scale) {
       auto out = at::empty({x.size(0), x.size(2)}, x.options());
       std::vector<c10::IValue> stack{x, out, scale};
@@ -200,7 +201,7 @@ MarlinMoeKernels make_marlin_moe_kernels(const PackageKernels& package) {
     sum_packed_expert_rows(package, down, map, ids, unit_weights, static_cast<float>(scale), output);
   };
   if (!ops.topk_sum && !ops.moe_sum_reduce)
-    throw std::invalid_argument("Marlin package has neither moe_topk_sum nor sgl_kernel::moe_sum_reduce");
+    throw std::invalid_argument("Marlin package has neither moe_topk_sum nor " QVAC_GRID_COMMON_NAMESPACE "::moe_sum_reduce");
   return ops;
 }
 } // namespace qvac_grid

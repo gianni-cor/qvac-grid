@@ -1,3 +1,4 @@
+#include "qvac_grid/kernels/dispatcher_names.h"
 #include "qvac_grid/kernels/aot_ops.h"
 
 #include <c10/core/ScalarType.h>
@@ -11,31 +12,31 @@ namespace qvac_grid {
 AotOps::AotOps(std::string common_ops_path)
     : common_ops_(std::move(common_ops_path)),
       rmsnorm_(c10::Dispatcher::singleton().findSchemaOrThrow(
-          "sgl_kernel::rmsnorm", "")),
+          QVAC_GRID_COMMON_OP("rmsnorm"), "")),
       gemma_rmsnorm_(c10::Dispatcher::singleton().findSchemaOrThrow(
-          "sgl_kernel::gemma_rmsnorm", "")),
+          QVAC_GRID_COMMON_OP("gemma_rmsnorm"), "")),
       silu_and_mul_(c10::Dispatcher::singleton().findSchemaOrThrow(
-          "sgl_kernel::silu_and_mul", "")),
+          QVAC_GRID_COMMON_OP("silu_and_mul"), "")),
       topk_softmax_(c10::Dispatcher::singleton().findSchemaOrThrow(
-          "sgl_kernel::topk_softmax", "")),
+          QVAC_GRID_COMMON_OP("topk_softmax"), "")),
       causal_conv1d_update_(c10::Dispatcher::singleton().findSchemaOrThrow(
-          "sgl_kernel::causal_conv1d_update", "")),
+          QVAC_GRID_COMMON_OP("causal_conv1d_update"), "")),
       per_token_group_quant_fp8_(
           c10::Dispatcher::singleton().findSchemaOrThrow(
-              "sgl_kernel::sgl_per_token_group_quant_8bit", "")),
+              QVAC_GRID_COMMON_OP("sgl_per_token_group_quant_8bit"), "")),
       moe_align_block_size_(c10::Dispatcher::singleton().findSchemaOrThrow(
-          "sgl_kernel::moe_align_block_size", "")),
+          QVAC_GRID_COMMON_OP("moe_align_block_size"), "")),
       moe_sum_reduce_(c10::Dispatcher::singleton().findSchemaOrThrow(
-          "sgl_kernel::moe_sum_reduce", "")),
+          QVAC_GRID_COMMON_OP("moe_sum_reduce"), "")),
       prepare_moe_input_(c10::Dispatcher::singleton().findSchemaOrThrow(
-          "sgl_kernel::prepare_moe_input", "")),
+          QVAC_GRID_COMMON_OP("prepare_moe_input"), "")),
       shuffle_rows_(c10::Dispatcher::singleton().findSchemaOrThrow(
-          "sgl_kernel::shuffle_rows", "")),
+          QVAC_GRID_COMMON_OP("shuffle_rows"), "")),
       fp8_blockwise_scaled_grouped_mm_(
           c10::Dispatcher::singleton().findSchemaOrThrow(
-              "sgl_kernel::fp8_blockwise_scaled_grouped_mm", "")),
+              QVAC_GRID_COMMON_OP("fp8_blockwise_scaled_grouped_mm"), "")),
       apply_shuffle_mul_sum_(c10::Dispatcher::singleton().findSchemaOrThrow(
-          "sgl_kernel::apply_shuffle_mul_sum", "")) {}
+          QVAC_GRID_COMMON_OP("apply_shuffle_mul_sum"), "")) {}
 
 void AotOps::rmsnorm(
     at::Tensor& output,

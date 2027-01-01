@@ -1,3 +1,4 @@
+#include "qvac_grid/kernels/dispatcher_names.h"
 #include "qvac_grid/mem_cache/hicache_attachment.h"
 #include "qvac_grid/mem_cache/hybrid_prefix_cache.h"
 #include "qvac_grid/mem_cache/hicache_auto_size.h"
@@ -621,13 +622,13 @@ void attach_compressed_hicache(HybridPrefixCache& cache, HiCacheArguments& memor
     throw std::invalid_argument("Unsupported layout: " + memory.hicache_mem_layout);
   if (!pools.kernels) throw std::invalid_argument("HiCache compressed transfers require a verified kernel package");
   for (const auto* op : direct
-           ? std::vector<const char*>{"sgl_kernel::transfer_kv_direct",
-                                      "sgl_kernel::transfer_kv_per_layer_direct_pf_lf",
-                                      "sgl_kernel::transfer_kv_all_layer_direct_lf_pf"}
-           : std::vector<const char*>{"sgl_kernel::transfer_kv_per_layer_mla",
-                                      "sgl_kernel::transfer_kv_per_layer_mla_pf_lf",
-                                      "sgl_kernel::transfer_kv_all_layer_mla",
-                                      "sgl_kernel::transfer_kv_all_layer_mla_lf_pf"})
+           ? std::vector<const char*>{QVAC_GRID_COMMON_OP("transfer_kv_direct"),
+                                      QVAC_GRID_COMMON_OP("transfer_kv_per_layer_direct_pf_lf"),
+                                      QVAC_GRID_COMMON_OP("transfer_kv_all_layer_direct_lf_pf")}
+           : std::vector<const char*>{QVAC_GRID_COMMON_OP("transfer_kv_per_layer_mla"),
+                                      QVAC_GRID_COMMON_OP("transfer_kv_per_layer_mla_pf_lf"),
+                                      QVAC_GRID_COMMON_OP("transfer_kv_all_layer_mla"),
+                                      QVAC_GRID_COMMON_OP("transfer_kv_all_layer_mla_lf_pf")})
     pools.kernels->require_c10_operator(op);
 
   const auto& config = cache.config();
@@ -707,9 +708,9 @@ void attach_hicache(HybridPrefixCache& cache, HiCacheArguments& memory,
   }
   if (memory.hicache_io_backend == "direct") {
     if (!pools.kernels) throw std::invalid_argument("HiCache direct transfers require a verified kernel package");
-    for (const auto* op : {"sgl_kernel::transfer_kv_direct",
-                          "sgl_kernel::transfer_kv_per_layer_direct_pf_lf",
-                          "sgl_kernel::transfer_kv_all_layer_direct_lf_pf"})
+    for (const auto* op : {QVAC_GRID_COMMON_OP("transfer_kv_direct"),
+                          QVAC_GRID_COMMON_OP("transfer_kv_per_layer_direct_pf_lf"),
+                          QVAC_GRID_COMMON_OP("transfer_kv_all_layer_direct_lf_pf")})
       pools.kernels->require_c10_operator(op);
   }
   // MLA roots and index sidecars load through the C10 MLA copies.
@@ -721,10 +722,10 @@ void attach_hicache(HybridPrefixCache& cache, HiCacheArguments& memory,
   if (memory.hicache_io_backend == "kernel" &&
       (std::holds_alternative<HiCacheMLADevicePool>(pools.full) || index_sidecars)) {
     if (!pools.kernels) throw std::invalid_argument("HiCache MLA/index transfers require a verified kernel package");
-    for (const auto* op : {"sgl_kernel::transfer_kv_per_layer_mla",
-                          "sgl_kernel::transfer_kv_per_layer_mla_pf_lf",
-                          "sgl_kernel::transfer_kv_all_layer_mla",
-                          "sgl_kernel::transfer_kv_all_layer_mla_lf_pf"})
+    for (const auto* op : {QVAC_GRID_COMMON_OP("transfer_kv_per_layer_mla"),
+                          QVAC_GRID_COMMON_OP("transfer_kv_per_layer_mla_pf_lf"),
+                          QVAC_GRID_COMMON_OP("transfer_kv_all_layer_mla"),
+                          QVAC_GRID_COMMON_OP("transfer_kv_all_layer_mla_lf_pf")})
       pools.kernels->require_c10_operator(op);
   }
   auto inputs = describe_hicache_device_pools(pools, memory);

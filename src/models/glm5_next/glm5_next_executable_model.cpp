@@ -1,3 +1,4 @@
+#include "qvac_grid/kernels/dispatcher_names.h"
 #ifdef QVAC_GRID_NATIVE_MOE_CUDA
 #include "native_shapes.h"
 #endif
@@ -472,8 +473,9 @@ std::unique_ptr<TpModelWorker> make_glm5_next_profiled_worker(
       context.server_args ? context.server_args->mm_attention_backend : std::string());
   const KernelArtifactRecord* fa3 = nullptr;
   for (const auto& artifact : package->manifest().artifacts())
-    if ((artifact.operation == "sgl_kernel_fwd" || artifact.operation == "sgl_fa3_fwd") &&
-        artifact.abi_kind == "c10_dispatcher") {
+    if (artifact.abi_kind == "c10_dispatcher" &&
+        std::find(artifact.entrypoints.begin(), artifact.entrypoints.end(),
+                  QVAC_GRID_FA3_OP("fwd")) != artifact.entrypoints.end()) {
       if (fa3) throw std::runtime_error("GLM package has ambiguous FA3 modules");
       fa3 = &artifact;
     }
