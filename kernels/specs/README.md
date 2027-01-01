@@ -282,24 +282,56 @@ The opt-in native build links its specializations into the runtime. These
 files are configure inputs and contain no binaries. The regular package
 templates and runtime recipes still serve the default build.
 
-The target's `native.json` lists the model profiles to compile and the
-target `devices`. Each device specifies its SM count in `sms` and its
-Humming name match in `device_prefix`. Generation rejects overlapping prefixes
-when the SM count and all other Humming selection fields match.
-The target also sets the normalization thread
-boundaries, default vectorized mHC post threshold and narrow Marlin limits.
-The SM90 implementation reads the following files.
+The package target selects a directory such as [sm90](sm90/native.json).
+Its `native.json` lists the target backend, model profile filenames, device
+entries, normalization thread boundaries, default vectorized mHC post
+threshold and narrow Marlin limits.
 
 | Profile | Native operators and tuning |
 |---|---|
-| [DeepSeek](sm90/deepseek.json) | Striped RMSNorm, tensor-core projections, mHC, Engram gate, indexer, paged KV and Humming routing |
-| [GLM](sm90/glm.json) | Column projections, ordered BF16 projections, four-way residual mixing, mHC, pooled attention, KDA and Humming routing |
-| [Qwen](sm90/qwen.json) | GDN prefill and shifted RMSNorm width ranges |
+| [DeepSeek](sm90/models/deepseek.json) | Striped RMSNorm, tensor-core projections, mHC, Engram gate, indexer, paged KV and Humming routing |
+| [GLM](sm90/models/glm.json) | Column projections, ordered BF16 projections, four-way residual mixing, mHC, pooled attention, KDA and Humming routing |
+| [Qwen](sm90/models/qwen.json) | GDN prefill and shifted RMSNorm width ranges |
 
-To add a model using existing operators, add a JSON profile to the target
-directory and list its filename in `profiles`. Specify only the operators it
+To add a model using existing operators, create `models/<model>.json` and
+list its filename in `profiles`. Specify only the operators it
 needs. Selection uses operand shapes and layout. The profile filename is
 never sent to the serving process.
+
+### Device tuning
+
+Add an entry to `devices` in `native.json` with the CUDA `device_prefix`,
+the SM count in `sms` and an optional `overrides` list. Each path has the
+form `devices/<device>/<model>.json` and matches a model by filename.
+The H100 entries for [GLM](sm90/devices/h100/glm.json) and
+[DeepSeek](sm90/devices/h100/deepseek.json) reference their own Humming plans.
+A new device needs its own qualified plans to use Humming.
+
+To tune a selector, copy its identifying fields from the model profile
+and add just the settings that differ. For example, an override of the KDA
+graph capacity for a model whose profile omits the optional head count
+would have this form (illustrative value only).
+
+```json
+{"kda": {"head_dim": 128, "graph_max_seqs": 96}}
+```
+
+The generator validates each merged row and compiles any additional KDA
+chunk sizes. At runtime, the most specific shape matches first. A matching
+device policy overrides that shape's model defaults. Other devices keep
+those defaults. Builds without shape overrides generate no extra device
+lookups. If no shape matches, the operator can use its existing general
+implementation only within its supported domain. Unsupported layouts
+are rejected. Each override must reference a selector in its own model
+profile. Models sharing a selector also share its tuning at runtime. Define
+each override once per device and shape. Overlapping prefixes at equal SM
+counts are rejected for shape tuning and for otherwise identical Humming
+selectors.
+
+The selector families below accept device settings, as does `ordered_mla`
+(keyed by `heads`, `latent_dim`, `width`). `kv_page` defines a template layout
+and has no device settings. Keep layout declarations, DeepGEMM recipes,
+striped reductions and projection templates in `models/`.
 
 ### Selecting variants
 
@@ -357,25 +389,29 @@ eight and fit the 6144-element tile.
 - `hc_columns` generates every adaptive mHC prenorm split reachable for
   its width and the target SM counts. `hc_tensor` uses its `tf32_splits`.
 - `deep_gemm` references a shape recipe such as
-  [DeepSeek](sm90/deep_gemm_deepseek.json) or [GLM](sm90/deep_gemm_glm.json).
+  [DeepSeek](sm90/models/deep_gemm_deepseek.json) or [GLM](sm90/models/deep_gemm_glm.json).
   For each dense `fp8_block32` pair of `n` and `k`, the generator enumerates
   all legal tiles for any positive row count, both B scale layouts and
   the A scale transpose. `mqa.heads` selects 32 or 64 heads, or both.
   The paged scheduler uses 32-row increments through `exact_schedule_rows`
   and doubles capacity after that up to the SM90 shared-memory limit of
   58,112 rows. The kernel receives the actual row count and masks padding.
-- The optional `humming` object specifies a plan file and a positive
-  integer SiLU input limit. A device can restrict its plan files with
-  `plans`. An empty list excludes that device from Humming generation.
+- In a device override, the optional `humming` object specifies a plan file
+  relative to that override and a positive integer SiLU input limit. A device
+  can restrict its plan files with `plans`. An empty list excludes that device from Humming generation.
 - A Humming plan describes one projection. Set `sublayer`, `indexed`, `bits`,
   `quant_method`, `top_k`, `experts`, and the compiled `n` and `k`. Optional
   `pad_n` and `pad_k` are subtracted for matching. `ordered_stream_k` selects
   slice-ordered reduction. Keep the tile configurations, bounds and input
   quantization intervals together. The generator assigns launch indices.
 - For a new architecture, supply `kernels/native/<target>/build.cmake` and
-  matching specs. The optional `tvm_module.cmake` hook adds target-specific
-  wrappers during TVM-FFI module construction. Implement new instructions or
-  layouts in the target directory. Model adapters own model-specific calls.
+  matching specs. Set `target` in `native.json` to that directory name.
+  The generator loads `kernels/native/<target>/specializations.py` for
+  tile validation and DeepGEMM generation. See [the SM90 backend](../native/sm90/specializations.py).
+  Include reusable operators from `kernels/native/common/` in the target's
+  CUDA translation units. Keep instruction-specific code in the target.
+  The optional `tvm_module.cmake` hook adds target-specific
+  wrappers during TVM-FFI module construction. Model adapters own model-specific calls.
   Adding a profile alone cannot enable an unsupported instruction set.
 - Run `ctest -R qvac_grid_native_specializations` in the CPU build to check
   plan selection and generation. Validate the GPU kernels and serving behavior

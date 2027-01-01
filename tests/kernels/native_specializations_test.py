@@ -61,12 +61,13 @@ class NativeSpecializations(unittest.TestCase):
                 offset += len(plan["configs"])
             # Several row intervals may reuse one tile. Check coverage
             # against the profiles, independent of how tiles are shared.
-            profiles = json.loads((SPECS / "native.json").read_text())["profiles"]
+            device = json.loads((SPECS / "native.json").read_text())["devices"][0]
             declared = {}
-            for profile in profiles:
-                humming = json.loads((SPECS / profile).read_text()).get("humming")
+            for path in device["overrides"]:
+                profile = SPECS / path
+                humming = json.loads(profile.read_text()).get("humming")
                 if humming:
-                    declared.update(json.loads((SPECS / humming["plans"]).read_text()))
+                    declared.update(json.loads((profile.parent / humming["plans"]).read_text()))
             self.assertEqual(offset, sum(len(p["configs"]) for p in declared.values()))
             result = subprocess.run([PROBE, out / "tuning.json"], check=True, text=True,
                                     input="\n".join(requests), capture_output=True)
@@ -84,7 +85,7 @@ class NativeSpecializations(unittest.TestCase):
             extra = dict(rms_striped=[dict(width=2048, threads=32)],
                          hc_columns=[dict(width=2048, splits=[4], column_blocks=32, separate_blocks=8)],
                          deep_gemm="deep_gemm_glm.json")
-            (out / "extra.json").write_text(json.dumps(extra))
+            (out / "models" / "extra.json").write_text(json.dumps(extra))
             generate(out, out)
             self.assertIn("launch.operator()<2048, 32>", (out / "rms.inc").read_text())
             self.assertIn("width == 2048 && splits == 4", (out / "native_shapes.h").read_text())
@@ -93,11 +94,11 @@ class NativeSpecializations(unittest.TestCase):
                 self.assertEqual(len(rows), len(set(map(tuple, rows))))
             self.assertTrue(any(row[1] == "8192" for row in merged["sm90_tf32_hc_prenorm_gemm_impl"]))
             extra["hc_columns"][0]["splits"] = [3]
-            (out / "extra.json").write_text(json.dumps(extra))
+            (out / "models" / "extra.json").write_text(json.dumps(extra))
             with self.assertRaisesRegex(ValueError, "column split"):
                 generate(out, out)
             extra["gdn"] = dict(head_dim=256)
-            (out / "extra.json").write_text(json.dumps(extra))
+            (out / "models" / "extra.json").write_text(json.dumps(extra))
             with self.assertRaisesRegex(ValueError, "incompatible gdn"):
                 generate(out, out)
 
@@ -110,8 +111,10 @@ class NativeSpecializations(unittest.TestCase):
                 out = root / name
                 out.mkdir()
                 profile = name + ".json"
-                for src in [SPECS / profile, *SPECS.glob("*_" + profile)]:
-                    shutil.copy(src, out)
+                for src in SPECS.rglob("*" + profile):
+                    dest = out / src.relative_to(SPECS)
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy(src, dest)
                 (out / "native.json").write_text(json.dumps(spec))
                 generate_native(out, out, CXX, profile)
                 families = json.loads((out / "deep_gemm.json").read_text())
@@ -125,7 +128,7 @@ class NativeSpecializations(unittest.TestCase):
                 self.assertEqual({int(r[0]) for r in families["sm90_fp8_mqa_logits"]}, heads)
                 self.assertEqual({int(r[1]) for r in families["sm90_fp8_paged_mqa_logits"]}, heads)
                 if name == "deepseek":
-                    shapes = json.loads((out / "deep_gemm_deepseek.json").read_text())["fp8_block32"]
+                    shapes = json.loads((out / "models" / "deep_gemm_deepseek.json").read_text())["fp8_block32"]
                     self.assertEqual({(int(r[2]), int(r[3])) for r in families["sm90_fp8_gemm_1d2d_impl"]},
                                      {(s["n"], s["k"]) for s in shapes})
                     self.assertEqual({int(r[2]) for r in families["transpose_fp32"]},
@@ -160,7 +163,7 @@ class NativeSpecializations(unittest.TestCase):
             expected = {(16384, max(1, min(64, sms // ((m + 63) // 64))))
                         for sms in (114, 132) for m in range(1, 16385)}
             self.assertEqual(splits, expected | {(20480, 8), (20480, 16)})
-            recipe = root / "deep_gemm_glm.json"
+            recipe = root / "models" / "deep_gemm_glm.json"
             recipe.write_text(json.dumps(dict(mqa=dict(heads=[48], exact_schedule_rows=64))))
             with self.assertRaisesRegex(ValueError, "MQA head count"):
                 generate(root, root)
@@ -182,11 +185,95 @@ class NativeSpecializations(unittest.TestCase):
                 path.write_text(json.dumps(spec | dict(devices=[base, other])))
                 generate(root, root)
 
+    def test_device_policy(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shutil.copytree(SPECS, root, dirs_exist_ok=True)
+            spec = json.loads((root / "native.json").read_text())
+            # Two GPUs of the same architecture and SM count with different
+            # launch settings. Neither inherits a different GPU's Humming plans.
+            for name, tokens in [("first", 16), ("second", 32)]:
+                directory = root / "devices" / name
+                directory.mkdir()
+                override = dict(kda=dict(head_dim=128, chunk_tokens=tokens),
+                                ordered_bf16=dict(input_width=4096, output_width=288, min_rows=400))
+                (directory / "glm.json").write_text(json.dumps(override))
+                spec["devices"].append(dict(device_prefix=name, sms=132,
+                                            overrides=[f"devices/{name}/glm.json"]))
+            (root / "native.json").write_text(json.dumps(spec))
+            generate_native(root, root, CXX, "glm.json")
+            plans = json.loads((root / "plans.json").read_text())
+            self.assertEqual({p["device_prefix"] for p in plans.values()}, {"NVIDIA H100"})
+            source = root / "device.cpp"
+            source.write_text("""
+#include "native_shapes.h"
+#include <cassert>
+namespace qvac_grid::native_shapes {
+int selected = 0;
+int current_device_policy() { return selected; }
+}
+int main() {
+  using namespace qvac_grid::native_shapes;
+  for (auto gpu : {"first GPU", "second GPU", "other GPU"}) {
+    selected = device_policy(gpu, 132);
+    const int expected = gpu[0] == 'f' ? 16 : gpu[0] == 's' ? 32 : 64;
+    const auto* policy = kda(128, 12);
+    assert(policy->chunk_tokens == expected && policy->max_tokens == 4096);
+    int tile = 0;
+    assert(dispatch_kda_chunk(policy->chunk_tokens, [&]<int N>() { tile = N; }));
+    assert(tile == expected);
+    assert(!kda(64, 12));
+    assert(ordered_bf16(4096, 288)->min_rows == (expected == 64 ? 320 : 400));
+    assert(ordered_bf16(4096, 128)->min_rows == 832);
+    selected = device_policy(gpu, 114);
+    assert(kda(128, 12)->chunk_tokens == 64);
+  }
+}
+""")
+            subprocess.run([CXX, "-std=c++20", source, "-o", root / "device"], check=True)
+            subprocess.run([root / "device"], check=True)
+            spec["devices"][2]["device_prefix"] = "first GPU"
+            (root / "native.json").write_text(json.dumps(spec))
+            with self.assertRaisesRegex(ValueError, "overlapping prefixes"):
+                generate(root, root)
+
+    def test_invalid_overrides(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            shutil.copytree(SPECS, root, dirs_exist_ok=True)
+            glm = root / "devices/h100/glm.json"
+            row = dict(head_dim=128, chunk_tokens=32)
+            for override, reason in [
+                (dict(kda=[row, row]), "duplicate device kda"),
+                (dict(kda=dict(head_dim=256, chunk_tokens=32)), "unknown kda selector"),
+                (dict(kda=dict(head_dim=128, chunk_tokens=48)), "unsupported KDA"),
+                (dict(kda=dict(head_dim=128, typo=8)), "unknown kda fields"),
+                (dict(gdn=dict(head_dim=128, min_value_heads=32)), "unknown gdn selector"),
+                (dict(typo=row), "unsupported device settings"),
+                (dict(humming=dict(input_limit=10, plans="../plans.json")), "JSON filename"),
+            ]:
+                with self.subTest(override=override):
+                    glm.write_text(json.dumps(override))
+                    with self.assertRaisesRegex(ValueError, reason):
+                        generate(root, root)
+            # Selecting another model must not open even a malformed GLM file.
+            glm.write_text("invalid")
+            generate_native(root, root, CXX, "qwen.json")
+            spec = json.loads((root / "native.json").read_text())
+            for path in ["devices/../glm.json", "/tmp/glm.json", "devices/h100/unknown.json"]:
+                spec["devices"][0]["overrides"] = [path]
+                (root / "native.json").write_text(json.dumps(spec))
+                with self.assertRaisesRegex(ValueError, "invalid or duplicate device override"):
+                    generate(root, root)
+            (root / "native.json").write_text(json.dumps(spec | dict(target="unsupported")))
+            with self.assertRaisesRegex(ValueError, "unsupported native target"):
+                generate(root, root)
+
     def test_ordered_projection_interval(self):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp)
             shutil.copytree(SPECS, out, dirs_exist_ok=True)
-            profile = out / "glm.json"
+            profile = out / "models" / "glm.json"
             glm = json.loads(profile.read_text())
             router = glm["ordered_bf16"][0]
             del router["min_input_rows"]
@@ -205,7 +292,7 @@ class NativeSpecializations(unittest.TestCase):
             spec = json.loads((out / "native.json").read_text())
             spec["profiles"].append("extra.json")
             (out / "native.json").write_text(json.dumps(spec))
-            glm = json.loads((out / "glm.json").read_text())
+            glm = json.loads((out / "models" / "glm.json").read_text())
             extra = dict(
                 kda=[glm["kda"], glm["kda"] | dict(head_dim=64),
                      glm["kda"] | dict(heads=12, chunk_tokens=32, max_tokens=8192, graph_max_seqs=96)],
@@ -216,7 +303,7 @@ class NativeSpecializations(unittest.TestCase):
                 pool=glm["pool"] | dict(pool_size=4, ordered_max_columns=524288),
                 routing=glm["routing"] | dict(local_experts=48, slots=3072),
             )
-            (out / "extra.json").write_text(json.dumps(extra))
+            (out / "models" / "extra.json").write_text(json.dumps(extra))
             generate(out, out)
             # Compile the actual generated code, including dispatch for a
             # second layout and exact selectors overriding wildcards.
@@ -254,7 +341,7 @@ int main() {
                 ("mhc_prenorm", dict(splits=3), "matching column split"),
             ):
                 with self.subTest(family=family, change=change):
-                    (out / "extra.json").write_text(json.dumps({family: glm[family] | change}))
+                    (out / "models" / "extra.json").write_text(json.dumps({family: glm[family] | change}))
                     with self.assertRaisesRegex(ValueError, reason):
                         generate(out, out)
 
@@ -267,13 +354,13 @@ int main() {
             spec["devices"] = [profile]
             profile["plans"] = ["humming_glm.json"]
             spec["devices"].append(profile | dict(device_prefix="test", sms=42))
-            model = json.loads((out / "glm.json").read_text())
+            model = json.loads((out / "devices/h100" / "glm.json").read_text())
             model["humming"]["input_limit"] = 7
-            (out / "glm.json").write_text(json.dumps(model))
+            (out / "devices/h100" / "glm.json").write_text(json.dumps(model))
             (out / "native.json").write_text(json.dumps(spec))
             generate(out, out)
             tuning = json.loads((out / "tuning.json").read_text())
-            self.assertEqual(len(tuning), 2 * len(json.loads((out / "humming_glm.json").read_text())))
+            self.assertEqual(len(tuning), 2 * len(json.loads((out / "devices/h100/humming_glm.json").read_text())))
             entry = dict(device_name="test GPU", param_dtype="bfloat16", input_activation="silu",
                          input_limit=7, fuse_down=True, use_f16_accum=False, has_bias=False,
                          input_top_k=8, num_experts=36, activation_bits=16, gemm_type="grouped_contiguous",

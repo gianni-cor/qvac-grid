@@ -7,15 +7,18 @@ if(QVAC_GRID_NATIVE_CUDA)
   set(QVAC_GRID_NATIVE_PROFILES "" CACHE STRING
       "Native profile filenames to build (semicolon-separated, default from native.json)")
   set(generator "${PROJECT_SOURCE_DIR}/tools/aot/native_specializations.py")
-  file(GLOB spec_files CONFIGURE_DEPENDS "${native_specs}/*.json")
+  file(GLOB_RECURSE spec_files CONFIGURE_DEPENDS "${native_specs}/*.json")
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${generator}" ${spec_files}
-    "${PROJECT_SOURCE_DIR}/tools/aot/native_deep_gemm.cpp"
+    "${native_dir}/specializations.py"
+    "${PROJECT_SOURCE_DIR}/tools/aot/native_codegen.py"
+    "${native_dir}/deep_gemm.cpp"
     "${PROJECT_SOURCE_DIR}/src/kernels/deep_gemm_sm90.cpp"
     "${PROJECT_SOURCE_DIR}/include/qvac_grid/kernels/deep_gemm_sm90.h"
     "${PROJECT_SOURCE_DIR}/include/qvac_grid/layers/hyperconnection/mhc_splits.h")
-  execute_process(COMMAND "${Python3_EXECUTABLE}" "${generator}" "${native_specs}" "${native_generated}"
+  execute_process(COMMAND "${Python3_EXECUTABLE}" -B "${generator}" "${native_specs}" "${native_generated}"
                   "${CMAKE_CXX_COMPILER}" ${QVAC_GRID_NATIVE_PROFILES} COMMAND_ERROR_IS_FATAL ANY)
   target_include_directories(qvac_grid_libtorch_runtime PRIVATE "${native_generated}")
+  target_sources(qvac_grid_libtorch_runtime PRIVATE "${native_dir}/../common/device_policy.cpp")
   # Compile only the communication entry points Grid calls. No JIT module,
   # Python extension, or generated source is involved in this target.
   set(fi_data "${QVAC_GRID_FLASHINFER_ROOT}/data")
@@ -60,9 +63,10 @@ if(QVAC_GRID_NATIVE_CUDA)
     COMMAND "${QVAC_GRID_NVCC_EXECUTABLE}" -std=c++20 -O3 -Xcompiler=-fPIC
       --expt-relaxed-constexpr "-gencode=arch=compute_${QVAC_GRID_CUDA_ARCH},code=sm_${QVAC_GRID_CUDA_ARCH}"
       "-I${CMAKE_CURRENT_SOURCE_DIR}/include" "-I${native_generated}" ${native_includes}
+      -MD -MF "${native_cuda_object}.d"
       -c "${native_dir}/native_cuda.cu" -o "${native_cuda_object}"
     DEPENDS "${native_generated}/native_shapes.h" ${native_dir}/native_cuda.cu include/qvac_grid/kernels/native_cuda.h
-    VERBATIM)
+    DEPFILE "${native_cuda_object}.d" VERBATIM)
   target_sources(qvac_grid_libtorch_runtime PRIVATE "${native_cuda_object}")
   target_compile_definitions(qvac_grid_libtorch_runtime PRIVATE QVAC_GRID_NATIVE_CUDA=1)
 endif()
@@ -79,10 +83,11 @@ if(QVAC_GRID_NATIVE_MOE_CUDA)
     COMMAND "${QVAC_GRID_NVCC_EXECUTABLE}" -std=c++20 -O3 -Xcompiler=-fPIC
       --expt-relaxed-constexpr -gencode=arch=compute_90a,code=sm_90a
       "-I${CMAKE_CURRENT_SOURCE_DIR}/include" "-I${native_generated}" ${native_includes}
+      -MD -MF "${moe_object}.d"
       -c "${native_dir}/native_moe.cu" -o "${moe_object}"
-    DEPENDS "${native_generated}/native_shapes.h" "${native_generated}/mix4.inc" "${native_generated}/rms.inc" ${native_dir}/native_moe.cu ${native_dir}/native_kda_tile.cuh
+    DEPENDS "${native_generated}/native_shapes.h" "${native_generated}/mix4.inc" "${native_generated}/rms.inc" ${native_dir}/native_moe.cu
             include/qvac_grid/kernels/native_moe.h include/qvac_grid/kernels/native_sampling.h
-    VERBATIM)
+    DEPFILE "${moe_object}.d" VERBATIM)
   target_sources(qvac_grid_libtorch_runtime PRIVATE "${moe_object}")
   # Use the pinned Marlin math and FP32 scratch layout, but publish each
   # complete stripe independently. The native launcher handles the final
@@ -103,8 +108,8 @@ if(QVAC_GRID_NATIVE_MOE_CUDA)
       "-I${QVAC_GRID_TVM_FFI_INCLUDE_DIR}" "-I${QVAC_GRID_JIT_KERNEL_ROOT}/include"
       "-I${QVAC_GRID_JIT_KERNEL_ROOT}/csrc" "-I${marlin_dir}" "-I${CMAKE_CURRENT_BINARY_DIR}"
       -MD -MF "${marlin_object}.d"
-      -c "${CMAKE_CURRENT_SOURCE_DIR}/src/kernels/native_marlin.cu" -o "${marlin_object}"
-    DEPENDS src/kernels/native_marlin.cu include/qvac_grid/kernels/native_moe.h
+      -c "${native_dir}/../common/quantization/marlin.cu" -o "${marlin_object}"
+    DEPENDS "${native_dir}/../common/quantization/marlin.cu" include/qvac_grid/kernels/native_moe.h
     DEPFILE "${marlin_object}.d" VERBATIM)
   target_sources(qvac_grid_libtorch_runtime PRIVATE "${marlin_object}")
   include("${native_dir}/QvacGridNativeDeepGemm.cmake")

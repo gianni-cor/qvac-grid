@@ -142,16 +142,23 @@ TileLang TVM runtimes against pinned hashes. TVM loads once with
 
 ### Experimental native CUDA dispatch
 
-The native build selects one implementation directory under `kernels/native/`
-and its data under `kernels/specs/` using the package target. The build rejects
-a missing implementation. At startup the linked target and the package target
-must both match the device. The default build keeps its compile sidecar.
+The package target selects `kernels/native/<target>/` and
+`kernels/specs/<target>/`. The target's CUDA translation units include the
+operators they support from `kernels/native/common/` alongside architecture
+implementations such as the SM90 warp-group projection and multicast gather.
+The build rejects a missing implementation. At startup the linked target and
+the package target must both match the device. The default build keeps its
+compile sidecar.
 
 The [model profiles](../kernels/specs/README.md#experimental-native-cuda)
 describe supported shapes and tuning for each operator. The generator combines
-them into one registry per target. The generated `native_shapes.h` supplies
-the same dimensions and split policies to the C++ model code and CUDA
-launchers. Projection, reduction and Engram kernels specialize on width at
+them into one registry per target. Each target has architecture defaults in
+`native.json`, model profiles in `models/` and optional device tuning in
+`devices/<device>/`. A device override matches the CUDA name prefix, SM count
+and a shape defined by the corresponding model profile. Untuned shapes keep
+their architecture policy. Humming requires an explicit matching plan.
+The generated `native_shapes.h` supplies the same dimensions and split
+policies to the C++ model code and CUDA launchers. Projection, reduction and Engram kernels specialize on width at
 compile time. At runtime the launchers match actual dimensions, row counts,
 splits and alignment. The general implementations in the same operators
 continue to handle the rest of their supported domain.
@@ -167,8 +174,8 @@ unpacker also checks the cache layout against the package before use.
 
 With native MoE enabled and `QVAC_GRID_HUMMING_ROOT` set, CMake instantiates
 the grouped and indexed FP4 GEMMs and transforms from Humming 0.1.18 CUDA headers.
-`kernels/specs/sm90/humming_deepseek.json` records the DeepSeek plans.
-`kernels/specs/sm90/humming_glm.json` holds the GLM top-8 grouped plans
+`kernels/specs/sm90/devices/h100/humming_deepseek.json` records the DeepSeek plans.
+`kernels/specs/sm90/devices/h100/humming_glm.json` holds the GLM top-8 grouped plans
 for EP4 and EP8. Numeric tile choices come from the Humming 0.1.18
 H100 heuristic used by Grid. The build instantiates them with NVCC.
 The runtime matches device prefix, SM count, sublayer, expert count, layout,

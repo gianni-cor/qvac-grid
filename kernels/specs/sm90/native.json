@@ -1,4 +1,5 @@
 {
+  "target": "sm90",
   "norm_thread_boundaries": [1024, 3072, 6144],
   "mhc_vector_min_rows": 128,
   "marlin_min_k": 2048,
@@ -6,6 +7,10 @@
   "marlin_min_slices": 8,
   "profiles": ["deepseek.json", "glm.json", "qwen.json"],
   "devices": [
-    {"device_prefix": "NVIDIA H100", "sms": 132}
+    {
+      "device_prefix": "NVIDIA H100",
+      "sms": 132,
+      "overrides": ["devices/h100/deepseek.json", "devices/h100/glm.json"]
+    }
   ]
 }

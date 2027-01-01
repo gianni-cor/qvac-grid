@@ -284,9 +284,12 @@ CMake loads `kernels/native/<target>/build.cmake` for the selected package
 target. The experimental implementation currently covers `sm90`. Python runs [the generator](../tools/aot/native_specializations.py) at
 configure time. It reads [the target specifications](../kernels/specs/README.md#experimental-native-cuda)
 and writes the shared shape header, launch cases and plan metadata to `<build>/native-generated/`.
-Changes to these specifications trigger reconfiguration.
+Changes to model, device and recipe JSON files trigger reconfiguration.
+NVCC dependency files track changes in shared operator headers.
 
 By default CMake selects all profiles in `kernels/specs/sm90/native.json`.
+Profile names are relative to `kernels/specs/sm90/models/`. Matching
+[device overrides](../kernels/specs/README.md#device-tuning) are included automatically.
 Add `-DQVAC_GRID_NATIVE_PROFILES=glm.json` to build just the GLM
 specializations, or `'-DQVAC_GRID_NATIVE_PROFILES=glm.json;deepseek.json'`
 for two profiles. The list selects native specializations only. The regular

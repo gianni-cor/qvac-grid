@@ -1,149 +1,171 @@
 """Generate native launch cases and plan metadata at configure time."""
 from functools import lru_cache
+from importlib.util import module_from_spec, spec_from_file_location
 import json
 import math
 from pathlib import Path
+import re
 import struct
-import subprocess
 import sys
-import tempfile
+
+from native_codegen import positive, read_spec, write
 
 
-def write(path, content):
-    if not path.exists() or path.read_text() != content:
-        path.write_text(content)
+@lru_cache(maxsize=None)
+def load_backend(target):
+    # Load code only from a target in the source tree, never the input specs.
+    directory = Path(__file__).resolve().parents[2] / "kernels/native"
+    if not isinstance(target, str) or not re.fullmatch(r"sm[0-9]+", target):
+        raise ValueError(f"unsupported native target {target!r}")
+    path = directory / target / "specializations.py"
+    if not path.is_file():
+        raise ValueError(f"unsupported native target {target!r}: missing {path}")
+    spec = spec_from_file_location(f"native_{target}", path)
+    backend = module_from_spec(spec)
+    spec.loader.exec_module(backend)
+    return backend
 
 
-def positive(value):
-    if type(value) is not int or not 0 < value <= 2147483647:
-        raise ValueError(f"expected a positive signed 32-bit integer, got {value!r}")
-    return value
+# Only tuning fields of registered shapes can vary by device. New layouts
+# and template arguments belong to the architecture's model profiles.
+SELECTORS = {
+    "gdn": ("head_dim", "key_heads"),
+    "kda": ("head_dim", "heads"),
+    "indexer": ("heads", "head_dim"),
+    "pool": ("pool_size",),
+    "ordered_mla": ("heads", "latent_dim", "width"),
+    "ordered_bf16": ("input_width", "output_width"),
+    "routing": ("top_k", "local_experts"),
+    "mhc_prenorm": ("width",),
+    "mhc": ("width",),
+}
+
+
+def entries(profile, key):
+    value = profile.get(key, [])
+    for row in value if isinstance(value, list) else [value]:
+        if not isinstance(row, dict):
+            raise ValueError(f"{key} must contain objects")
+        yield row
+
+
+def collect(profiles):
+    def rows(key):
+        result = []
+        for profile in profiles:
+            for row in entries(profile, key):
+                if row not in result:
+                    result.append(row)
+        return result
+    return rows
+
+
+def device_profiles(root, device, profiles, registered):
+    prefix = device["device_prefix"]
+    positive(device["sms"])
+    if not isinstance(prefix, str) or not prefix:
+        raise ValueError("missing device prefix")
+    seen = set()
+    overrides = {}
+    for filename in device.get("overrides", []):
+        path = Path(filename)
+        if (len(path.parts) != 3 or path.parts[0] != "devices" or ".." in path.parts
+                or path.name not in registered or path.name in seen
+                or not (root / path).resolve().is_relative_to((root / "devices").resolve())):
+            raise ValueError(f"invalid or duplicate device override {filename!r}")
+        seen.add(path.name)
+        if path.name in profiles:
+            directory = root / path.parent
+            override = read_spec(directory, path.name)
+            unknown = override.keys() - SELECTORS.keys() - {"humming"}
+            if unknown:
+                raise ValueError(f"{filename}: unsupported device settings {sorted(unknown)}")
+            overrides[path.name] = (directory, override, profiles[path.name])
+
+    # Iterate in profile order so a filtered build keeps its usual launch indices.
+    for name in profiles:
+        if name in overrides:
+            yield overrides[name]
 
 
 def generate(root, output, cxx="c++", *selected):
-    spec = json.loads((root / "native.json").read_text())
+    spec = read_spec(root, "native.json")
+    backend = load_backend(spec["target"])
     output.mkdir(parents=True, exist_ok=True)
     names = selected or spec["profiles"]
     if not names or len(set(names)) != len(names) or any(
             Path(name).name != name or name not in spec["profiles"] for name in names):
         raise ValueError(f"expected distinct profiles from native.json, got {names!r}")
-    profiles = [json.loads((root / path).read_text()) for path in names]
-
-    def rows(key):
-        result = []
-        for profile in profiles:
-            entries = profile.get(key, [])
-            for row in entries if isinstance(entries, list) else [entries]:
-                if not isinstance(row, dict):
-                    raise ValueError(f"{key} must contain objects")
-                if row not in result:
-                    result.append(row)
-        return result
-
-    generate_shapes(spec, rows, output)
+    models = root / "models"
+    profiles = {name: read_spec(models, name) for name in names}
+    for name, profile in profiles.items():
+        if "humming" in profile:
+            raise ValueError(f"{name}: Humming plans belong in a device override")
+    rows = collect(profiles.values())
+    devices = spec.get("devices", [])
+    targets = [(d, list(device_profiles(root, d, profiles, spec["profiles"]))) for d in devices]
+    tuning = device_tuning(targets)
+    generate_shapes(spec, rows, output, tuning, backend)
     generate_rms(rows("rms_striped"), output)
     generate_mix(rows("mix4_striped"), output)
-    devices = spec.get("devices", spec.get("humming", []))
-    generate_humming(devices, profiles, root, output)
-    generate_deep_gemm(devices, profiles, rows, root, output, cxx)
+    generate_humming(targets, output)
+    backend.generate_deep_gemm(devices, profiles.values(), rows, models, output, cxx)
 
 
-@lru_cache(maxsize=None)
-def build_enumerator(cxx):
-    # Keep one host tool for all profiles generated in this process.
-    project = Path(__file__).resolve().parents[2]
-    tmp = tempfile.TemporaryDirectory()
-    subprocess.run([cxx, "-std=c++20", "-I", project / "include",
-                    project / "tools/aot/native_deep_gemm.cpp",
-                    project / "src/kernels/deep_gemm_sm90.cpp",
-                    "-o", Path(tmp.name) / "enumerate"], check=True)
-    return tmp
-
-
-def generate_deep_gemm(devices, profiles, rows, root, output, cxx):
-    families = {}
-    requests = set()
-    schedules = set()
-
-    def add(family, *args):
-        families.setdefault(family, set()).add(tuple(map(str, args)))
-
-    tensor, columns = rows("hc_tensor"), rows("hc_columns")
-    if (tensor or columns) and not devices:
-        raise ValueError("DeepGEMM prenorm requires target devices")
-    for device in devices:
-        sms = positive(device["sms"])
-        for row in tensor:
-            for split in row["tf32_splits"]:
-                if split > row["width"] * 4 // 64:
-                    raise ValueError("invalid TF32 projection split")
-                requests.add(("prenorm", sms, split, 4 * row["width"]))
-        for row in columns:
-            requests.add(("prenorm", sms, 0, 4 * row["width"]))
-
-    for profile in profiles:
-        if "deep_gemm" not in profile:
+def device_tuning(targets):
+    """Match partial overrides against their own model before merging registries."""
+    tuning = []
+    for device, overrides in targets:
+        changes = {}
+        for directory, override, model in overrides:
+            for family, keys in SELECTORS.items():
+                for patch in entries(override, family):
+                    key = tuple(patch.get(k) for k in keys)
+                    base = next((r for r in entries(model, family)
+                                 if tuple(r.get(k) for k in keys) == key), None)
+                    if base is None or any(k in patch and type(patch[k]) is not int for k in keys):
+                        raise ValueError(f"{directory}: unknown {family} selector {key}")
+                    policies = changes.setdefault(family, {})
+                    if key in policies:
+                        raise ValueError(f"duplicate device {family} selector {key}")
+                    policies[key] = base | patch
+        if not changes:
             continue
-        recipe = json.loads((root / profile["deep_gemm"]).read_text())
-        if not devices or not recipe or recipe.keys() - {"mqa", "fp8_block32"}:
-            raise ValueError("DeepGEMM requires target devices and a supported recipe")
-        for device in devices:
-            sms = positive(device["sms"])
-            for shape in recipe.get("fp8_block32", []):
-                n, k = positive(shape["n"]), positive(shape["k"])
-                if n % 8 or k % 32 or sms % 2:
-                    raise ValueError("invalid SM90 block-32 GEMM dimensions or SM count")
-                requests.add(("fp8", sms, n, k))
-            if "mqa" in recipe:
-                mqa = recipe["mqa"]
-                exact = positive(mqa["exact_schedule_rows"])
-                if exact % 32 or not mqa["heads"]:
-                    raise ValueError("invalid SM90 MQA schedule interval or head list")
-                requests.add(("schedule", sms, exact, 0))
-                for heads in mqa["heads"]:
-                    if positive(heads) not in (32, 64):
-                        raise ValueError("unsupported SM90 MQA head count")
-                    for compressed, clean in (("false", "true"), ("false", "false"), ("true", "false")):
-                        add("sm90_fp8_mqa_logits", heads, 128, compressed, clean,
-                            128 // heads, 256, 3, 3, sms, 128, 512, "float")
-                    for queries in (1, 2):
-                        for dtype in ("float", "cutlass::bfloat16_t"):
-                            add("sm90_fp8_paged_mqa_logits", queries, heads, 128, 64,
-                                "true", "false", 3, 3, 256, 128, 512, dtype)
-
-    if requests:
-        tool = Path(build_enumerator(cxx).name) / "enumerate"
-        data = "".join(" ".join(map(str, request)) + "\n" for request in sorted(requests))
-        result = subprocess.run([tool], input=data, text=True, stdout=subprocess.PIPE, check=True)
-        for line in result.stdout.splitlines():
-            family, *args = line.split()
-            add(family, *args)
-            if family == "sched::sm90_paged_mqa_logits_metadata":
-                schedules.add(int(args[0]))
-    # The kernel masks unused rows and receives the real batch as an argument.
-    # The selected capacity also determines the launch's shared memory size.
-    selector = ["#pragma once", "namespace qvac_grid::native_shapes {",
-                "inline constexpr int mqa_capacity(long long rows) {"]
-    for count in sorted(schedules):
-        selector.append(f"  if (rows <= {count}) return {count};")
-    selector.extend(["  return 0;", "}", "}"])
-    write(output / "native_mqa.h", "\n".join(selector) + "\n")
-    write(output / "deep_gemm.json", json.dumps({k: sorted(v) for k, v in families.items()},
-                                                sort_keys=True) + "\n")
+        prefix, sms = device["device_prefix"], device["sms"]
+        for other, count, _ in tuning:
+            if sms == count and (other.startswith(prefix) or prefix.startswith(other)):
+                raise ValueError(f"overlapping prefixes for device tuning: {prefix!r}, {other!r}")
+        tuning.append((prefix, sms, changes))
+    return tuning
 
 
-def generate_shapes(spec, rows, output):
+def generate_shapes(spec, base_rows, output, tuning, backend):
+    def rows(family):
+        return base_rows(family) + [row for _, _, changes in tuning
+                                   for row in changes.get(family, {}).values()]
+
+    backend.validate(rows)
     lines = ["#pragma once", "namespace qvac_grid::native_shapes {"]
+
+    if tuning:
+        lines[1:1] = ["#include <string_view>", "#include <type_traits>"]
+        lines += ["#define QVAC_GRID_NATIVE_DEVICE_TUNING 1",
+                  "int current_device_policy();",
+                  "inline constexpr int device_policy(std::string_view name, int sms) {"]
+        for index, (prefix, sms, _) in enumerate(tuning, 1):
+            lines.append(f"  if (sms == {sms} && name.starts_with({json.dumps(prefix)})) return {index};")
+        lines += ["  return 0;", "}"]
 
     # Emit exact matches before a shape's optional wildcard. Equal entries
     # shared by profiles were coalesced by rows(). Never use profile order
     # to resolve conflicting policies.
-    def selector(family, keys, fields, optional=None):
+    def selector(family, fields, optional=None):
+        keys = SELECTORS[family]
         name = "".join(word.title() for word in family.split("_"))
         args = ", ".join("long long " + k for k in keys)
         lines.append(f"struct {name} {{ int {', '.join(fields)}; }};")
         cases = {}
-        for row in rows(family):
+        for row in base_rows(family):
             key = tuple(positive(row[k]) if k != optional or k in row else None for k in keys)
             if key in cases:
                 raise ValueError(f"duplicate {family} selector {key}")
@@ -153,6 +175,19 @@ def generate_shapes(spec, rows, output):
         for i, (key, values) in enumerate(sorted(cases.items(), key=lambda item: None in item[0])):
             test = " && ".join(f"{k} == {v}" for k, v in zip(keys, key) if v is not None)
             lines.append(f"inline constexpr {name} {family}_{i}{{{values}}};")
+            for index, (_, _, changes) in enumerate(tuning, 1):
+                override = changes.get(family, {}).get(key)
+                if override is None:
+                    continue
+                unknown = override.keys() - set(keys) - set(fields)
+                if unknown:
+                    raise ValueError(f"unknown {family} fields {sorted(unknown)}")
+                args_override = ", ".join(str(positive(override[k])) for k in fields)
+                label = f"{family}_{i}_device_{index}"
+                lines.append(f"inline constexpr {name} {label}{{{args_override}}};")
+                condition = f"{test} && " if test else ""
+                body.append(f"  if ({condition}!std::is_constant_evaluated() && "
+                            f"current_device_policy() == {index}) return &{label};")
             if test:
                 body.append(f"  if ({test}) return &{family}_{i};")
             else:
@@ -170,23 +205,12 @@ def generate_shapes(spec, rows, output):
             lines.append(f"  if ({test}) {{ launch.template operator()<{params}>(); return true; }}")
         lines.extend(["  return false;", "}"])
 
-    for r in rows("gdn"):
-        if r["head_dim"] != 128 or r["min_value_heads"] < 17:
-            raise ValueError("incompatible gdn SM90 prefill tile")
-    selector("gdn", ["head_dim", "key_heads"], ["min_value_heads", "max_prefill_chunk"], "key_heads")
-    for r in rows("kda"):
-        if r["head_dim"] not in (64, 128, 256) or r["chunk_tokens"] not in (16, 32, 64):
-            raise ValueError("unsupported KDA head or chunk tile")
-        if r["min_packed_tokens"] > r["max_tokens"]:
-            raise ValueError("empty KDA interval")
-    selector("kda", ["head_dim", "heads"], ["chunk_tokens", "min_packed_tokens", "max_tokens",
+    selector("gdn", ["min_value_heads", "max_prefill_chunk"], "key_heads")
+    selector("kda", ["chunk_tokens", "min_packed_tokens", "max_tokens",
              "graph_max_seqs"], "heads")
     dispatch("kda", ["head_dim"])
     dispatch("kda_chunk", ["chunk_tokens"], "kda")
-    for r in rows("indexer"):
-        if r["head_dim"] != 128 or r["heads"] % 16 or r["heads"] > 128:
-            raise ValueError("unsupported index score tile")
-    selector("indexer", ["heads", "head_dim"], ["tensor_min_columns"])
+    selector("indexer", ["tensor_min_columns"])
     dispatch("indexer", ["heads", "head_dim"])
     dims = sorted({row["head_dim"] for row in rows("indexer")})
     supported = " || ".join(f"dim == {dim}" for dim in dims) or "false"
@@ -198,13 +222,7 @@ def generate_shapes(spec, rows, output):
         if r["head_dim"] + r["rotary_dim"] + cols // r["scale_group"] + 7 > 2147483647:
             raise ValueError("KV row byte count exceeds signed 32-bit indexing")
     dispatch("kv_page", ["head_dim", "rotary_dim", "scale_group"])
-    for r in rows("pool"):
-        if (r["head_dim"], r["page_tokens"]) != (128, 64) or (
-                "pool_size" in r and 64 % positive(r["pool_size"])):
-            raise ValueError("unsupported pooled attention tile")
-        if r["ordered_pools"] != 512 or r["ordered_max_columns"] > 1 << 20:
-            raise ValueError("unsupported ordered top-k capacity")
-    selector("pool", ["pool_size"], ["head_dim", "page_tokens", "ordered_pools",
+    selector("pool", ["head_dim", "page_tokens", "ordered_pools",
              "ordered_max_columns"], "pool_size")
     intervals = []
     for r in rows("shifted_rms"):
@@ -215,20 +233,14 @@ def generate_shapes(spec, rows, output):
     lines.append("inline constexpr bool shifted_rms(long long width) { return width % 8 == 0 && (" +
                  (" || ".join(intervals) or "false") + "); }")
 
-    selector("ordered_mla", ["heads", "latent_dim", "width"], ["rows"])
+    selector("ordered_mla", ["rows"])
     for r in rows("ordered_bf16"):
         # Existing profiles keep the original single-vector GEMV.
         first = positive(r.setdefault("min_input_rows", 2))
         if first >= positive(r["min_rows"]):
             raise ValueError("empty ordered BF16 padding interval")
-    selector("ordered_bf16", ["input_width", "output_width"], ["min_input_rows", "min_rows"])
-    for r in rows("routing"):
-        if (r["min_slots"] < 33 or not r["min_slots"] <= r["wide_slots"] <= r["slots"] <= 4096
-                or r["wide_slots"] > 2048 or r["experts"] > 64
-                or not r["experts"] <= r["wide_experts"] <= 256):
-            raise ValueError("invalid route permutation capacity")
-    selector("routing", ["top_k", "local_experts"],
-             ["min_slots", "slots", "experts", "wide_slots", "wide_experts"], "local_experts")
+    selector("ordered_bf16", ["min_input_rows", "min_rows"])
+    selector("routing", ["min_slots", "slots", "experts", "wide_slots", "wide_experts"], "local_experts")
     for r in rows("mhc"):
         if (not r["ffn_rows"] <= r["fused_rows"] <= 32 or r["switch_rows"] > r["fused_rows"] + 1
                 or any(r[k] not in (4, 8) for k in ("small_splits", "splits"))):
@@ -236,8 +248,8 @@ def generate_shapes(spec, rows, output):
     for r in rows("mhc_prenorm"):
         if not any(c["width"] == r["width"] and r["splits"] in c["splits"] for c in rows("hc_columns")):
             raise ValueError("fixed mHC prenorm requires a matching column split")
-    selector("mhc_prenorm", ["width"], ["splits"])
-    selector("mhc", ["width"], ["ffn_rows", "fused_rows", "switch_rows", "small_splits", "splits",
+    selector("mhc_prenorm", ["splits"])
+    selector("mhc", ["ffn_rows", "fused_rows", "switch_rows", "small_splits", "splits",
                                  "post_rows", "vector_min_rows"])
     for key in ("mhc_vector_min_rows", "marlin_min_k", "marlin_max_n_exclusive", "marlin_min_slices"):
         lines.append(f"inline constexpr int {key} = {positive(spec[key])};")
@@ -335,16 +347,14 @@ def generate_mix(variants, output):
     write(output / "mix4.inc", "".join(mix.values()))
 
 
-def generate_humming(devices, profiles, root, output):
+def generate_humming(targets, output):
     plans = {}
     offset = 0
     selectors = {}
     inputs = {}
-    for device in devices:
-        prefix, sms = device["device_prefix"], positive(device["sms"])
-        if not isinstance(prefix, str) or not prefix:
-            raise ValueError("missing Humming device prefix")
-        for profile in profiles:
+    for device, overrides in targets:
+        prefix, sms = device["device_prefix"], device["sms"]
+        for directory, profile, _ in overrides:
             if "humming" not in profile:
                 continue
             tuning = profile["humming"]
@@ -352,7 +362,7 @@ def generate_humming(devices, profiles, root, output):
             if "plans" in device and filename not in device["plans"]:
                 continue
             limit = positive(tuning["input_limit"])
-            for name, plan in json.loads((root / filename).read_text()).items():
+            for name, plan in read_spec(directory, filename).items():
                 plan.update(device_prefix=prefix, sms=sms, input_limit=limit)
                 bits, quant = plan["bits"], plan["quant_method"]
                 if (bits, quant) not in ((8, "mxfp4"), (16, "mxfp4"), (16, "nvfp4")):

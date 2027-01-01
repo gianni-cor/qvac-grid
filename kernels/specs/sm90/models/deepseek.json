@@ -1,7 +1,6 @@
 {
   "deep_gemm": "deep_gemm_deepseek.json",
   "routing": {"top_k": 6, "min_slots": 33, "slots": 4096, "experts": 64, "wide_slots": 2048, "wide_experts": 256},
-  "humming": {"plans": "humming_deepseek.json", "input_limit": 10},
   "rms_striped": [
     {"width": 1280, "threads": 32},
     {"width": 5120, "threads": 64}

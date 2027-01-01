@@ -7,7 +7,6 @@
     {"input_width": 16384, "output_width": 4096, "min_input_rows": 1, "min_rows": 24}
   ],
   "routing": {"top_k": 8, "min_slots": 33, "slots": 4096, "experts": 64, "wide_slots": 2048, "wide_experts": 256},
-  "humming": {"plans": "humming_glm.json", "input_limit": 10},
   "mix4_striped": [
     {"width": 4096, "splits": [64], "prefetch_splits": [4, 8, 64], "prefetch_rows": 128, "steps": 20}
   ],

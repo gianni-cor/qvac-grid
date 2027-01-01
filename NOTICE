@@ -13,7 +13,8 @@ to registration, bindings and kernel extraction. Source inventory and
 attribution are described in third_party/README.md.
 See kernels/licenses/sglang.txt.
 
-The optional SM90 CUDA operators in kernels/native/sm90/native_cuda.cu include
+The optional CUDA operators included by kernels/native/sm90/native_cuda.cu
+from kernels/native/common and kernels/native/sm90 include
 ports of SGLang, Flash Linear Attention, causal-conv1d and FlashInfer
 operations. See kernels/licenses/sglang.txt, flash-linear-attention.txt,
 causal-conv1d.txt, flashinfer.txt and flashinfer-NOTICE.txt.
@@ -22,7 +23,8 @@ The native GDN implementation uses modified FlashInfer SM90 headers
 FlashInfer 0.7.4 context-parallel recurrence. See
 third_party/flashinfer-gdn/README.md and third_party/flashinfer-gdn/LICENSE.
 
-The optional SM90 kernels in kernels/native/sm90/native_moe.cu include CUDA C++
+The optional kernels included by kernels/native/sm90/native_moe.cu from
+kernels/native/common and kernels/native/sm90 include CUDA C++
 ports and modifications of SGLang, FlashInfer, Flash Linear Attention,
 causal-conv1d and the vLLM paged indexer. See kernels/licenses/sglang.txt,
 flashinfer.txt, flashinfer-NOTICE.txt, flash-linear-attention.txt,
