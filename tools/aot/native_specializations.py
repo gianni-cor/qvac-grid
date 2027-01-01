@@ -215,6 +215,7 @@ def generate_shapes(spec, rows, output):
     lines.append("inline constexpr bool shifted_rms(long long width) { return width % 8 == 0 && (" +
                  (" || ".join(intervals) or "false") + "); }")
 
+    selector("ordered_mla", ["heads", "latent_dim", "width"], ["rows"])
     selector("ordered_bf16", ["input_width", "output_width"], ["min_rows"])
     for r in rows("routing"):
         if (r["min_slots"] < 33 or not r["min_slots"] <= r["wide_slots"] <= r["slots"] <= 4096

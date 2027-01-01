@@ -146,33 +146,17 @@ const ParallelLMHead& Glm5NextExecutableModel::lm_head() const {
   if (!bindings_.lm_head) throw std::logic_error("GLM lm_head binding is missing");
   return bindings_.lm_head();
 }
-#ifdef QVAC_GRID_NATIVE_MOE_CUDA
-namespace {
-// A worker runs one rank's forwards serially. Limit the process-wide
-// BLAS change to the prefill body (including graph capture) and restore
-// the draft and verification policy even if a layer throws.
-struct PrefillBlasScope {
-  at::Context& context = at::globalContext();
-  const at::BlasBackend backend = context.blasPreferredBackend();
-  const at::CuBLASReductionOption reduction = context.allowBF16ReductionCuBLAS();
-  PrefillBlasScope() {
-    context.setBlasPreferredBackend(at::BlasBackend::Cublaslt);
-    context.setAllowBF16ReductionCuBLAS(false, false);
-  }
-  ~PrefillBlasScope() {
-    using Option = at::CuBLASReductionOption;
-    context.setAllowBF16ReductionCuBLAS(reduction == Option::AllowReducedPrecisionWithSplitK,
-                                      reduction != Option::DisallowReducedPrecisionDisallowSplitK);
-    context.setBlasPreferredBackend(backend);
-  }
-};
-}  // namespace
-#endif
 at::Tensor Glm5NextExecutableModel::forward_layers(at::Tensor hidden, ForwardBatch& batch,
     AuxHiddenStateList* aux) {
 #ifdef QVAC_GRID_NATIVE_MOE_CUDA
-  std::optional<PrefillBlasScope> blas;
-  if (bindings_.ordered_dp_prefill && (batch.is_extend_in_batch || batch.forward_mode == ForwardMode::EXTEND))
+  // The gathered router sees the whole DP step, but local attention and
+  // mHC must retain decode reductions while another rank prefills.
+  std::optional<ForwardFlagScope> local_decode;
+  if (bindings_.ordered_dp_prefill && batch.is_extend_in_batch && is_decode(batch.logical_forward_mode()))
+    local_decode.emplace(&ForwardContext::is_prefill, false);
+  std::optional<Glm5NextBlasScope> blas;
+  if (bindings_.ordered_dp_prefill && !local_decode &&
+      (batch.is_extend_in_batch || batch.forward_mode == ForwardMode::EXTEND))
     blas.emplace();
 #endif
   for (std::size_t i = 0; i < bindings_.layers.size(); ++i) {

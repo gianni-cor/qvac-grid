@@ -47,10 +47,41 @@ FlashInferSparseMla::FlashInferSparseMla(const PackageKernels& kernels,
   planning_workspace_ = at::empty({8 * 1024 * 1024}, bytes);
 }
 
-FlashInferSparseMla::Schedule FlashInferSparseMla::plan_chunk(std::int64_t rows) const {
-  auto qo = at::arange(rows + 1, at::TensorOptions().dtype(at::kInt));
+namespace {
+// FlashInfer 0.7.4 MLAPlanInfo (planabi2). The planner picks the KV split
+// from the total work. Plan a full group, then remove the unused queries
+// before upload so a short group needs neither padded KV slots nor launches.
+void trim_queries(const tvm::ffi::Array<std::int64_t>& info, int* data,
+                  std::int64_t rows, std::int64_t heads) {
+  const auto field = [&](int index) { return data + info[index] / sizeof(int); };
+  auto* work = field(15);
+  auto* query = field(2);
+  // Preserve cluster assignment, split order and partial output offsets.
+  // Work columns are Q/KV/partial pointers, Q/KV lengths, Q/KV starts and KV end.
+  int kept = 0;
+  for (int cluster = 0; cluster < info[1]; ++cluster) {
+    const auto first = work[cluster];
+    work[cluster] = kept;
+    for (int i = first; i < work[cluster + 1]; ++i) {
+      if (query[i] >= rows) continue;
+      for (int col : {2, 3, 4, 10, 11, 12, 13, 14}) field(col)[kept] = field(col)[i];
+      ++kept;
+    }
+  }
+  work[info[1]] = kept;
+  // Merge descriptors use packed query/head offsets. An all-zero entry
+  // is the planner's representation of an idle merge CTA.
+  for (int i = 0; i < info[0] * info[1]; ++i)
+    if (field(5)[i] >= rows * heads)
+      for (int col = 5; col <= 9; ++col) field(col)[i] = 0;
+}
+}  // namespace
+
+FlashInferSparseMla::Schedule FlashInferSparseMla::plan_chunk(
+    std::int64_t rows, std::int64_t planned_rows) const {
+  auto qo = at::arange(planned_rows + 1, at::TensorOptions().dtype(at::kInt));
   auto kv = qo * width_;
-  auto lengths = at::full({rows}, width_, qo.options());
+  auto lengths = at::full({planned_rows}, width_, qo.options());
   auto host = at::empty(planning_workspace_.sizes(), at::TensorOptions().dtype(at::kByte).pinned_memory(true));
   using PlanResult = tvm::ffi::Tuple<tvm::ffi::Array<std::int64_t>, std::int64_t>;
   const auto device = float_workspace_.device();
@@ -63,6 +94,7 @@ FlashInferSparseMla::Schedule FlashInferSparseMla::plan_chunk(std::int64_t rows)
   auto cpu = host.narrow(0, 0, bytes).view(at::kInt);
   // 0.7.4 planabi2 stages the schedule on the host. Only its live byte span
   // belongs to the graph bucket. The nonblocking copy retains pinned storage.
+  if (rows < planned_rows) trim_queries(info, cpu.data_ptr<int>(), rows, heads_);
   auto workspace = cpu.to(device, at::kInt, true);
   const auto num_works = cpu.data_ptr<int>()[info[15] / 4 + info[1]];
   const auto field = [&](int index) { return workspace.narrow(0, info[index] / 4, num_works); };
@@ -70,13 +102,16 @@ FlashInferSparseMla::Schedule FlashInferSparseMla::plan_chunk(std::int64_t rows)
   return {info, workspace, field(2).to(at::kLong), field(13), end.clone(), end, field(11), rows};
 }
 
-FlashInferSparseMla::Plan FlashInferSparseMla::plan(std::int64_t rows) const {
+FlashInferSparseMla::Plan FlashInferSparseMla::plan(
+    std::int64_t rows, std::int64_t group_rows) const {
   if (rows <= 0 || c10::cuda::currentStreamCaptureStatusMayInitCtx() != c10::cuda::CaptureStatus::None)
     throw std::invalid_argument("FlashInfer sparse MLA requires positive query rows and planning outside capture");
+  if (group_rows < 0 || group_rows > chunk_rows_)
+    throw std::invalid_argument("FlashInfer sparse MLA group size exceeds planner capacity");
   Plan result;
   while (rows > 0) {
-    auto count = std::min(rows, chunk_rows_);
-    result.push_back(plan_chunk(count));
+    const auto count = std::min(rows, group_rows ? group_rows : chunk_rows_);
+    result.push_back(plan_chunk(count, group_rows ? group_rows : count));
     rows -= count;
   }
   return result;

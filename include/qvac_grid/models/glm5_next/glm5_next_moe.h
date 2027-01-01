@@ -6,9 +6,35 @@
 #include "qvac_grid/layers/quantization/modelopt_quant.h"
 #include <c10/cuda/CUDAStream.h>
 #include <optional>
-#include <span>
+#include <vector>
 #include <utility>
 namespace qvac_grid {
+// BLAS settings are process-wide. Each rank runs its forwards serially.
+// Remember the original policy before entering prefill, including when a
+// peer needs the same gathered matrix for its decode rows.
+struct Glm5NextBlasPolicy {
+  at::BlasBackend backend = at::globalContext().blasPreferredBackend();
+  at::CuBLASReductionOption reduction = at::globalContext().allowBF16ReductionCuBLAS();
+  void apply() const;
+};
+
+class Glm5NextBlasScope {
+ public:
+  explicit Glm5NextBlasScope(Glm5NextBlasPolicy policy = {at::BlasBackend::Cublaslt,
+      at::CuBLASReductionOption::DisallowReducedPrecisionDisallowSplitK}) { policy.apply(); }
+  ~Glm5NextBlasScope() { previous_.apply(); }
+  Glm5NextBlasScope(const Glm5NextBlasScope&) = delete;
+  Glm5NextBlasScope& operator=(const Glm5NextBlasScope&) = delete;
+ private:
+  Glm5NextBlasPolicy previous_;
+};
+
+struct Glm5NextRouterRows {
+  std::vector<std::int64_t> vector_rows;
+  std::vector<std::pair<std::int64_t, std::int64_t>> decode_ranges;
+  std::optional<Glm5NextBlasPolicy> decode_policy;
+};
+
 // Rank-local MoE of a GLM5-Next layer. The caller owns TP reduction.
 class Glm5NextMoE {
  public:
@@ -26,7 +52,7 @@ class Glm5NextMoE {
   [[nodiscard]] bool local_shared() const noexcept { return local_shared_; }
   [[nodiscard]] at::Tensor shared(const at::Tensor& x) const { return shared_experts_->forward(x); }
   // Router and routed experts, without the shared expert.
-  [[nodiscard]] at::Tensor routed(const at::Tensor& x, std::span<const std::int64_t> vector_rows = {});
+  [[nodiscard]] at::Tensor routed(const at::Tensor& x, const Glm5NextRouterRows& rows = {});
   // Rows quantized as the routed experts quantize them, and the experts their
   // router picked (int32 ids, fp32 weights with the routed scale): what a large
   // gather moves in place of the BF16 rows.

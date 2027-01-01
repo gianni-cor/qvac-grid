@@ -212,6 +212,7 @@ static_assert(s::kda(128, 12)->chunk_tokens == 32 && s::kda(128, 12)->graph_max_
 static_assert(s::kda(128, 8)->max_tokens == 4096 && s::kda(128, 12)->max_tokens == 8192);
 static_assert(s::kda(64, 12) && !s::kda(96, 12));
 static_assert(s::gdn(128, 4)->min_value_heads == 32 && s::gdn(128, 8)->min_value_heads == 17);
+static_assert(s::ordered_mla(64, 512, 2051)->rows == 8 && !s::ordered_mla(64, 512, 2048));
 static_assert(s::pool(4)->ordered_max_columns == 524288 && s::pool(8)->ordered_max_columns == 1048576);
 static_assert(s::routing(8, 48)->slots == 3072 && s::routing(8, 36)->slots == 4096);
 static_assert(s::indexer(16, 128)->tensor_min_columns == 256 && !s::indexer(16, 64));

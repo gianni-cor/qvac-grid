@@ -152,7 +152,7 @@ class DsaAttentionBackend final : public AttentionBackend {
   std::shared_ptr<TopkV2Ops> indexer_ops_;
   std::unique_ptr<FlashInferSparseMla> flashinfer_mla_;
   std::shared_ptr<FlashInferSparseMla::Plan> eager_mla_plan_;
-  std::int64_t eager_mla_rows_ = 0;
+  std::pair<std::int64_t, std::int64_t> eager_mla_shape_{};
   std::unique_ptr<TrtllmSparseMla> trtllm_;
   std::unique_ptr<TrtllmRaggedAttention> ragged_;
   // High-water ragged scratch storage, scoped to this backend's device rather

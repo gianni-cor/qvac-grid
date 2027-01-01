@@ -206,7 +206,20 @@ Glm5NextMoE::Glm5NextMoE(ModelWeights& weights, const Glm5NextConfig& config,
 StandardTopKOutput Glm5NextMoE::route(const at::Tensor& x, std::optional<int64_t> live) const {
   return topk_->forward(x, gate_.forward(x), live);
 }
-at::Tensor Glm5NextMoE::routed(const at::Tensor& x, std::span<const std::int64_t> vector_rows) {
+void Glm5NextBlasPolicy::apply() const {
+  auto& context = at::globalContext();
+  using Option = at::CuBLASReductionOption;
+  context.setBlasPreferredBackend(backend);
+  context.setAllowBF16ReductionCuBLAS(reduction == Option::AllowReducedPrecisionWithSplitK,
+                                    reduction != Option::DisallowReducedPrecisionDisallowSplitK);
+}
+
+at::Tensor Glm5NextMoE::routed(const at::Tensor& x, const Glm5NextRouterRows& rows) {
+  // All ranks must route identical scores, even when the local attention
+  // ranks are using different BLAS policies.
+  std::optional<Glm5NextBlasScope> prefill;
+  if (rows.decode_policy) prefill.emplace();
+  const auto& vector_rows = rows.vector_rows;
   // A serial single-row GEMV and a row of GEMM have different reduction
   // orders, even for FP32 scores. Keep the matrix path for all other rows.
   at::Tensor logits;
@@ -219,6 +232,13 @@ at::Tensor Glm5NextMoE::routed(const at::Tensor& x, std::span<const std::int64_t
     logits = gate_.forward(x);
     for (auto row : vector_rows)
       logits.narrow(0, row, 1).copy_(gate_.forward(x.narrow(0, row, 1)));
+  }
+  if (rows.decode_policy) {
+    // A long peer prompt changes the reduction even with FP32 scores.
+    // Restore the original short matrix product for each decoding shard.
+    Glm5NextBlasScope decode(*rows.decode_policy);
+    for (auto [first, count] : rows.decode_ranges)
+      logits.narrow(0, first, count).copy_(gate_.forward(x.narrow(0, first, count)));
   }
   return experts_->forward(x, topk_->forward_output(x, logits));
 }

@@ -13,12 +13,14 @@ class NcclGroup;
 // The FFN input's attention-DP gather, replaced for one boundary call.
 struct Glm5NextGatherHook {
   // Eager ordered prefill uses the original per-request reduction shapes.
-  std::vector<std::int64_t> vector_rows;
+  Glm5NextRouterRows router;
   std::vector<std::int64_t> ffn_segments;
   bool split_mhc = false;
   bool split_linear = false;
   void clear_prefill() {
-    vector_rows.clear();
+    router.vector_rows.clear();
+    router.decode_ranges.clear();
+    router.decode_policy.reset();
     ffn_segments.clear();
     split_mhc = split_linear = false;
   }

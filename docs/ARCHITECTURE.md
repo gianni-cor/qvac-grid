@@ -213,13 +213,27 @@ BLAS settings before verification and draft execution. For narrow projections
 listed in the native `ordered_bf16` profile, the router and pooled DSA indexer
 pad short matrices with zero rows to give cuBLASLt more independent work.
 A single vector keeps its original matrix-vector reduction. In GLM ordered
-DP prefill, token counts locate single-row requests in the gathered router
-input. Packed shards exchange a row mask once per forward. The gate uses
-the original vector operation for these rows before selecting experts.
+DP prefill, ranks exchange a row mask when token counts alone cannot
+identify single-token prompts in the gathered router input. The gate uses
+the original vector operation for those prompts before selecting experts.
+When a rank decodes while a peer prefills, the mask also identifies the
+decoding shard. Local projections and mHC use the decode policy. Each
+rank recomputes the decoding shard's router scores with the original
+decode BLAS settings before expert selection.
 Local mHC readouts and Marlin projections retain the per-request reduction
 when packing crosses a split, fusion or tile boundary. A short speculative
 verification block keeps the fused attention projection through tiled calls
 when the combined input exceeds the kernel row limit.
+
+Native decode and target verification use the same fused mHC split count.
+Short prefills retain their separate split count. For shapes in the
+`ordered_mla` profile, FlashInfer plans sparse attention in fixed query
+groups so the KV split points and partial-result merges agree between a
+single token and a verification block. The host drops unused work and
+merge entries from the final group before uploading the schedule. Eager
+plans are cached by both row count and group size so adaptive prefill
+plans cannot be reused for generation.
+
 The indexer shares the padded input between its dense key and compression
 gate projections. Quantized key projections keep their original inputs.
 Only live rows reach normalization, routing and the KV cache. Quantized

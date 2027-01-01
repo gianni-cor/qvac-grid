@@ -1,5 +1,6 @@
 {
   "deep_gemm": "deep_gemm_glm.json",
+  "ordered_mla": {"heads": 64, "latent_dim": 512, "width": 2051, "rows": 8},
   "ordered_bf16": [
     {"input_width": 4096, "output_width": 288, "min_rows": 320},
     {"input_width": 4096, "output_width": 128, "min_rows": 832}

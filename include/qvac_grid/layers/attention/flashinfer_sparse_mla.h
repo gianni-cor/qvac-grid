@@ -20,13 +20,15 @@ class FlashInferSparseMla {
 
   FlashInferSparseMla(const PackageKernels&, std::int64_t heads,
       std::int64_t latent_dim, std::int64_t width);
-  Plan plan(std::int64_t rows) const;
+  // A positive group size fixes the KV split boundaries for every query,
+  // including a short last group. Zero uses FlashInfer's adaptive plan.
+  Plan plan(std::int64_t rows, std::int64_t group_rows = 0) const;
   void update(const Plan&, const at::Tensor& exact_lengths) const;
   at::Tensor forward(const Plan&, const at::Tensor& query, const at::Tensor& cache,
       const at::Tensor& topk, double sm_scale, double kv_scale) const;
 
  private:
-  Schedule plan_chunk(std::int64_t rows) const;
+  Schedule plan_chunk(std::int64_t rows, std::int64_t planned_rows) const;
   std::int64_t heads_, dim_, width_, chunk_rows_;
   at::Tensor float_workspace_, planning_workspace_;
   TVMFFISafeCallType plan_, run_;

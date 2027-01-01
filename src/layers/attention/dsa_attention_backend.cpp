@@ -1,6 +1,7 @@
 #include "qvac_grid/utils/word_copy.h"
 #ifdef QVAC_GRID_NATIVE_MOE_CUDA
 #include "qvac_grid/kernels/native_moe.h"
+#include "native_shapes.h"
 #endif
 #include "qvac_grid/layers/attention/dsa_attention_backend.h"
 #include "qvac_grid/layers/attention/kv_indices.h"
@@ -477,12 +478,22 @@ void DsaAttentionBackend::init_forward_metadata_out_graph(ForwardBatch& b, bool 
     m->use_fp8_k_scale = true;
     if (!m->use_mha) {
       const auto rows = m->cache_seqlens_int32.numel();
-      if (!graph && eager_mla_rows_ == rows) m->sparse_mla_plan = eager_mla_plan_;
+      std::int64_t group_rows = 0;
+#ifdef QVAC_GRID_NATIVE_MOE_CUDA
+      if (is_decode(b.logical_forward_mode()) || is_target_verify(b.forward_mode)) {
+        const auto& d = pool_.descriptor();
+        if (const auto* policy = native_shapes::ordered_mla(options_.local_heads,
+                d.kv_lora_rank, options_.index_topk + d.index_kpool - 1))
+          group_rows = policy->rows;
+      }
+#endif
+      const auto shape = std::make_pair(rows, group_rows);
+      if (!graph && eager_mla_shape_ == shape) m->sparse_mla_plan = eager_mla_plan_;
       if (!m->sparse_mla_plan)
-        m->sparse_mla_plan = std::make_shared<FlashInferSparseMla::Plan>(flashinfer_mla_->plan(rows));
+        m->sparse_mla_plan = std::make_shared<FlashInferSparseMla::Plan>(flashinfer_mla_->plan(rows, group_rows));
       if (!graph) {
         eager_mla_plan_ = m->sparse_mla_plan;
-        eager_mla_rows_ = rows;
+        eager_mla_shape_ = shape;
       }
       flashinfer_mla_->update(*m->sparse_mla_plan, m->cache_seqlens_int32);
     }

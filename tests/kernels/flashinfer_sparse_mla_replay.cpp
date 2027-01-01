@@ -122,6 +122,22 @@ int main(int argc, char** argv) {
       graph.replay();
       reference(output, counts);
     }
+    // Use the ordinary verification plan as the exact reference, then
+    // change the number of live rows and cross a group boundary.
+    constexpr int group = 8;
+    auto repeated_q = q.repeat({3, 1, 1});
+    auto repeated_slots = all_slots.repeat({3, 1});
+    auto lengths = at::tensor({65, 256, 257, width, 64, 129, 1, 513}, slots.options());
+    const auto grouped = [&](int n, int group_rows) {
+      auto schedule = attention.plan(n, group_rows);
+      attention.update(schedule, lengths.repeat({2}).narrow(0, 0, n));
+      return attention.forward(schedule, repeated_q.narrow(0, 0, n), cache,
+          repeated_slots.narrow(0, 0, n), sm_scale, kv_scale);
+    };
+    const auto expected = grouped(group, 0).repeat({2, 1, 1});
+    for (int n : {1, 2, 3, 4, 7, 8, 9, 12})
+      if (!at::equal(grouped(n, group), expected.narrow(0, 0, n)))
+        throw std::runtime_error("sparse MLA changed across query groups at " + std::to_string(n));
     check_chunked_replay(kernels, opts);
     std::cout << "PASS BF16 reference on the same E4M3 cache, non-unit scale, split KV, changed and restored graph lengths, multi-chunk replay\n";
   } catch (const std::exception& e) { std::cerr << e.what() << '\n'; return 1; }

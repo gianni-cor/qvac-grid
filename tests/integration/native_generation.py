@@ -13,7 +13,8 @@ import urllib.request
 def main():
     url = os.environ.get("QVAC_GRID_TEST_NATIVE_HTTP_URL", "").rstrip("/")
     corpus = os.environ.get("QVAC_GRID_TEST_NATIVE_DP_CORPUS")
-    if not url or (corpus and not Path(corpus).is_file()):
+    reference_file = os.environ.get("QVAC_GRID_TEST_NATIVE_GREEDY_REFERENCE")
+    if not url or any(p and not Path(p).is_file() for p in (corpus, reference_file)):
         return 77
     with urllib.request.urlopen(url + "/get_server_info", timeout=15) as response:
         info = json.load(response)
@@ -31,6 +32,36 @@ def main():
             result = json.load(response)
         assert result["output_ids"], result
         return result
+
+    if reference_file:
+        # Compare with a separately recorded serial run so a change to both
+        # decode and verification cannot silently move the reference.
+        cases = json.loads(Path(reference_file).read_text())
+        assert cases
+
+        def check_case(case, **options):
+            expected = case["output_ids"]
+            assert case["input_ids"] and expected
+            result = generate(dict(max_new_tokens=len(expected), ignore_eos=True),
+                              input_ids=case["input_ids"], **options)
+            actual = result["output_ids"]
+            assert actual == expected, (len(case["input_ids"]), options, actual, expected)
+
+        for case in cases:
+            check_case(case)
+        if ranks > 1 and len(cases) > 1:
+            # Put short and multi-chunk prompts on separate ranks to exercise
+            # local decode while a peer is still processing its prompt.
+            ordered = sorted(cases, key=lambda case: len(case["input_ids"]))
+            mixed_cases = [ordered[0], *reversed(ordered[1:])][:ranks]
+            barrier = Barrier(len(mixed_cases), timeout=30)
+
+            def mixed(rank):
+                barrier.wait()
+                check_case(mixed_cases[rank], routed_dp_rank=rank)
+
+            with ThreadPoolExecutor(max_workers=len(mixed_cases)) as pool:
+                list(pool.map(mixed, range(len(mixed_cases))))
 
     if ranks > 1:
         for prompt in ("Write a short sentence about a blue sky.",

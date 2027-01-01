@@ -1,5 +1,6 @@
 #ifdef QVAC_GRID_NATIVE_MOE_CUDA
 #include "qvac_grid/kernels/native_moe.h"
+#include "qvac_grid/model_executor/forward_context.h"
 #include "native_shapes.h"
 #endif
 #include "qvac_grid/layers/hyperconnection/package_mhc_kernels.h"
@@ -75,7 +76,11 @@ class Kernels final : public MhcKernels {
     const auto* policy = native_shapes::mhc(p.hidden_size);
     if (!policy || r.size(0) < 1 || r.size(0) > policy->fused_rows)
       throw std::invalid_argument("Unsupported native mHC FMA width or row count");
-    const int64_t splits = r.size(0) < policy->switch_rows ? policy->small_splits : policy->splits;
+    // A decoded token and the same token inside a verification block must
+    // have identical reduction boundaries. Prefill retains its row classes.
+    const bool generation = has_forward_context() && !get_forward_context().is_prefill;
+    const int64_t splits = !generation && r.size(0) < policy->switch_rows
+        ? policy->small_splits : policy->splits;
 #else
     if (r.size(0) < 1 || r.size(0) > 32)
       throw std::invalid_argument("package mHC FMA boundary requires 1..32 tokens");

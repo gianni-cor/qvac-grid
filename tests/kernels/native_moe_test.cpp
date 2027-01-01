@@ -10,6 +10,8 @@
 #include "qvac_grid/layers/quantization/nvfp4_marlin.h"
 #include "qvac_grid/layers/linear/bf16_gemm.h"
 #include "qvac_grid/layers/moe/moe_gate.h"
+#include "qvac_grid/layers/hyperconnection/package_mhc_kernels.h"
+#include "qvac_grid/model_executor/forward_context.h"
 #include <ATen/ATen.h>
 #include <iostream>
 #include <utility>
@@ -51,6 +53,36 @@ void check_chain_penalties(const qvac_grid::PackageKernels& kernels) {
     TORCH_CHECK(actual.view({2, 4, 16}).select(1, j).equal(expected), "chain position ", j);
   }
 }
+void check_generation_mhc(const qvac_grid::PackageKernels& kernels) {
+  using namespace qvac_grid;
+  constexpr int h = 4096;
+  const auto rows = native_shapes::mhc(h)->switch_rows;
+  const auto f = at::TensorOptions().device(at::kCUDA, 0).dtype(at::kFloat);
+  const auto b = f.dtype(at::kBFloat16);
+  auto x = at::randn({rows, h}, b), r = at::randn({rows, 4, h}, b);
+  auto post = at::rand({rows, 4}, f), combine = at::rand({rows, 4, 4}, f);
+  auto fn = at::randn({24, h * 4}, f) * 0.001;
+  auto scale = at::ones({3}, f), base = at::randn({24}, f), norm = at::randn({h}, b);
+  auto mhc = make_package_mhc_kernels(kernels);
+  const auto run = [&](int n) {
+    return mhc->fused(x.narrow(0, 0, n), r.narrow(0, 0, n), post.narrow(0, 0, n),
+        combine.narrow(0, 0, n), fn, scale, base, norm, {4, h, 1.e-6, 1.e-6, 2., 20});
+  };
+  const auto check = [](const MhcBoundaryOutput& a, const MhcBoundaryOutput& b) {
+    TORCH_CHECK(a.residual[0].equal(b.residual[0]) &&
+        a.pre.layer_input[0].equal(b.pre.layer_input[0]) &&
+        a.pre.post[0].equal(b.pre.post[0]) && a.pre.combine[0].equal(b.pre.combine[0]),
+        "mHC changed the first token's residual or mixing coefficients");
+  };
+  const auto single = run(1), block = run(rows);
+  AttentionBackend backend;
+  ForwardContextScope context({backend});
+  check(run(1), block);
+  check(run(rows), block);
+  ForwardFlagScope prefill(&ForwardContext::is_prefill, true);
+  check(run(1), single);
+}
+
 void check_ordered_projections(const qvac_grid::PackageKernels& kernels) {
   qvac_grid::ModelWeights weights;
   const auto device = at::Device(at::kCUDA, 0);
@@ -749,6 +781,7 @@ int main(int argc, char** argv) try {
         qvac_grid::KernelManifest::from_file(dir + "/manifest.json"), dir);
     qvac_grid::PackageKernels kernels(package, 0);
     check_ordered_projections(kernels);
+    check_generation_mhc(kernels);
     check_chain_penalties(kernels);
     {
       // Straddle the native chunked-solve threshold in one packed batch.

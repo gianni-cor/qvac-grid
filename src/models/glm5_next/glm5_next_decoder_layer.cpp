@@ -70,35 +70,38 @@ void Glm5NextGatherHook::prepare_prefill(const ForwardBatch& b, NcclGroup& group
             [](auto n) { return n % nvfp4_marlin_tile_rows != 0; });
   }
 
-  // Every request contributes at least one logprob row. With at most
-  // one per rank the synchronized counts already identify every GEMV.
-  // Exchange a mask only when the counts alone are ambiguous.
+  // Only single-token prefills use GEMV. A one-row shard may also
+  // contain decode work when another rank is extending its prompt.
   const auto& logits = b.global_num_tokens_for_logprob_cpu.value();
-  const bool packed = std::any_of(logits.begin(), logits.end(), [](auto n) { return n > 1; }) ||
-      (b.dp_padding_mode == DpPaddingMode::MAX_LEN && !b.original_global_num_tokens_cpu);
   const auto& live = b.original_global_num_tokens_cpu ? *b.original_global_num_tokens_cpu : counts;
-  std::vector<std::vector<std::uint8_t>> masks;
-  if (packed) {
-    std::vector<std::uint8_t> mask(*std::max_element(counts.begin(), counts.end()));
+  const bool ambiguous = std::any_of(logits.begin(), logits.end(), [](auto n) { return n > 1; }) ||
+      std::find(live.begin(), live.end(), 1) != live.end() ||
+      (b.dp_padding_mode == DpPaddingMode::MAX_LEN && !b.original_global_num_tokens_cpu);
+  if (!ambiguous) return;
+  std::vector<std::uint8_t> mask(*std::max_element(counts.begin(), counts.end()));
+  enum : std::uint8_t { vector_prompt = 1, decode = 2 };
+  if (is_decode(b.logical_forward_mode())) {
+    std::fill_n(mask.begin(), local, decode);
+  } else if (b.extend_seq_lens_cpu) {
     std::int64_t first = 0;
-    if (b.extend_seq_lens_cpu) {
-      for (auto n : *b.extend_seq_lens_cpu) {
-        if (n == 1) mask.at(first) = 1;
-        first += n;
-      }
-    } else if (is_decode(b.forward_mode)) {
-      std::fill_n(mask.begin(), local, 1);
+    for (auto n : *b.extend_seq_lens_cpu) {
+      if (n == 1) mask.at(first) = vector_prompt;
+      first += n;
     }
-    masks = group.all_gather_bytes(mask);
   }
+  const auto masks = group.all_gather_bytes(mask);
   std::int64_t offset = 0;
   for (std::size_t rank = 0; rank < counts.size(); ++rank) {
-    if (packed) {
+    const auto& shard = masks.at(rank);
+    if (counts[rank] && shard[0] == decode) {
+      router.decode_ranges.emplace_back(offset, counts[rank]);
+    } else {
       for (std::int64_t j = 0; j < counts[rank]; ++j)
-        if (masks.at(rank)[j]) vector_rows.push_back(offset + j);
-    } else if (live.at(rank) == 1) vector_rows.push_back(offset);
+        if (shard[j] == vector_prompt) router.vector_rows.push_back(offset + j);
+    }
     offset += counts[rank];
   }
+  if (!router.decode_ranges.empty()) router.decode_policy.emplace();
 }
 #endif
 Glm5NextDecoderLayer::Glm5NextDecoderLayer(ModelWeights& weights,
@@ -380,7 +383,7 @@ at::Tensor Glm5NextDecoderLayer::forward_local_moe(const at::Tensor& contributio
   }
   if (!gathered) throw std::logic_error("GLM FFN boundary did not gather its rows");
   auto output = local.prequantized ? moe_->forward_prequantized(*local.prequantized, local.stage)
-      : local.shared_on_gathered && tp_group_->rank() == 0 ? moe_->forward(input) : moe_->routed(input, gather_hook_->vector_rows);
+      : local.shared_on_gathered && tp_group_->rank() == 0 ? moe_->forward(input) : moe_->routed(input, gather_hook_->router);
   if (local.shared.defined()) {
     const auto current = c10::cuda::getCurrentCUDAStream(output.device().index());
     if (local.shared_done) {
