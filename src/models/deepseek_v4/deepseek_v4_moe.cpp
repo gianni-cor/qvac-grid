@@ -286,15 +286,15 @@ DeepseekV4RoutingOutput
 DeepseekV2MoE::route(const at::Tensor &hidden_states,
                      const at::Tensor &input_ids,const at::Tensor& correction_bias_alt,
                      std::optional<std::int64_t> bias_alt_token_id, double renormalize_epsilon,
-                     bool single_row_schedule) const {
+                     std::int64_t reference_rows) const {
   DeepseekV4RoutingOutput result;
   constexpr std::int64_t tiny_limit = 16;
-  if (hidden_states.size(0) <= tiny_limit) {
-    result.logits = ops_->tiny_router_gemm(hidden_states, *gate_weight_, single_row_schedule);
-  } else if (single_row_schedule) {
+  if (hidden_states.size(0) <= tiny_limit && reference_rows <= tiny_limit) {
+    result.logits = ops_->tiny_router_gemm(hidden_states, *gate_weight_, reference_rows);
+  } else if (reference_rows > 0 && reference_rows <= tiny_limit) {
     std::vector<at::Tensor> tiles;
     for (const auto& tile : hidden_states.split(tiny_limit))
-      tiles.push_back(ops_->tiny_router_gemm(tile, *gate_weight_, true));
+      tiles.push_back(ops_->tiny_router_gemm(tile, *gate_weight_, reference_rows));
     result.logits = at::cat(tiles);
   } else {
     result.logits = ops_->linear_bf16_fp32(hidden_states, *gate_weight_);

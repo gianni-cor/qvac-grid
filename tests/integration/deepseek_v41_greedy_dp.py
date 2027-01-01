@@ -92,6 +92,12 @@ def main():
     # Move each prompt through different positions in the gathered expert
     # input. An uneven wave also exercises the return on idle ranks.
     workloads = [(512, ranks), (2048, ranks // 2)]
+    # Put several sequences on each shard so the gathered router operand
+    # grows beyond the single-request graph bucket.
+    if not info.get("speculative_algorithm"):
+        per_rank = min(3, (info.get("max_running_requests") or 0) // ranks)
+        if per_rank > 1:
+            workloads.append((64, ranks * per_rank))
     # Only a full chunk on every shard exercises two-batch overlap.
     chunk = info.get("chunked_prefill_size")
     if info.get("enable_two_batch_overlap") and chunk and chunk > 0:
@@ -106,7 +112,7 @@ def main():
             barrier.wait()
             return generate(prompt, (index + offset) % ranks)
 
-        reference = [generate(repeated(i, length), i) for i in range(count)]
+        reference = [generate(repeated(i, length), i % ranks) for i in range(count)]
         with ThreadPoolExecutor(max_workers=count) as pool:
             for offset in (0, 1, ranks - 1):
                 tokens = list(pool.map(wave, range(count)))

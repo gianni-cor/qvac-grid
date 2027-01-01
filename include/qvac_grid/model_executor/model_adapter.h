@@ -183,6 +183,9 @@ class ModelAdapter {
       const noexcept {
     return std::nullopt;
   }
+  // Per-shard prefill admission can depend on the resolved speculation mode.
+  [[nodiscard]] virtual std::optional<std::int64_t> default_prefill_max_requests(
+      const ServerArgs&) const { return std::nullopt; }
   // Config-time model defaults, applied before the catalog. Implementations
   // must preserve explicit CLI values; the catalog is the next defaults layer.
   virtual void apply_server_arg_overrides(ServerArgs&) const {}

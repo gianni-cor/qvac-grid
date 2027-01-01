@@ -7,10 +7,10 @@ namespace qvac_grid {
 class TinyGemm {
  public:
   TinyGemm(const PackageKernels&, int64_t n, int64_t k, at::ScalarType output_dtype);
-  // Use the one-row reduction schedule for all rows when the batch must
-  // reproduce independent vector products.
+  // A nonzero reference width selects the same reduction for each tile,
+  // even when its actual row count differs from a standalone request.
   at::Tensor forward(const at::Tensor& x, const at::Tensor& weight,
-                     bool single_row_schedule = false) const;
+                     std::int64_t reference_rows = 0) const;
   // forward into `output` [M, N] (contiguous, the output dtype).
   void forward_into(const at::Tensor& x, const at::Tensor& weight, const at::Tensor& output) const;
   int64_t mma_min_m() const { return mma_min_m_; }

@@ -184,8 +184,8 @@ DeepseekV4LayerCall make_deepseek_v4_dp_layer_call(
   rows->attn_tp = dp.attn_tp.get();
   rows->kernels = dp.kernels;
   rows->local_rows = batch.input_ids.size(0);
-  rows->single_row_router = dp.single_row_decode_router && !batch.is_extend_in_batch &&
-      is_decode_or_idle(batch.forward_mode);
+  if (!batch.is_extend_in_batch && is_decode_or_idle(batch.forward_mode))
+    rows->router_reference_rows = dp.decode_router_reference_rows;
   // Equal MAX_LEN slots, one TP rank per shard: the gather and the return
   // ride the custom all-reduce planes (DpRowTransport).
   if (dp.row_transport && batch.dp_padding_mode == DpPaddingMode::MAX_LEN &&

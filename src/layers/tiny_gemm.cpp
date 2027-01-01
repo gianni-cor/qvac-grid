@@ -79,14 +79,14 @@ TinyGemm::TinyGemm(const PackageKernels& kernels, int64_t n, int64_t k,
 }
 
 at::Tensor TinyGemm::forward(const at::Tensor& x, const at::Tensor& weight,
-                             bool single_row_schedule) const {
+                             std::int64_t reference_rows) const {
   if (!x.is_cuda() || x.get_device() != device_ || x.dim() != 2 ||
       x.scalar_type() != at::kBFloat16 || x.size(1) != k_ || !x.is_contiguous() ||
       weight.device() != x.device() || weight.scalar_type() != at::kBFloat16 ||
       weight.dim() != 2 || weight.size(0) != n_ || weight.size(1) != k_ || !weight.is_contiguous())
     throw std::invalid_argument("tiny_gemm requires contiguous BF16 [M,K] and [N,K] on its package device");
   auto output = at::empty({x.size(0), n_}, x.options().dtype(output_dtype_));
-  const auto schedule_rows = single_row_schedule ? 1 : x.size(0);
+  const auto schedule_rows = reference_rows > 0 ? reference_rows : x.size(0);
   if (x.size(0)) kernel_call(schedule_rows >= mma_min_m_ ? mma_ : simt_, x.device(), x, weight, output);
   return output;
 }

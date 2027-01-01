@@ -137,7 +137,8 @@ void DeepseekV4Hyperconnection::check_residual(const at::Tensor& x) const {
     throw std::invalid_argument("invalid pre-from-previous HC residual");
 }
 DeepseekHcTriplet DeepseekV4Hyperconnection::mix_stats(const at::Tensor& x,
-    std::optional<c10::cuda::CUDAStream> stats_stream,std::int64_t parent_rows) const {
+    std::optional<c10::cuda::CUDAStream> stats_stream,std::int64_t parent_rows,
+    bool single_row_sinkhorn) const {
   check_residual(x);
   if(stats_stream) {
     const auto main_stream=c10::cuda::getCurrentCUDAStream(x.get_device());
@@ -148,7 +149,7 @@ DeepseekHcTriplet DeepseekV4Hyperconnection::mix_stats(const at::Tensor& x,
     // recorded use would keep each sublayer's residual alive for the whole
     // graph (about 1.2 GiB per rank in a 512-row V4.1 verify graph).
     c10::cuda::CUDAStreamGuard guard(*stats_stream);
-    auto stats=mix_stats(x,{},parent_rows);
+    auto stats=mix_stats(x,{},parent_rows,single_row_sinkhorn);
     for(const auto& tensor:{stats.pre,stats.post,stats.combine})
       c10::cuda::CUDACachingAllocator::recordStream(tensor.storage().data_ptr(),main_stream);
     return stats;
@@ -187,7 +188,7 @@ DeepseekHcTriplet DeepseekV4Hyperconnection::mix_stats(const at::Tensor& x,
   }
   native_moe::mhc_stats(partial, square, scale_, base_, result.pre, result.post, result.combine,
                         params_.hidden_size, params_.rms_norm_eps, params_.hc_eps, params_.sinkhorn_iters,
-                        s != 1 && !range && !projection_policy_.plain_fused_sinkhorn);
+                        !single_row_sinkhorn && s != 1 && !range && !projection_policy_.plain_fused_sinkhorn);
 #else
   using Backend=DeepseekHcProjectionPolicy::Backend;
   const auto* range=(parts_[0].defined() || tf32_parts_[0].defined()) ? projection_policy_.select(s) : nullptr;
@@ -227,7 +228,7 @@ DeepseekHcTriplet DeepseekV4Hyperconnection::mix_stats(const at::Tensor& x,
         {static_cast<std::uint32_t>((m+block_m-1)/block_m),static_cast<std::uint32_t>(slices),1},stream);
   }
   TritonLaunchArgs b;
-  if (s==1 || compensated || projection_policy_.plain_fused_sinkhorn) {
+  if (single_row_sinkhorn || s==1 || compensated || projection_policy_.plain_fused_sinkhorn) {
     b.pointer(partial).pointer(sq).pointer(scale_).pointer(base_).pointer(result.pre).pointer(result.post).pointer(result.combine)
         .integer(m).float32(1.0/k).float32(params_.rms_norm_eps).constexpr_int(mix).constexpr_int(hc)
         .constexpr_int(slices).constexpr_int(params_.sinkhorn_iters).constexpr_float(params_.hc_eps);

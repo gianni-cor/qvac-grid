@@ -63,7 +63,7 @@ public:
   route(const at::Tensor &hidden_states, const at::Tensor &input_ids,
         const at::Tensor& correction_bias_alt = {},
         std::optional<std::int64_t> bias_alt_token_id = std::nullopt,
-        double renormalize_epsilon = 0.0, bool single_row_schedule = false) const;
+        double renormalize_epsilon = 0.0, std::int64_t reference_rows = 0) const;
   // Leaves the given rows (bool [tokens, 1]; undefined: none) out of the
   // routed-expert dispatch: their ids become -1, which the Marlin alignment
   // places in its skipped inactive prefix and whose output rows it zeroes.

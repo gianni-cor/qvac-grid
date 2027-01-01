@@ -220,16 +220,19 @@ DeepseekHcState DeepseekV41DecoderLayer::forward(
       stats_input_ready_.record(main_stream);stats_input_ready_.block(*stats_stream_);
     }
   };
+  const auto* rows = call.dp_rows();
+  // The split Sinkhorn reduction rounds differently from a standalone
+  // decode. Keep each row on that same schedule as other shards join.
+  const bool independent_decode = rows && mode == ForwardMode::DECODE && !rows->config->speculative;
   const auto mix_stats=[&](const DeepseekV4Hyperconnection& hc,const at::Tensor& residual) {
-    if(!overlap_stats)return hc.mix_stats(residual);
-    auto stats=hc.mix_stats(residual,stats_stream_);
+    if(!overlap_stats)return hc.mix_stats(residual, {}, 0, independent_decode);
+    auto stats=hc.mix_stats(residual,stats_stream_,0,independent_decode);
     stats_done_.record(*stats_stream_);
     return stats;
   };
   const auto dump=[&](const std::string& name,const at::Tensor& t) {
     if(dump_rank_ && debug_tensor_dump_enabled()) debug_tensor_dump(dump_prefix_+name,t);
   };
-  const auto* rows = call.dp_rows();
   const bool two_batch = rows && rows->two_batch;
   const bool split = two_batch && stages && stages->core && stages->project && !overlap_stats &&
       rows->config->topology.attn_tp_size() == 1 && !debug_tensor_dump_enabled();
@@ -475,7 +478,7 @@ DeepseekHcState DeepseekV41DecoderLayer::forward(
     // Vision routing renormalizes with a 1e-20 sum epsilon.
     auto routing=gathered ? std::move(gathered->routing)
         : moe_->route(x, moe.input_ids, vision_correction_bias_, image_token_id_,
-                      image_token_id_ ? 1e-20 : 0.0, rows && rows->single_row_router);
+                      image_token_id_ ? 1e-20 : 0.0, rows ? rows->router_reference_rows : 0);
     dump(".mlp.gate",routing.logits);
     dump(".mlp.topk_weights",routing.weights);
     dump(".mlp.topk_ids",routing.ids);
@@ -706,7 +709,7 @@ void DeepseekV41DecoderLayer::forward_idle(const AllReduce& call) const {
   }
   auto routing=gathered ? std::move(gathered->routing)
       : moe_->route(moe.input, moe.input_ids, vision_correction_bias_, image_token_id_,
-                    image_token_id_ ? 1e-20 : 0.0, call.dp_rows()->single_row_router);
+                    image_token_id_ ? 1e-20 : 0.0, call.dp_rows()->router_reference_rows);
   moe_->exclude_rows(routing,moe.padding_rows);
   auto routed = moe_->routed_experts(moe.input,routing);
   if (deepseek_v41_local_shared(moe_config_.moe_runner_backend,

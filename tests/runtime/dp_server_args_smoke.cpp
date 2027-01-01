@@ -361,6 +361,15 @@ int main() {
     require(branch([](auto& c) { c.attn_dp_enabled = false; c.enable_dp_lm_head = false; }).empty(),
             "DFLASH without DP");
 
+    const auto admission = [&](std::vector<std::string> extra) {
+      extra.insert(extra.end(), {"--tp-size", "8", "--disable-overlap-schedule"});
+      return resolved(v41, std::move(extra)).prefill_max_requests;
+    };
+    require(!admission({}), "V4.1 TP-only keeps packed prefill");
+    require(admission({"--attn-dp-size", "8"}) == 1, "V4.1 independent DP prefills");
+    require(admission({"--attn-dp-size", "8", "--prefill-max-requests", "3"}) == 3,
+            "V4.1 explicit prefill limit");
+
     // Decoder SWA bounded replay resolves on for TP-only and attention TP 1,
     // off for attention DP with an attention-TP group; an explicit enable
     // there is rejected.

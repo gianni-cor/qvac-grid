@@ -1708,13 +1708,21 @@ first and decode second, with idle ranks participating in both collectives.
 Each request advances once. Uniform prefill and decode steps still use one
 forward.
 
+When attention DP is enabled and speculation is off, each shard admits one new
+prompt per prefill step by default. This keeps another prompt's length
+from changing the projection and reduction kernels. Shards still prefill
+in parallel and decode multiple requests together. Setting
+`--prefill-max-requests` above one allows packed prefills on the same
+shard and can change greedy token IDs.
+
 The router keeps the reduction schedule used by a single request in the
-selected execution mode. With CUDA graphs disabled, a sparse decode can
-gather just one row. In that layout the router uses the single-row GEMM
-schedule for the whole decode batch, including idle ranks that run experts.
-It tiles larger inputs to fit the kernel. A captured decode can have padded
-slots even for one request, so greedy IDs can still differ between graph
-and eager execution.
+selected execution mode, including on idle ranks that run experts.
+An eager decode can gather only the active shard. A captured decode can
+have padded slots on every shard, so greedy IDs can still differ between
+graph and eager execution. Larger batches use tiles of the same small
+matrix kernel when the standalone request uses that kernel. During decode,
+hyperconnection normalization also retains the single-request Sinkhorn
+reduction order for each row.
 
 ### Two-batch overlap
 

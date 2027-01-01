@@ -614,6 +614,8 @@ void resolve_server_args(ServerArgs& result) {
   }
   handle_linear_replayssm(result, adapter && adapter->supports_linear_replayssm_spec());
   handle_data_parallelism(result, adapter.get(), config.architectures);
+  if (adapter && !result.prefill_max_requests)
+    result.prefill_max_requests = adapter->default_prefill_max_requests(result);
   const bool dp_spec_prefill_coordination = handle_dp_spec_prefill_coordination(result);
   handle_dflash_data_parallelism(result);
   handle_dspark_data_parallelism(result, adapter.get());
