@@ -20,7 +20,7 @@ class TinyGemm {
   int device_;
   int64_t n_, k_, mma_min_m_ = int64_t{1} << 30, max_rows_ = 16;
   at::ScalarType output_dtype_;
-  TVMFFISafeCallType simt_ = nullptr, mma_ = nullptr;
+  grid_kernel::Entry simt_ = nullptr, mma_ = nullptr;
   std::string simt_name_, mma_name_;
 };
 }  // namespace qvac_grid

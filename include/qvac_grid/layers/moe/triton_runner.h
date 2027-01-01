@@ -1,7 +1,7 @@
 #pragma once
 
+#include "qvac_grid/kernels/kernel_entry.h"
 #include <ATen/ATen.h>
-#include <tvm/ffi/c_api.h>
 #include <cuda.h>
 
 #include <cstdint>
@@ -104,8 +104,8 @@ private:
   // moe_sum_reduce_triton), compiled at run time by the block-quantized package.
   bool packaged_triton_{false};
   PackageKernels *kernels_{nullptr};
-  TVMFFISafeCallType per_token_group_quant_{nullptr};
-  TVMFFISafeCallType activation_filtered_{nullptr};
+  grid_kernel::Entry per_token_group_quant_{nullptr};
+  grid_kernel::Entry activation_filtered_{nullptr};
   // is_arch_support_pdl(), queried once: USE_GDC / GDC_EARLY / launch_pdl.
   bool pdl_supported_{false};
   at::Tensor sorted_token_ids_;

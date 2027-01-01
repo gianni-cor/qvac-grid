@@ -136,11 +136,11 @@ def build_package(template: Path, built: Path, output: Path,
                 raise PackageError(f"{name}: {source.name} incompatible kernel ABI {abi}")
             if record["file"].startswith(("libqvac_grid_common_ops_", "libqvac_grid_fa3_")) and not abi:
                 raise PackageError(f"{name}: {source.name} missing native dispatcher ABI receipt")
-            # A legacy TVM-FFI binary can be reused only with its original
-            # template. Never assign a native receipt to an unverified build.
-            if record["abi_kind"] == "tvm_ffi_safe_call" and not abi and (
-                    kernel_revision != manifest["data_revision"]):
-                raise PackageError(f"{name}: {source.name} incompatible TVM-FFI receipt")
+            if record["abi_kind"] == "native_cpp":
+                if not abi or "apache_tvm_ffi" in dependencies:
+                    raise PackageError(f"{name}: {source.name} missing native C++ ABI receipt")
+                if not set(record["entrypoints"]).issubset(provenance.get("symbols", [])):
+                    raise PackageError(f"{name}: {source.name} missing native C++ entrypoints")
         elif kernel_revision is not None and kernel_revision != revision:
             raise PackageError(f"{name}: {source.name} was built from SGLang "
                                f"{kernel_revision}, expected {revision}")

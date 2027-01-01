@@ -1,6 +1,7 @@
+#include "qvac_grid/kernels/kernel_abi.h"
 #include "qvac_grid/layers/rotary_embedding.h"
 #include "qvac_grid/kernels/package_kernels.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 #include <cmath>
 #include <stdexcept>
 
@@ -24,7 +25,7 @@ void complex_rope_out(const PackageKernels& kernels, const at::Tensor& q,
     const auto matches=[&](const char* key,const std::string& value) {
       const auto it=a.selectors.find(key);return it!=a.selectors.end() && it->second==value;
     };
-    if (a.abi_kind=="tvm_ffi_safe_call" && matches("operation","complex_rope_out") &&
+    if (a.abi_kind==QVAC_GRID_CALL_ABI && matches("operation","complex_rope_out") &&
         matches("head_dim",std::to_string(q.size(2))) &&
         matches("rotary_dim",std::to_string(freqs.size(1))) && matches("dtype",dtype)) {
       if(selected)throw std::runtime_error("ambiguous complex RoPE package specialization");
@@ -33,7 +34,7 @@ void complex_rope_out(const PackageKernels& kernels, const at::Tensor& q,
   }
   if(!selected)throw std::runtime_error("no packaged complex RoPE output kernel for "+dtype+
       " head_dim="+std::to_string(q.size(2))+" rotary_dim="+std::to_string(freqs.size(1)));
-  tvm_ffi_call(kernels.tvm_function(selected->operation,eps?"norm_rope":"rope"),q.device(),
+  kernel_call(kernels.kernel_function(selected->operation,eps?"norm_rope":"rope"),q.device(),
       q,out,freqs,positions,static_cast<float>(eps.value_or(0)));
 }
 }  // namespace qvac_grid

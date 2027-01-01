@@ -1,5 +1,5 @@
 #include "qvac_grid/layers/tiny_gemm.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 #include <c10/cuda/CUDAGuard.h>
 #include <algorithm>
 #include <array>
@@ -43,10 +43,10 @@ TinyGemm::TinyGemm(const PackageKernels& kernels, int64_t n, int64_t k,
     n_tile = schedule.array().at(0).integer();
     if (n / n_tile <= sms) break;
   }
-  if (!simt_name_.empty()) simt_ = kernels.tvm_function(selected->operation, simt_name_);
+  if (!simt_name_.empty()) simt_ = kernels.kernel_function(selected->operation, simt_name_);
   const auto mma = json::parse(selected->selectors.at("mma_schedules"));
   if (!mma.array().empty()) {
-    const auto probe = kernels.tvm_function("tiny_gemm_schedule_probe", "get_max_active_clusters");
+    const auto probe = kernels.kernel_function("tiny_gemm_schedule_probe", "get_max_active_clusters");
     std::map<std::pair<int64_t, int64_t>, int64_t> occupancy;
     using Score = std::tuple<int64_t, bool, bool, int64_t, int64_t>;
     Score best; bool found = false;
@@ -56,7 +56,7 @@ TinyGemm::TinyGemm(const PackageKernels& kernels, int64_t n, int64_t k,
         const int64_t waves = 16 * k / cluster * 2 <= 32768 && warps <= 8 ? 2 : 1;
         const auto key = std::make_pair(cluster, waves);
         if (!occupancy.contains(key))
-          occupancy[key] = tvm_ffi_call(probe, at::Device(at::kCUDA, device_), cluster, waves).cast<int64_t>();
+          occupancy[key] = kernel_call(probe, at::Device(at::kCUDA, device_), cluster, waves).cast<int64_t>();
         if (!occupancy[key]) throw std::runtime_error("tiny_gemm: no schedulable clusters");
         if (n / 16 > occupancy[key]) continue;
       }
@@ -68,7 +68,7 @@ TinyGemm::TinyGemm(const PackageKernels& kernels, int64_t n, int64_t k,
       }
     }
     if (!found) throw std::runtime_error("tiny_gemm: missing legal MMA schedule");
-    mma_ = kernels.tvm_function(selected->operation, mma_name_);
+    mma_ = kernels.kernel_function(selected->operation, mma_name_);
     mma_min_m_ = simt_ ? std::max<int64_t>(2, std::nearbyint(1 + 300.0 / (k * (4 + n_tile) / 128.0))) : 1;
   }
   if (const auto it = selected->selectors.find("mma_min_m"); it != selected->selectors.end())
@@ -85,7 +85,7 @@ at::Tensor TinyGemm::forward(const at::Tensor& x, const at::Tensor& weight) cons
       weight.dim() != 2 || weight.size(0) != n_ || weight.size(1) != k_ || !weight.is_contiguous())
     throw std::invalid_argument("tiny_gemm requires contiguous BF16 [M,K] and [N,K] on its package device");
   auto output = at::empty({x.size(0), n_}, x.options().dtype(output_dtype_));
-  if (x.size(0)) tvm_ffi_call(x.size(0) >= mma_min_m_ ? mma_ : simt_, x.device(), x, weight, output);
+  if (x.size(0)) kernel_call(x.size(0) >= mma_min_m_ ? mma_ : simt_, x.device(), x, weight, output);
   return output;
 }
 void TinyGemm::forward_into(const at::Tensor& x, const at::Tensor& weight, const at::Tensor& output) const {
@@ -97,6 +97,6 @@ void TinyGemm::forward_into(const at::Tensor& x, const at::Tensor& weight, const
       weight.device() != x.device() || weight.scalar_type() != at::kBFloat16 ||
       weight.dim() != 2 || weight.size(0) != n_ || weight.size(1) != k_ || !weight.is_contiguous())
     throw std::invalid_argument("tiny_gemm requires contiguous BF16 [M,K] and [N,K] on its package device");
-  if (x.size(0)) tvm_ffi_call(x.size(0) >= mma_min_m_ ? mma_ : simt_, x.device(), x, weight, output);
+  if (x.size(0)) kernel_call(x.size(0) >= mma_min_m_ ? mma_ : simt_, x.device(), x, weight, output);
 }
 }  // namespace qvac_grid

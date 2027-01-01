@@ -1,13 +1,13 @@
 #ifdef QVAC_GRID_NATIVE_MOE_CUDA
+#include "qvac_grid/kernels/kernel_entry.h"
 #include "native_shapes.h"
 #endif
 #include "qvac_grid/kernels/native_moe.h"
 #include "qvac_grid/models/deepseek_v4/deepseek_v4_low_ratio_indexer.h"
-#include "qvac_grid/kernels/tvm_ffi_bridge.h"
+#include "qvac_grid/kernels/tensor_bridge.h"
 #include "qvac_grid/model_executor/pool_configurator.h"
 #include <c10/cuda/CUDAGuard.h>
 #include <c10/cuda/CUDAStream.h>
-#include <tvm/ffi/function.h>
 #include <algorithm>
 #include <cmath>
 namespace qvac_grid {
@@ -84,9 +84,9 @@ at::Tensor DeepseekV41Indexer::small_linear(const at::Tensor& x,const at::Tensor
       std::to_string(weight.size(0))+" K="+std::to_string(weight.size(1)));
   if(x.size(0)<1 || x.size(0)>std::stoll(found->selectors.at("max_m"))) return at::linear(x,weight);
   auto out=at::empty({x.size(0),weight.size(0)},x.options());
-  tvm_bridge::DlView xv(x),wv(weight),ov(out);
-  tvm_bridge::StreamScope stream(x.device());
-  tvm::ffi::Function::InvokeExternC(nullptr,kernels_->tvm_function(found->operation,"run"),xv.view(),wv.view(),ov.view());
+  tensor_bridge::DlView xv(x),wv(weight),ov(out);
+  tensor_bridge::StreamScope stream(x.device());
+  grid_kernel::invoke(kernels_->kernel_function(found->operation,"run"),xv.view(),wv.view(),ov.view());
   return out;
 }
 at::Tensor DeepseekV41Indexer::queries(const at::Tensor& q,const at::Tensor& f) const {

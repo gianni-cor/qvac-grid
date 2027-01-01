@@ -33,14 +33,14 @@ class UnquantizedFusedMoEMethod final : public FusedMoEMethodBase {
   StandardCombineInput run(FusedMoE&, const StandardDispatchOutput&);
   StandardCombineInput run_trtllm(FusedMoE&, const StandardDispatchOutput&, const MoeRunnerConfig&);
   bool trtllm_ = false;
-  TVMFFISafeCallType trtllm_function_ = nullptr;
+  grid_kernel::Entry trtllm_function_ = nullptr;
   std::unique_ptr<AutotuneTable> trtllm_tuning_;
   AutotuneTable::TrtllmMoeShape trtllm_shape_{};
   const PackageKernels& kernels_;
   at::Device device_;
   json::Value tables_, up_, down_;
   bool pdl_ = false, swap_ab_ = false;
-  TVMFFISafeCallType activation_ = nullptr;
+  grid_kernel::Entry activation_ = nullptr;
   std::shared_ptr<AotLibrary> sum_library_;
   std::function<void(const at::Tensor&, int64_t, int64_t, at::Tensor&, at::Tensor&,
       at::Tensor&, at::Tensor&)> align_;

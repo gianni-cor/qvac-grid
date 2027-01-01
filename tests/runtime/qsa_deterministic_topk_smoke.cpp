@@ -1,6 +1,6 @@
 // QSA deterministic top-k: ragged starts, ties, padding, graph replay.
 #include "qvac_grid/kernels/package_kernels.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 #include <c10/cuda/CUDAGuard.h>
 #include <c10/cuda/CUDAStream.h>
 #include <cuda_runtime.h>
@@ -23,7 +23,7 @@ int main(int argc, char** argv) {
     const auto stream = c10::cuda::getStreamFromPool(false, 0);
     const c10::cuda::CUDAStreamGuard stream_guard(stream);
     qvac_grid::PackageKernels kernels(package, 0);
-    auto function = kernels.tvm_function("topk", "radix_topk_ragged_transform");
+    auto function = kernels.kernel_function("topk", "radix_topk_ragged_transform");
     auto check = [](cudaError_t e) {
       if (e != cudaSuccess) throw std::runtime_error(cudaGetErrorString(e));
     };
@@ -41,7 +41,7 @@ int main(int argc, char** argv) {
     for (std::int64_t k : {512, 2048}) {
       auto output = at::empty({rows, k}, starts.options());
       auto run = [&] {
-        qvac_grid::tvm_ffi_call(function, at::Device(at::kCUDA, 0), scores,
+        qvac_grid::kernel_call(function, at::Device(at::kCUDA, 0), scores,
             output, offsets, lengths, qvac_grid::OwnedTensor{states}, k,
             true, std::int64_t{1}, true, qvac_grid::OwnedTensor{starts});
       };

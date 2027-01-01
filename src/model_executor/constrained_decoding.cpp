@@ -1,3 +1,4 @@
+#include "qvac_grid/kernels/kernel_entry.h"
 #include "qvac_grid/model_executor/constrained_decoding.h"
 #include "qvac_grid/kernels/grammar_ops.h"
 #include "qvac_grid/sampling/grammar_accept.h"
@@ -12,7 +13,6 @@
 #include <utility>
 
 #ifdef QVAC_GRID_ENABLE_XGRAMMAR
-#include <dlpack/dlpack.h>
 #include <xgrammar/xgrammar.h>
 #endif
 

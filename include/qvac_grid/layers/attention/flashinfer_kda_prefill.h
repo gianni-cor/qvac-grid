@@ -23,6 +23,6 @@ class FlashInferKDAPrefill final {
   at::Device device_;
   int sms_{};
   std::int64_t tile_{}, dim_{}, qk_elements_{}, diag_elements_{}, chunks_per_cta_{};
-  TVMFFISafeCallType plain_{}, checkpoints_{};
+  grid_kernel::Entry plain_{}, checkpoints_{};
 };
 }  // namespace qvac_grid

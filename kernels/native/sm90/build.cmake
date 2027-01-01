@@ -1,5 +1,5 @@
 if(QVAC_GRID_NATIVE_CUDA)
-  if(NOT QVAC_GRID_CUDA_ARCH MATCHES "^90a?$" OR NOT QVAC_GRID_FLASHINFER_ROOT OR NOT QVAC_GRID_TVM_FFI_ROOT)
+  if(NOT QVAC_GRID_CUDA_ARCH MATCHES "^90a?$" OR NOT QVAC_GRID_FLASHINFER_ROOT OR (NOT QVAC_GRID_NATIVE_PACKAGES AND NOT QVAC_GRID_TVM_FFI_ROOT))
     message(FATAL_ERROR "QVAC_GRID_NATIVE_CUDA requires SM90, FlashInfer sources and TVM-FFI")
   endif()
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
@@ -19,8 +19,7 @@ if(QVAC_GRID_NATIVE_CUDA)
                   "${CMAKE_CXX_COMPILER}" ${QVAC_GRID_NATIVE_PROFILES} COMMAND_ERROR_IS_FATAL ANY)
   target_include_directories(qvac_grid_libtorch_runtime PRIVATE "${native_generated}")
   target_sources(qvac_grid_libtorch_runtime PRIVATE "${native_dir}/../common/device_policy.cpp")
-  # Compile only the communication entry points Grid calls. No JIT module,
-  # Python extension, or generated source is involved in this target.
+  # Compile the FlashInfer communication entry points directly into the runtime.
   set(fi_data "${QVAC_GRID_FLASHINFER_ROOT}/data")
   foreach(op IN ITEMS trtllm_allreduce trtllm_allreduce_fusion)
     set(obj "${CMAKE_CURRENT_BINARY_DIR}/${op}.o")
@@ -29,16 +28,15 @@ if(QVAC_GRID_NATIVE_CUDA)
         --expt-relaxed-constexpr -gencode=arch=compute_90a,code=sm_90a -use_fast_math -DNDEBUG
         -DFLASHINFER_ENABLE_F16 -DFLASHINFER_ENABLE_BF16 -DFLASHINFER_ENABLE_FP8_E4M3
         -DFLASHINFER_ENABLE_FP8_E5M2 -DFLASHINFER_ENABLE_FP4_E2M1 -DFLASHINFER_ENABLE_FP8_E8M0
-        "-I${QVAC_GRID_TVM_FFI_INCLUDE_DIR}" "-I${fi_data}/include" "-I${fi_data}/csrc"
+        ${kernel_includes} "-I${fi_data}/include" "-I${fi_data}/csrc"
         "-I${fi_data}/cutlass/include" "-I${fi_data}/cutlass/tools/util/include"
         "-I${fi_data}/spdlog/include" -MD -MF "${obj}.d"
-        -c "${fi_data}/csrc/${op}.cu" -o "${obj}"
-      DEPENDS "${fi_data}/csrc/${op}.cu"
+        -c "${kernel_flashinfer_sources}/${op}.cu" -o "${obj}"
+      DEPENDS "${kernel_flashinfer_sources}/${op}.cu"
       DEPFILE "${obj}.d"
       VERBATIM)
     target_sources(qvac_grid_libtorch_runtime PRIVATE "${obj}")
   endforeach()
-  target_link_libraries(qvac_grid_libtorch_runtime PUBLIC "${QVAC_GRID_TVM_FFI_LIBRARY}")
   foreach(kernel IN ITEMS native_gdn native_context)
     set(kernel_object "${CMAKE_CURRENT_BINARY_DIR}/${kernel}.o")
     add_custom_command(OUTPUT "${kernel_object}"
@@ -105,7 +103,7 @@ if(QVAC_GRID_NATIVE_MOE_CUDA)
   add_custom_command(OUTPUT "${marlin_object}"
     COMMAND "${QVAC_GRID_NVCC_EXECUTABLE}" ${QVAC_GRID_TVM_FFI_CUDA_FLAGS}
       "-I${CMAKE_CURRENT_SOURCE_DIR}/include" "-I${native_generated}" ${native_includes}
-      "-I${QVAC_GRID_TVM_FFI_INCLUDE_DIR}" "-I${QVAC_GRID_JIT_KERNEL_ROOT}/include"
+      ${kernel_includes} "-I${QVAC_GRID_JIT_KERNEL_ROOT}/include"
       "-I${QVAC_GRID_JIT_KERNEL_ROOT}/csrc" "-I${marlin_dir}" "-I${CMAKE_CURRENT_BINARY_DIR}"
       -MD -MF "${marlin_object}.d"
       -c "${native_dir}/../common/quantization/marlin.cu" -o "${marlin_object}"

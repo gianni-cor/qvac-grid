@@ -2,6 +2,7 @@
 // SHA-256 verification, dlopen + entrypoint resolution of each TVM-FFI
 // library, cuModuleLoad + cuModuleGetFunction of each cubin. Generic over
 // packages: MANIFEST ARCHITECTURE TP.
+#include "qvac_grid/kernels/kernel_abi.h"
 #include "qvac_grid/kernels/aot_kernel_package.h"
 #include "qvac_grid/model_loader/kernel_manifest.h"
 
@@ -26,8 +27,8 @@ int main(int argc, char** argv) {
     if (cudaSetDevice(0) != cudaSuccess) throw std::runtime_error("no CUDA device");
     std::map<std::string, int> loaded;
     for (const auto& artifact : manifest.artifacts()) {
-      if (artifact.abi_kind == "tvm_ffi_safe_call") {
-        (void)package.load_tvm_ffi(artifact);
+      if (artifact.abi_kind == QVAC_GRID_CALL_ABI) {
+        (void)package.load_kernel_module(artifact);
       } else if (artifact.abi_kind == "c10_dispatcher") {
         // Loads the library and checks each entrypoint registered its operator.
         (void)package.load_c10_dispatcher(artifact);

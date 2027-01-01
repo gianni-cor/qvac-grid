@@ -1,3 +1,4 @@
+#include "qvac_grid/kernels/kernel_abi.h"
 #include "qvac_grid/kernels/package_kernels.h"
 
 #include "qvac_grid/kernels/cute_dsl_runtime.h"
@@ -25,12 +26,12 @@ namespace native_cuda {
 const void* deep_gemm_symbol(std::string_view key);
 }
 extern "C" {
-std::remove_pointer_t<TVMFFISafeCallType> __tvm_ffi_radix_topk;
-std::remove_pointer_t<TVMFFISafeCallType> __tvm_ffi_radix_topk_page_table_transform;
-std::remove_pointer_t<TVMFFISafeCallType> __tvm_ffi_radix_topk_ragged_transform;
-std::remove_pointer_t<TVMFFISafeCallType> __tvm_ffi_can_implement_filtered_topk;
-std::remove_pointer_t<TVMFFISafeCallType> __tvm_ffi_plan;
-std::remove_pointer_t<TVMFFISafeCallType> __tvm_ffi_run;
+std::remove_pointer_t<grid_kernel::Entry> QVAC_GRID_ENTRY(radix_topk);
+std::remove_pointer_t<grid_kernel::Entry> QVAC_GRID_ENTRY(radix_topk_page_table_transform);
+std::remove_pointer_t<grid_kernel::Entry> QVAC_GRID_ENTRY(radix_topk_ragged_transform);
+std::remove_pointer_t<grid_kernel::Entry> QVAC_GRID_ENTRY(can_implement_filtered_topk);
+std::remove_pointer_t<grid_kernel::Entry> QVAC_GRID_ENTRY(plan);
+std::remove_pointer_t<grid_kernel::Entry> QVAC_GRID_ENTRY(run);
 }
 #endif
 
@@ -171,11 +172,11 @@ const KernelArtifactRecord& PackageKernels::module_record(
   if (manifest().native_package() && operation.starts_with(prefix))
     operation.remove_prefix(prefix.size());
   for (const auto& artifact : package_->manifest().artifacts()) {
-    if (artifact.abi_kind == "tvm_ffi_safe_call" && artifact.operation == operation)
+    if (artifact.abi_kind == QVAC_GRID_CALL_ABI && artifact.operation == operation)
       return artifact;
   }
   throw std::runtime_error("AOT package " + package_->manifest().manifest_id() +
-                           " has no TVM-FFI module " + std::string(operation));
+                           " has no kernel module " + std::string(operation));
 }
 
 std::string PackageKernels::find_jit_module(const std::string& id) const {
@@ -188,9 +189,9 @@ std::string PackageKernels::find_jit_module(const std::string& id) const {
 }
 bool PackageKernels::has_module(std::string_view operation) const {
   if (const auto* module = manifest().find_flashinfer_module(operation))
-    return module->abi_kind == "tvm_ffi_safe_call";
+    return module->abi_kind == QVAC_GRID_CALL_ABI;
   for (const auto& artifact : package_->manifest().artifacts()) {
-    if (artifact.abi_kind == "tvm_ffi_safe_call" && artifact.operation == operation)
+    if (artifact.abi_kind == QVAC_GRID_CALL_ABI && artifact.operation == operation)
       return true;
   }
   return false;
@@ -217,31 +218,31 @@ void PackageKernels::require_c10_operator(std::string_view entrypoint) const {
   }
 }
 
-TVMFFISafeCallType PackageKernels::tvm_function(std::string_view operation,
+grid_kernel::Entry PackageKernels::kernel_function(std::string_view operation,
                                                 std::string_view entrypoint) const {
   if (const auto* recipe = manifest().find_flashinfer_module(operation)) {
-    const std::string symbol = "__tvm_ffi_" + std::string(entrypoint);
-    if (recipe->abi_kind != "tvm_ffi_safe_call" ||
+    const std::string symbol = QVAC_GRID_SYMBOL + std::string(entrypoint);
+    if (recipe->abi_kind != QVAC_GRID_CALL_ABI ||
         std::find(recipe->entrypoints.begin(), recipe->entrypoints.end(), symbol) == recipe->entrypoints.end())
       throw std::runtime_error("FlashInfer recipe does not export " + symbol);
 #ifdef QVAC_GRID_NATIVE_MOE_CUDA
     if (operation == "topk") {
-      if (entrypoint == "radix_topk") return &__tvm_ffi_radix_topk;
+      if (entrypoint == "radix_topk") return &QVAC_GRID_ENTRY(radix_topk);
       if (entrypoint == "radix_topk_page_table_transform")
-        return &__tvm_ffi_radix_topk_page_table_transform;
-      if (entrypoint == "radix_topk_ragged_transform") return &__tvm_ffi_radix_topk_ragged_transform;
-      if (entrypoint == "can_implement_filtered_topk") return &__tvm_ffi_can_implement_filtered_topk;
+        return &QVAC_GRID_ENTRY(radix_topk_page_table_transform);
+      if (entrypoint == "radix_topk_ragged_transform") return &QVAC_GRID_ENTRY(radix_topk_ragged_transform);
+      if (entrypoint == "can_implement_filtered_topk") return &QVAC_GRID_ENTRY(can_implement_filtered_topk);
     }
     if (operation == "batch_mla_bf16_e4m3_nope_hd512") {
-      if (entrypoint == "plan") return &__tvm_ffi_plan;
-      if (entrypoint == "run") return &__tvm_ffi_run;
+      if (entrypoint == "plan") return &QVAC_GRID_ENTRY(plan);
+      if (entrypoint == "run") return &QVAC_GRID_ENTRY(run);
     }
 #endif
     {
       std::lock_guard lock(mutex_);
       const auto found = libraries_.find(operation);
       if (found != libraries_.end() && found->second)
-        return reinterpret_cast<TVMFFISafeCallType>(found->second->symbol(symbol));
+        return reinterpret_cast<grid_kernel::Entry>(found->second->symbol(symbol));
     }
     const auto compiled = flashinfer_module(operation);
     std::lock_guard lock(mutex_);
@@ -260,31 +261,31 @@ TVMFFISafeCallType PackageKernels::tvm_function(std::string_view operation,
         return std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
       });
     }
-    return reinterpret_cast<TVMFFISafeCallType>(library->symbol(symbol));
+    return reinterpret_cast<grid_kernel::Entry>(library->symbol(symbol));
   }
   const KernelArtifactRecord& record = module_record(operation);
-  const std::string symbol = "__tvm_ffi_" + std::string(entrypoint);
+  const std::string symbol = QVAC_GRID_SYMBOL + std::string(entrypoint);
   bool listed = false;
   for (const auto& name : record.entrypoints) listed |= name == symbol;
   if (!listed)
-    throw std::runtime_error("TVM-FFI module " + std::string(operation) +
+    throw std::runtime_error("kernel module " + std::string(operation) +
                              " does not export " + symbol);
   std::lock_guard lock(mutex_);
   auto found = libraries_.find(operation);
   if (found == libraries_.end())
     found = libraries_
-                .emplace(std::string(operation), package_->load_tvm_ffi(record))
+                .emplace(std::string(operation), package_->load_kernel_module(record))
                 .first;
-  return reinterpret_cast<TVMFFISafeCallType>(found->second->symbol(symbol));
+  return reinterpret_cast<grid_kernel::Entry>(found->second->symbol(symbol));
 }
 
-TVMFFISafeCallType PackageKernels::cute_dsl_function(std::string_view operation,
+grid_kernel::Entry PackageKernels::cute_dsl_function(std::string_view operation,
                                                     const std::string& entry_json,
                                                     std::string_view entrypoint,
                                                     json::Value* metadata) const {
   const std::string what = "CuTe DSL module " + std::string(operation);
   TritonCompileSidecar& sidecar = compiler(what);
-  const std::string symbol = entrypoint.empty() ? "" : "__tvm_ffi_" + std::string(entrypoint);
+  const std::string symbol = entrypoint.empty() ? "" : QVAC_GRID_SYMBOL + std::string(entrypoint);
   std::lock_guard lock(compile_mutex_);
   auto found = compiled_cute_.find(entry_json);
   if (found == compiled_cute_.end()) {
@@ -316,7 +317,7 @@ TVMFFISafeCallType PackageKernels::cute_dsl_function(std::string_view operation,
   if (symbol.empty()) return nullptr;
   if (found->second.library.empty())
     throw std::runtime_error(what + ": no package module matches " + entry_json);
-  return reinterpret_cast<TVMFFISafeCallType>(
+  return reinterpret_cast<grid_kernel::Entry>(
       compiled_modules_.at(found->second.library)->symbol(symbol));
 }
 

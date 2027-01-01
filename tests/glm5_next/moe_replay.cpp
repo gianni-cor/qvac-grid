@@ -4,7 +4,7 @@
 #include "qvac_grid/models/glm5_next/glm5_next_weight_loader.h"
 #include "qvac_grid/layers/quantization/modelopt_quant.h"
 #include "qvac_grid/entrypoints/http_json.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 #include <c10/cuda/CUDAGuard.h>
 #include <ATen/cuda/CUDAGraph.h>
 #include <algorithm>

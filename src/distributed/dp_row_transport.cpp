@@ -273,25 +273,25 @@ std::shared_ptr<DpRowTransport> DpRowTransport::make(std::shared_ptr<NcclGroup> 
     if (!match("dtype", "bfloat16")) continue;
     if (match("operation_family", "nvlink_all_gather_pull") && match("num_unroll", "4")) {
       if (gather) throw std::runtime_error("ambiguous NVLink pull all-gather specialization");
-      gather = reinterpret_cast<void*>(kernels.tvm_function(record.operation, "all_gather"));
+      gather = reinterpret_cast<void*>(kernels.kernel_function(record.operation, "all_gather"));
     }
     if (match("operation_family", "dp_reduce_scatter") &&
         match("world_size", std::to_string(group->world_size()))) {
       if (reduce_scatter) throw std::runtime_error("ambiguous DP reduce-scatter specialization");
-      reduce_scatter = reinterpret_cast<void*>(kernels.tvm_function(record.operation, "reduce_scatter"));
-      stage = reinterpret_cast<void*>(kernels.tvm_function(record.operation, "stage"));
+      reduce_scatter = reinterpret_cast<void*>(kernels.kernel_function(record.operation, "reduce_scatter"));
+      stage = reinterpret_cast<void*>(kernels.kernel_function(record.operation, "stage"));
     }
     if (match("operation_family", "dp_sparse_reduce_scatter") &&
         match("world_size", std::to_string(group->world_size()))) {
       if (sparse) throw std::runtime_error("ambiguous DP sparse reduce-scatter specialization");
-      sparse = reinterpret_cast<void*>(kernels.tvm_function(record.operation, "sparse_reduce_scatter"));
-      sparse_by_ids = reinterpret_cast<void*>(kernels.tvm_function(record.operation, "sparse_reduce_scatter_by_ids"));
+      sparse = reinterpret_cast<void*>(kernels.kernel_function(record.operation, "sparse_reduce_scatter"));
+      sparse_by_ids = reinterpret_cast<void*>(kernels.kernel_function(record.operation, "sparse_reduce_scatter_by_ids"));
     }
     if (match("operation_family", "dp_ring_reduce_scatter") &&
         match("world_size", std::to_string(group->world_size()))) {
       if (ring) throw std::runtime_error("ambiguous DP ring reduce-scatter specialization");
-      ring = reinterpret_cast<void*>(kernels.tvm_function(record.operation, "ring_reduce_scatter"));
-      ring_stage = reinterpret_cast<void*>(kernels.tvm_function(record.operation, "ring_stage"));
+      ring = reinterpret_cast<void*>(kernels.kernel_function(record.operation, "ring_reduce_scatter"));
+      ring_stage = reinterpret_cast<void*>(kernels.kernel_function(record.operation, "ring_stage"));
     }
   }
   if (!gather || !reduce_scatter) return nullptr;

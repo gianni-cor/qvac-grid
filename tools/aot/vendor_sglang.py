@@ -10,6 +10,7 @@ import argparse
 import ast
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -95,6 +96,10 @@ def native_files(source):
             if p in seen:
                 continue
             seen.add(p)
+            # Legacy paths in this checkout link to the licensed C++ subset.
+            native = ROOT / "third_party/native"
+            if source == VENDOR and p.is_relative_to(native):
+                p = source / K / p.relative_to(native)
             if p.is_relative_to(source):
                 files.add(p.relative_to(source))
             elif not p.is_relative_to(ROOT / "kernels/csrc"):
@@ -276,18 +281,39 @@ def generate(source, out, stage):
           f"{len(operators())} C10 operators")
 
 
+def split_sources(stage, selected):
+    """Split a fresh staging directory into sibling native and legacy trees."""
+    from native_package import export_sources
+
+    native = stage / "native"
+    export_sources(selected, native)
+    for name in ("aot", "jit/include", "jit/csrc", "kda_kernels/csrc"):
+        path = selected / K / name
+        # Keep the original in temporary storage until both trees are ready.
+        path.rename(stage / name.replace("/", "-"))
+        path.symlink_to(os.path.relpath(native / name, path.parent), target_is_directory=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path)
     parser.add_argument("--output", type=Path, default=VENDOR)
+    parser.add_argument("--split-native", action="store_true",
+                        help="place shared C++ inputs in a sibling native directory")
     args = parser.parse_args()
     out = args.output.resolve()
     out.parent.mkdir(parents=True, exist_ok=True)
-    if out.exists():
+    native = out.parent / "native"
+    if args.split_native and (native == out or native.exists() or native.is_symlink()):
+        parser.error(f"Choose a fresh parent directory for {native}")
+    if out.exists() or out.is_symlink():
         parser.error(f"{out} already exists. Choose a new --output directory.")
     with tempfile.TemporaryDirectory(dir=out.parent) as temp:
         stage = Path(temp)
         generate(args.source.resolve(), stage / "selected", stage)
+        if args.split_native:
+            split_sources(stage, stage / "selected")
+            (stage / "native").rename(native)
         (stage / "selected").rename(out)
 
 

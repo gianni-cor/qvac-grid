@@ -1,7 +1,7 @@
 #pragma once
 
+#include "qvac_grid/kernels/kernel_entry.h"
 #include <ATen/ATen.h>
-#include <tvm/ffi/c_api.h>
 
 #include <map>
 #include <memory>
@@ -38,8 +38,8 @@ class PackageBf16Gemm final {
            at::Tensor& out) const;
 
  private:
-  PackageBf16Gemm(const AutotuneTable& tuning, std::map<std::string, TVMFFISafeCallType> functions);
+  PackageBf16Gemm(const AutotuneTable& tuning, std::map<std::string, grid_kernel::Entry> functions);
   const AutotuneTable& tuning_;
-  std::map<std::string, TVMFFISafeCallType> functions_;  // module id -> "run"
+  std::map<std::string, grid_kernel::Entry> functions_;  // module id -> "run"
 };
 }  // namespace qvac_grid

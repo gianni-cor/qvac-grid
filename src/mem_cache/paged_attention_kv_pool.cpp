@@ -4,7 +4,7 @@
 #include "qvac_grid/layers/radix_attention.h"
 #include "qvac_grid/mem_cache/kv/router.h"
 #include "qvac_grid/kernels/package_kernels.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 #include <ATen/cuda/CUDAContext.h>
 #include "qvac_grid/mem_cache/host_pool_transfer.h"
 
@@ -73,7 +73,7 @@ class PagedMHAView final : public KVLayerView {
     const bool pdl = at::cuda::getDeviceProperties(cache_k.get_device())->major >= 9;
     const auto operation = "kvcache_" + std::to_string(bytes) + "_" +
         std::to_string(bytes) + "_" + std::to_string(threads) + (pdl ? "_true" : "_false");
-    tvm_ffi_call(kernels_->tvm_function(operation, "store_cache"), cache_k.device(),
+    kernel_call(kernels_->kernel_function(operation, "store_cache"), cache_k.device(),
         k.reshape({k.size(0), width}).view(at::kByte), v.reshape({v.size(0), width}).view(at::kByte),
         cache_k.reshape({cache_k.size(0), width}).view(at::kByte),
         cache_v.reshape({cache_v.size(0), width}).view(at::kByte), loc.loc,

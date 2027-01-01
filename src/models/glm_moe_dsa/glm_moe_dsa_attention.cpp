@@ -11,7 +11,7 @@
 #include "qvac_grid/layers/radix_attention.h"
 #include "qvac_grid/layers/rotary_embedding.h"
 #include "qvac_grid/kernels/topk_ops.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 
 #include <string>
 
@@ -62,7 +62,7 @@ class GlmMoeDsaSparseMla final : public GlmMoeDsaLayerAttention {
     // is_arch_support_pdl(); a package without it refuses by name.
     const auto rope_id = std::string("fused_rope_") + (g_.rope_is_neox ? "true" : "false") + "_" +
         std::to_string(g_.qk_rope_head_dim) + "_" + (settings.use_gdc ? "true" : "false") + "_bf16_t_bf16_t";
-    rope_function_ = kernels.tvm_function(
+    rope_function_ = kernels.kernel_function(
         !kernels.has_module(rope_id) && kernels.has_module("sgl_kernel_jit_" + rope_id)
             ? "sgl_kernel_jit_" + rope_id : rope_id, "run_rope");
     if (indexer_weights_) {
@@ -151,7 +151,7 @@ class GlmMoeDsaSparseMla final : public GlmMoeDsaLayerAttention {
     auto q_pe = q.narrow(-1, nope, rope);
     auto k_pe = in.k_pe.as_strided({tokens, 1, rope}, {in.k_pe.stride(0), q.stride(1), 1});
     if (tokens)
-      tvm_ffi_call(rope_function_, q.device(), q_pe, k_pe, rope_->cos_sin_cache, in.positions);
+      kernel_call(rope_function_, q.device(), q_pe, k_pe, rope_->cos_sin_cache, in.positions);
     pool.set_mla_kv_buffer(kernels_, spec_.layer_id, batch.out_cache_loc, in.kv_c, in.k_pe, use_gdc_);
     at::Tensor kv_a = in.kv_c, k_rope = in.k_pe;
     if (metadata.mha_one_shot_kv_indices.defined()) {
@@ -182,7 +182,7 @@ class GlmMoeDsaSparseMla final : public GlmMoeDsaLayerAttention {
   RadixAttention mqa_, mha_;
   std::unique_ptr<DsaIndexer> indexer_;
   const PackageKernels& kernels_;
-  TVMFFISafeCallType rope_function_ = nullptr;
+  grid_kernel::Entry rope_function_ = nullptr;
   bool use_gdc_ = false;
 };
 }  // namespace

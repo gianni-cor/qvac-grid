@@ -1,3 +1,4 @@
+#include "qvac_grid/kernels/kernel_entry.h"
 #include "qvac_grid/layers/attention/qsa_sequence_capacity.h"
 #include "qvac_grid/utils/host_tensor.h"
 #include "qvac_grid/models/qwen4_exp/qwen_qsa_indexer.h"
@@ -8,7 +9,7 @@
 
 #include "qvac_grid/kernels/batch_invariant_ops.h"
 #include "qvac_grid/layers/rotary_embedding.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 #include "qvac_grid/models/qwen4_exp/qwen_package_kernels.h"
 #include "qvac_grid/model_executor/speculative_decoding.h"
 #include "qvac_grid/kernels/triton_specialization.h"
@@ -16,10 +17,6 @@
 #include <c10/cuda/CUDAStream.h>
 #include <cuda_runtime_api.h>
 #include <dlfcn.h>
-#include <dlpack/dlpack.h>
-#include <tvm/ffi/container/tensor.h>
-#include <tvm/ffi/extra/c_env_api.h>
-#include <tvm/ffi/function.h>
 
 #include <algorithm>
 #include <cmath>
@@ -84,15 +81,15 @@ struct DlView {
       tensor.dtype = {kDLInt, 64, 1};
       break;
     default:
-      throw std::invalid_argument("unsupported TVM-FFI tensor dtype");
+      throw std::invalid_argument("unsupported kernel tensor dtype");
     }
     tensor.shape = shape.data();
     tensor.strides = strides.data();
     tensor.byte_offset = 0;
   }
 
-  [[nodiscard]] tvm::ffi::TensorView view() const {
-    return tvm::ffi::TensorView(&tensor);
+  [[nodiscard]] grid_kernel::TensorView view() const {
+    return grid_kernel::TensorView(&tensor);
   }
 };
 
@@ -109,15 +106,15 @@ public:
       changed_device_ = true;
     }
     const auto stream = c10::cuda::getCurrentCUDAStream(device_);
-    if (TVMFFIEnvSetStream(kDLCUDA, device_, stream.stream(), &previous_) !=
+    if (grid_kernel::set_stream(kDLCUDA, device_, stream.stream(), &previous_) !=
         0) {
       if (changed_device_)
         cudaSetDevice(previous_device_);
-      throw std::runtime_error("TVMFFIEnvSetStream failed");
+      throw std::runtime_error("grid_kernel::set_stream failed");
     }
   }
   ~TvmStreamScope() {
-    TVMFFIEnvSetStream(kDLCUDA, device_, previous_, nullptr);
+    grid_kernel::set_stream(kDLCUDA, device_, previous_, nullptr);
     if (changed_device_)
       cudaSetDevice(previous_device_);
   }
@@ -126,7 +123,7 @@ private:
   std::int32_t device_;
   int previous_device_{};
   bool changed_device_{false};
-  TVMFFIStreamHandle previous_{nullptr};
+  grid_kernel::Stream previous_{nullptr};
 };
 
 void *load_symbol(void *module, const char *name) {
@@ -494,9 +491,9 @@ QwenQsaIndexer::QwenQsaIndexer(TorchCheckpoint &checkpoint, const QwenModelConfi
       throw std::runtime_error(std::string("failed to load QSA AOT module: ") +
                                dlerror());
     }
-    q_prep_ = load_symbol(module_, "__tvm_ffi_q_prep");
-    k_compress_ = load_symbol(module_, "__tvm_ffi_k_compress");
-    fast_topk_ = load_symbol(module_, "__tvm_ffi_fast_topk");
+    q_prep_ = load_symbol(module_, QVAC_GRID_SYMBOL "q_prep");
+    k_compress_ = load_symbol(module_, QVAC_GRID_SYMBOL "k_compress");
+    fast_topk_ = load_symbol(module_, QVAC_GRID_SYMBOL "fast_topk");
     // The package compiles the Triton index expansion and the TileLang MQA
     // kernels at run time, the latter with the heads, block_q and page_size
     // tilelang_qsa_mqa_prefill and tilelang_qsa_mqa_decode choose, including
@@ -504,13 +501,13 @@ QwenQsaIndexer::QwenQsaIndexer(TorchCheckpoint &checkpoint, const QwenModelConfi
     // before graph capture.
     kernels_ = &qwen_package_kernels(device_.index());
     if (deterministic_inference()) {
-      auto supported = tvm_ffi_call(
-          kernels_->tvm_function("topk", "can_implement_filtered_topk"), device_);
+      auto supported = kernel_call(
+          kernels_->kernel_function("topk", "can_implement_filtered_topk"), device_);
       if (!supported.cast<bool>() || block_topk_ > 2048)
         throw std::runtime_error(
             "deterministic QSA requires FlashInfer FilteredTopK (k <= 2048, 128 KiB shared memory)");
       deterministic_topk_ = reinterpret_cast<void *>(
-          kernels_->tvm_function("topk", "radix_topk_ragged_transform"));
+          kernels_->kernel_function("topk", "radix_topk_ragged_transform"));
       topk_row_states_ = topk_row_states(device_);
     }
     const auto mqa_entry = [](const std::string& function, const std::string& kwargs) {
@@ -704,8 +701,7 @@ at::Tensor QwenQsaIndexer::prepare_and_store(const at::Tensor &qk,
   DlView raw_cache_view(raw_key_cache_);
   DlView rope_cache_view(rope_position_cache_);
   TvmStreamScope stream(device_);
-  tvm::ffi::Function::InvokeExternC(
-      nullptr, reinterpret_cast<TVMFFISafeCallType>(q_prep_), qk_view.view(),
+  grid_kernel::invoke(reinterpret_cast<grid_kernel::Entry>(q_prep_), qk_view.view(),
       query_view.view(), q_weight_view.view(), cos_view.view(),
       axis_view.view(), positions_view.view(),
       static_cast<std::int64_t>(rope_positions.size(0)), cache_locs_view.view(),
@@ -751,8 +747,7 @@ void QwenQsaIndexer::compress_groups_from_source(
   DlView writes_view(write_locs);
   DlView compressed_view(compressed_key_cache_);
   TvmStreamScope stream(device_);
-  tvm::ffi::Function::InvokeExternC(
-      nullptr, reinterpret_cast<TVMFFISafeCallType>(k_compress_),
+  grid_kernel::invoke(reinterpret_cast<grid_kernel::Entry>(k_compress_),
       raw_cache_view.view(), groups_view.view(), rope_cache_view.view(),
       cos_view.view(), axis_view.view(), k_weight_view.view(),
       writes_view.view(), compressed_view.view(), config_.indexer_compress_ratio, rotary_dim_,
@@ -799,8 +794,7 @@ void QwenQsaIndexer::compress_groups_decode_batch(const at::Tensor &group_locs,
     DlView writes_view(scratch_writes);
     DlView compressed_view(batch_compressed_keys_);
     TvmStreamScope stream(device_);
-    tvm::ffi::Function::InvokeExternC(
-        nullptr, reinterpret_cast<TVMFFISafeCallType>(k_compress_),
+    grid_kernel::invoke(reinterpret_cast<grid_kernel::Entry>(k_compress_),
         raw_cache_view.view(), groups_view.view(), rope_cache_view.view(),
         cos_view.view(), axis_view.view(), k_weight_view.view(),
         writes_view.view(), compressed_view.view(), config_.indexer_compress_ratio, rotary_dim_,
@@ -820,7 +814,7 @@ void QwenQsaIndexer::select_blocks_deterministic(
   // radix_topk_ragged_transform: offsets are zero; row_starts select the score
   // interval. SMALL resolves ties before ascending index output.
   const auto offsets = at::zeros_like(starts);
-  tvm_ffi_call(reinterpret_cast<TVMFFISafeCallType>(deterministic_topk_), device_,
+  kernel_call(reinterpret_cast<grid_kernel::Entry>(deterministic_topk_), device_,
                scores, indices, offsets, lengths, OwnedTensor{topk_row_states_},
                block_topk_, true, std::int64_t{1}, true, OwnedTensor{starts});
 }
@@ -845,8 +839,7 @@ at::Tensor QwenQsaIndexer::select_blocks(const at::Tensor &scores,
   if (deterministic_topk_ != nullptr) {
     select_blocks_deterministic(score_matrix, starts, lengths, indices);
   } else {
-    tvm::ffi::Function::InvokeExternC(
-        nullptr, reinterpret_cast<TVMFFISafeCallType>(fast_topk_),
+    grid_kernel::invoke(reinterpret_cast<grid_kernel::Entry>(fast_topk_),
         score_view.view(), starts_view.view(), indices_view.view(),
         lengths_view.view());
   }
@@ -876,8 +869,7 @@ at::Tensor QwenQsaIndexer::select_blocks_graph(const at::Tensor &scores,
   if (deterministic_topk_ != nullptr) {
     select_blocks_deterministic(score_matrix, starts, lengths, indices);
   } else {
-    tvm::ffi::Function::InvokeExternC(
-        nullptr, reinterpret_cast<TVMFFISafeCallType>(fast_topk_),
+    grid_kernel::invoke(reinterpret_cast<grid_kernel::Entry>(fast_topk_),
         score_view.view(), starts_view.view(), indices_view.view(),
         lengths_view.view());
   }
@@ -915,8 +907,7 @@ QwenQsaIndexer::select_blocks_decode_batch(const at::Tensor &scores,
   if (deterministic_topk_ != nullptr) {
     select_blocks_deterministic(score_matrix, starts, valid_lengths, indices);
   } else {
-    tvm::ffi::Function::InvokeExternC(
-        nullptr, reinterpret_cast<TVMFFISafeCallType>(fast_topk_),
+    grid_kernel::invoke(reinterpret_cast<grid_kernel::Entry>(fast_topk_),
         score_view.view(), starts_view.view(), indices_view.view(),
         lengths_view.view());
   }
@@ -962,8 +953,7 @@ at::Tensor QwenQsaIndexer::select_blocks_prefill(const at::Tensor &scores,
   if (deterministic_topk_ != nullptr) {
     select_blocks_deterministic(score_matrix, starts, lengths, indices);
   } else {
-    tvm::ffi::Function::InvokeExternC(
-        nullptr, reinterpret_cast<TVMFFISafeCallType>(fast_topk_),
+    grid_kernel::invoke(reinterpret_cast<grid_kernel::Entry>(fast_topk_),
         score_view.view(), starts_view.view(), indices_view.view(),
         lengths_view.view());
   }

@@ -1,9 +1,9 @@
+#include "qvac_grid/kernels/kernel_entry.h"
 #include "qvac_grid/layers/attention/vision_flash4_attention.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 #include "qvac_grid/entrypoints/http_json.h"
 
 #include <c10/cuda/CUDAGuard.h>
-#include <tvm/ffi/container/tuple.h>
 
 #include <cmath>
 #include <limits>
@@ -61,16 +61,16 @@ at::Tensor VisionFlash4Attention::forward(const at::Tensor& q_in,
     throw std::invalid_argument("VisionFlash4Attention expects matching Q/K/V tokens, int32 cumulative lengths, a positive max_seqlen and a positive finite scale");
   const c10::cuda::CUDAGuard guard(device_);
   auto output = at::empty({q.size(0), heads_, head_dim_v_}, q.options());
-  const tvm::ffi::Tuple<tvm::ffi::Any, tvm::ffi::Any> aux(nullptr, nullptr);
+  const grid_kernel::Tuple<grid_kernel::Value, grid_kernel::Value> aux(nullptr, nullptr);
   // interface._flash_attn_fwd: no LSE, seqused, pages, window, sink,
   // descales, sparse mask, auxiliary data or bias for encoder self-attention.
   // The dedicated hd256 kernel takes no scale-factor (SFQ/SFK/SFV) arguments.
   const auto function = functions_[q_stage(max_seqlen, heads_ / kv_heads_) - 1];
   if (dense)
-    tvm_ffi_call(function, q.device(), q, k, v, output, nullptr, float(scale), cu, cu,
+    kernel_call(function, q.device(), q, k, v, output, nullptr, float(scale), cu, cu,
         nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, aux, nullptr);
   else
-    tvm_ffi_call(function, q.device(), q, k, v, output, nullptr, float(scale), cu, cu,
+    kernel_call(function, q.device(), q, k, v, output, nullptr, float(scale), cu, cu,
         nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, aux, nullptr,
         nullptr, nullptr, nullptr);
   return output;

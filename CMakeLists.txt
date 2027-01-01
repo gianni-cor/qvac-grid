@@ -159,7 +159,9 @@ set(QVAC_GRID_KERNEL_SPECS_DIR "${QVAC_GRID_KERNELS_DIR}/specs" CACHE PATH "Kern
 
 set(QVAC_GRID_TVM_FFI_ROOT "" CACHE PATH "TVM-FFI (apache-tvm-ffi) installation root")
 set(QVAC_GRID_ENABLE_QSA_AOT OFF)
-if(QVAC_GRID_TVM_FFI_ROOT)
+if(QVAC_GRID_NATIVE_PACKAGES)
+  set(QVAC_GRID_ENABLE_QSA_AOT ON)
+elseif(QVAC_GRID_TVM_FFI_ROOT)
   find_path(QVAC_GRID_TVM_FFI_INCLUDE_DIR tvm/ffi/function.h
     HINTS "${QVAC_GRID_TVM_FFI_ROOT}/include" NO_DEFAULT_PATH REQUIRED)
   find_library(QVAC_GRID_TVM_FFI_LIBRARY NAMES tvm_ffi libtvm_ffi.so
@@ -188,20 +190,15 @@ if(QVAC_GRID_NATIVE_PACKAGES)
   find_package(Python3 REQUIRED COMPONENTS Interpreter)
   set(QVAC_GRID_NATIVE_SOURCE_DIR "" CACHE PATH "Verified standalone native kernel sources")
   set(native_import "${PROJECT_SOURCE_DIR}/tools/aot/native_package.py")
+  set(QVAC_GRID_KERNEL_SOURCE_ROOT "${PROJECT_SOURCE_DIR}/third_party/native")
   if(QVAC_GRID_NATIVE_SOURCE_DIR)
     set(QVAC_GRID_KERNEL_SOURCE_ROOT "${QVAC_GRID_NATIVE_SOURCE_DIR}")
-    set(native_source_args --sources "${QVAC_GRID_KERNEL_SOURCE_ROOT}")
-    set(native_input_root "${QVAC_GRID_KERNEL_SOURCE_ROOT}")
-  else()
-    set(QVAC_GRID_KERNEL_SOURCE_ROOT "${CMAKE_CURRENT_BINARY_DIR}/native-sources")
-    set(native_input_root "${PROJECT_SOURCE_DIR}/third_party/sglang")
-    set(native_source_args --vendor "${native_input_root}" --output "${QVAC_GRID_KERNEL_SOURCE_ROOT}")
   endif()
-  file(GLOB_RECURSE native_inputs CONFIGURE_DEPENDS "${native_input_root}/*")
+  file(GLOB_RECURSE native_inputs CONFIGURE_DEPENDS "${QVAC_GRID_KERNEL_SOURCE_ROOT}/*")
   set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${native_inputs}
     "${native_import}" "${PROJECT_SOURCE_DIR}/tools/aot/native_codegen.py"
     "${QVAC_GRID_MODEL_REGISTRY_FILE}" "${PROJECT_SOURCE_DIR}/kernels/native/sources.sha256")
-  execute_process(COMMAND "${Python3_EXECUTABLE}" -B "${native_import}" ${native_source_args}
+  execute_process(COMMAND "${Python3_EXECUTABLE}" -B "${native_import}" --sources "${QVAC_GRID_KERNEL_SOURCE_ROOT}"
       --registry "${QVAC_GRID_MODEL_REGISTRY_FILE}"
       --registry-output "${QVAC_GRID_MODEL_REGISTRY_BUILD_DIR}/models.json"
     COMMAND_ERROR_IS_FATAL ANY)
@@ -221,13 +218,49 @@ file(MAKE_DIRECTORY "${QVAC_GRID_AOT_OUTPUT_DIR}")
 set(QVAC_GRID_FLASHINFER_ROOT "" CACHE PATH
   "Installed FlashInfer source wheel (vendored CUTLASS headers for SGLang AOT modules)")
 
+if(QVAC_GRID_NATIVE_PACKAGES)
+  set(native_bindings "${CMAKE_CURRENT_BINARY_DIR}/native-bindings")
+  set(native_binding_tool "${PROJECT_SOURCE_DIR}/tools/aot/native_bindings.py")
+  set(native_binding_include "${PROJECT_SOURCE_DIR}/include/qvac_grid/kernels/native")
+  set(native_binding_headers "${native_binding_include}/entry.h" "${native_binding_include}/cuda.h")
+  set(kernel_includes "-I${PROJECT_SOURCE_DIR}/include")
+  foreach(dir IN LISTS TORCH_INCLUDE_DIRS)
+    list(APPEND kernel_includes "-I${dir}")
+  endforeach()
+  file(GLOB_RECURSE binding_sources CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/kernels/csrc/qvac_grid/*.cuh"
+    "${QVAC_GRID_FLASHINFER_ROOT}/data/csrc/*topk*.cu"
+    "${QVAC_GRID_FLASHINFER_ROOT}/data/csrc/batch_mla_sm90*.cu"
+    "${QVAC_GRID_FLASHINFER_ROOT}/data/csrc/trtllm_allreduce*.cu")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${native_binding_tool}"
+    ${native_binding_headers} ${binding_sources} "${native_dir}/native_kpool.cu"
+    "${QVAC_GRID_FLASHINFER_ROOT}/data/csrc/topk_transform_checks.h"
+    "${QVAC_GRID_FLASHINFER_ROOT}/data/include/flashinfer/fast_topk_clusters_exact.cuh"
+    "${QVAC_GRID_FLASHINFER_ROOT}/data/csrc/tvm_ffi_utils.h")
+  execute_process(COMMAND "${Python3_EXECUTABLE}" -B "${native_binding_tool}"
+    --sources "${QVAC_GRID_KERNEL_SOURCE_ROOT}" --flashinfer "${QVAC_GRID_FLASHINFER_ROOT}"
+    --target "${native_dir}" --out "${native_bindings}" COMMAND_ERROR_IS_FATAL ANY)
+  set(QVAC_GRID_JIT_KERNEL_ROOT "${native_bindings}/jit")
+  # XGrammar includes DLPack by the standalone include path. Use the same
+  # declarations as LibTorch so the runtime needs a single DLPack version.
+  file(CONFIGURE OUTPUT "${native_bindings}/dlpack/dlpack.h" CONTENT "#include <ATen/dlpack.h>\n")
+  set(kernel_flashinfer_sources "${native_bindings}/flashinfer")
+  set(kernel_kpool "${native_bindings}/native_kpool.cu")
+else()
+  set(kernel_includes "-I${QVAC_GRID_TVM_FFI_INCLUDE_DIR}")
+  set(kernel_flashinfer_sources "${QVAC_GRID_FLASHINFER_ROOT}/data/csrc")
+  set(kernel_kpool "${native_dir}/native_kpool.cu")
+endif()
+
 option(QVAC_GRID_BUILD_AOT_KERNELS
   "Build packaged AOT kernels from the pinned upstream sources (target: artifacts)"
   OFF)
 if(QVAC_GRID_BUILD_AOT_KERNELS)
   # Each root enables a kernel family; an unset one would silently drop that
   # family from `artifacts` and produce an incomplete package.
-  set(QVAC_GRID_REQUIRED_AOT_ROOTS QVAC_GRID_TVM_FFI_ROOT QVAC_GRID_FLASHINFER_ROOT)
+  set(QVAC_GRID_REQUIRED_AOT_ROOTS QVAC_GRID_FLASHINFER_ROOT)
+  if(NOT QVAC_GRID_NATIVE_PACKAGES)
+    list(APPEND QVAC_GRID_REQUIRED_AOT_ROOTS QVAC_GRID_TVM_FFI_ROOT)
+  endif()
   foreach(root IN LISTS QVAC_GRID_REQUIRED_AOT_ROOTS)
     if(NOT ${root})
       message(FATAL_ERROR "QVAC_GRID_BUILD_AOT_KERNELS needs ${root} "
@@ -808,7 +841,7 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/include/qvac_grid/layers/attention/dsa_at
 endif()
 
 if(QVAC_GRID_ENABLE_QSA_AOT)
-  # Every tvm-ffi kernel module (kernels/specs/tvm_ffi_modules.json), built
+  # The shared kernel module list (kernels/specs/tvm_ffi_modules.json) is built
   # from the SGLang JIT kernel sources with explicit nvcc
   # invocations: CMake 3.22 predates nvcc 13's CUDA20 dialect table.
   # DeepGEMM headers provide the modules' CUTLASS dependency. The optional
@@ -854,13 +887,14 @@ if(QVAC_GRID_ENABLE_QSA_AOT)
     src/models/qwen4_exp/qwen_mtp_model.cpp
     src/models/qwen4_exp/qwen_text_model.cpp
   )
-  # Public: layers/moe/flashinfer_cutlass_runner.h exposes TVM-FFI module handles.
-  target_include_directories(qvac_grid_libtorch_runtime PUBLIC
-    "${QVAC_GRID_TVM_FFI_INCLUDE_DIR}"
-  )
+  if(QVAC_GRID_NATIVE_PACKAGES)
+    target_include_directories(qvac_grid_libtorch_runtime PRIVATE "${native_bindings}")
+  else()
+    target_include_directories(qvac_grid_libtorch_runtime PUBLIC "${QVAC_GRID_TVM_FFI_INCLUDE_DIR}")
+    target_link_libraries(qvac_grid_libtorch_runtime PUBLIC "${QVAC_GRID_TVM_FFI_LIBRARY}")
+  endif()
   target_compile_definitions(
     qvac_grid_libtorch_runtime PUBLIC QVAC_GRID_ENABLE_FLASHINFER_GDN_AOT=1)
-  target_link_libraries(qvac_grid_libtorch_runtime PUBLIC "${QVAC_GRID_TVM_FFI_LIBRARY}")
 endif()
 
 if(QVAC_GRID_NATIVE_CUDA OR QVAC_GRID_NATIVE_MOE_CUDA)

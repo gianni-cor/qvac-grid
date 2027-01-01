@@ -3,7 +3,7 @@
 #endif
 #include "qvac_grid/layers/norm/rms_norm.h"
 #include "qvac_grid/kernels/batch_invariant_ops.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 #include <c10/cuda/CUDAException.h>
 #include <cmath>
 #include <stdexcept>
@@ -14,7 +14,7 @@ namespace qvac_grid {
 namespace {
 // flashinfer.norm.rmsnorm on SM90+: rmsnorm_cute for dtype, hidden, weight
 // bias 0, PDL, SM and contiguity, built at run time by the sidecar.
-TVMFFISafeCallType rmsnorm_function(const PackageKernels& kernels, std::int64_t hidden,
+grid_kernel::Entry rmsnorm_function(const PackageKernels& kernels, std::int64_t hidden,
                                     bool contiguous) {
   int major = 0, minor = 0;
   C10_CUDA_CHECK(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, kernels.device_index()));
@@ -45,7 +45,7 @@ at::Tensor rms_norm(const PackageKernels& kernels, const at::Tensor& x,
 #ifdef QVAC_GRID_NATIVE_MOE_CUDA
   native_moe::norm(rows, weight, output, eps);
 #else
-  tvm_ffi_call(rmsnorm_function(kernels, rows.size(1), rows.is_contiguous()), x.device(),
+  kernel_call(rmsnorm_function(kernels, rows.size(1), rows.is_contiguous()), x.device(),
       rows, weight, output, rows.size(0), static_cast<float>(eps));
 #endif
   return x.dim() == 2 ? output : output.reshape(x.sizes());
@@ -92,7 +92,7 @@ at::Tensor RMSNorm::forward(const at::Tensor& x) const {
 #ifdef QVAC_GRID_NATIVE_MOE_CUDA
   native_moe::norm(rows, weight_, output, eps_);
 #else
-  tvm_ffi_call(rows.is_contiguous() ? contiguous_ : strided_, x.device(),
+  kernel_call(rows.is_contiguous() ? contiguous_ : strided_, x.device(),
       rows, weight_, output, rows.size(0), static_cast<float>(eps_));
 #endif
   return x.dim() == 2 ? output : output.reshape(x.sizes());
@@ -114,7 +114,7 @@ void RMSNorm::forward_residual(at::Tensor& hidden, at::Tensor& residual) const {
 #ifdef QVAC_GRID_NATIVE_MOE_CUDA
   native_moe::norm(hidden, weight_, hidden, eps_, residual);
 #else
-  tvm_ffi_call(residual_,hidden.device(),hidden,residual,weight_,hidden.size(0),static_cast<float>(eps_));
+  kernel_call(residual_,hidden.device(),hidden,residual,weight_,hidden.size(0),static_cast<float>(eps_));
 #endif
 }
 }  // namespace qvac_grid

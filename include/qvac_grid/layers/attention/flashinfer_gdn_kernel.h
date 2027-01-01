@@ -31,7 +31,7 @@ class FlashInferGDNKernel {
       bool stable_rows = false) const;
  private:
   struct Module {
-    TVMFFISafeCallType function = nullptr;
+    grid_kernel::Entry function = nullptr;
     at::Tensor cu_seqlens;
     at::Tensor scatter_indices;
   };

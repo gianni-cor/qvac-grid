@@ -16,7 +16,7 @@
 // batch and the unused state slots (untouched by both).
 #include "qvac_grid/layers/attention/kda_prefill_graph.h"
 #include "qvac_grid/kernels/package_kernels.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 #include <ATen/ATen.h>
 #include <ATen/CPUGeneratorImpl.h>
 #include <ATen/cuda/CUDAGraph.h>
@@ -76,7 +76,7 @@ int main(int argc, char** argv) {
       std::cout << "QVAC_GRID_TEST_SKIPPED: package lacks planar_causal_conv or Triton runtime compilation\n";
       return 77;
     }
-    const auto planar = reinterpret_cast<TVMFFISafeCallType>(kernels.tvm_function("planar_causal_conv", "planar_causal_conv"));
+    const auto planar = reinterpret_cast<grid_kernel::Entry>(kernels.kernel_function("planar_causal_conv", "planar_causal_conv"));
     const auto bf16 = at::TensorOptions().device(device).dtype(at::kBFloat16);
     auto generator = at::make_generator<at::CPUGeneratorImpl>(20261217);
     const auto cpu = at::TensorOptions().dtype(at::kFloat);
@@ -109,7 +109,7 @@ int main(int argc, char** argv) {
       KDAPrefillGraphMetadata meta(bucket, false, device, max_seqs);
       auto out = at::empty({3, bucket, plane}, bf16), out_t = at::empty_like(out);
       const auto run_planar = [&] {
-        (void)tvm_ffi_call(planar, device, input, weight, conv, meta.batch.cache_indices,
+        (void)kernel_call(planar, device, input, weight, conv, meta.batch.cache_indices,
                            meta.batch.has_initial_state, meta.batch.query_start_loc, out);
       };
       // As KDAPrefillGraphMetadata::forward launches it with Q, K and V planes.

@@ -7,7 +7,7 @@
 #include "qvac_grid/sampling/sampling_batch_info.h"
 #include "qvac_grid/layers/attention/linear_attn_backend.h"
 #include "qvac_grid/kernels/topk_ops.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 #include "qvac_grid/layers/quantization/nvfp4_marlin.h"
 #include "qvac_grid/layers/linear/bf16_gemm.h"
 #include "qvac_grid/layers/moe/moe_gate.h"
@@ -843,7 +843,7 @@ int main(int argc, char** argv) try {
         auto tmp = at::empty({w.workspace.numel(), 64, 256}, f);
         auto empty = at::empty({0}, f.dtype(at::kInt));
         auto op = kernels.find_jit_module("gptq_marlin_bf16_t");
-        qvac_grid::tvm_ffi_call(kernels.tvm_function(op, "gptq_marlin_gemm"), x.device(),
+        qvac_grid::kernel_call(kernels.kernel_function(op, "gptq_marlin_gemm"), x.device(),
             x, w.weight, w.scales, w.global_scale, empty, empty, empty,
             expected, tmp, at::empty({0}, b), w.workspace, int64_t{562949953487106LL},
             true, false, true, false);
@@ -881,7 +881,7 @@ int main(int argc, char** argv) try {
         auto tmp = at::empty({wide.workspace.numel(), 64, 256}, f);
         auto empty = at::empty({0}, f.dtype(at::kInt));
         auto op = kernels.find_jit_module("gptq_marlin_bf16_t");
-        qvac_grid::tvm_ffi_call(kernels.tvm_function(op, "gptq_marlin_gemm"), x.device(),
+        qvac_grid::kernel_call(kernels.kernel_function(op, "gptq_marlin_gemm"), x.device(),
             x, wide.weight, wide.scales, wide.global_scale, empty, empty, empty,
             expected, tmp, at::empty({0}, b), wide.workspace, int64_t{562949953487106LL},
             true, false, true, false);

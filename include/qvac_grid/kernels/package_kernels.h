@@ -1,5 +1,6 @@
 #pragma once
 
+#include "qvac_grid/kernels/kernel_entry.h"
 #include "qvac_grid/kernels/aot_kernel_package.h"
 #include "qvac_grid/utils/json.h"
 #include "qvac_grid/kernels/triton_compile_sidecar.h"
@@ -7,7 +8,6 @@
 
 #include <cuda.h>
 #include <cuda_runtime.h>
-#include <tvm/ffi/c_api.h>
 
 #include <array>
 #include <cstdint>
@@ -23,21 +23,11 @@ namespace qvac_grid {
 
 class DeepGemmAot;
 
-// Runtime view of one verified AOT package on one CUDA device. Model layers
-// resolve everything they launch through it:
-//
-// * Packaged TVM-FFI modules by semantic operation and entrypoint;
-// * FlashInfer, Triton, CuTe DSL, TileLang and DeepGEMM kernels, which no package ships: every
-//   package declares triton_runtime_compile, and the TritonCompileSidecar
-//   compiles each on first use (never during CUDA graph capture) and keeps it
-//   for the process. Triton kernels are identified by kernel name plus the
-//   Triton specialization key the launch arguments produce
-//   (TritonLaunchArgs), the same key Triton's JIT cache is indexed by;
-// * package data files (parsed JSON), e.g. the autotuner table.
-//
-// Libraries and cubins load on first use and stay resident. A missing module
-// or entrypoint throws with the exact identity requested; a package without
-// triton_runtime_compile cannot serve FlashInfer or Python-DSL kernels and says so.
+// Runtime view of one verified package on one CUDA device. Resolve operators
+// by semantic operation and entrypoint. Native MoE builds also provide linked
+// CUDA implementations and reject operations that require the compile sidecar.
+// Legacy builds can use the sidecar outside graph capture. Loaded libraries
+// and cubins stay resident for the process.
 class PackageKernels final {
  public:
   PackageKernels(std::shared_ptr<const AotKernelPackage> package,
@@ -57,8 +47,8 @@ class PackageKernels final {
   // Resolve the manifest's FlashInfer recipe through the sidecar, outside
   // capture.
   [[nodiscard]] CompiledFlashinferModule flashinfer_module(std::string_view operation) const;
-  // Address of `__tvm_ffi_<entrypoint>` in the module for `operation`.
-  [[nodiscard]] TVMFFISafeCallType tvm_function(std::string_view operation,
+  // Resolve an unprefixed entrypoint with the configured module ABI.
+  [[nodiscard]] grid_kernel::Entry kernel_function(std::string_view operation,
                                                 std::string_view entrypoint) const;
 
   // Entry point `__tvm_ffi_<entrypoint>` of the CuTe DSL module the sidecar
@@ -67,7 +57,7 @@ class PackageKernels final {
   // `operation` names it in messages. Call it outside CUDA graph capture.
   // An empty entrypoint requests only metadata, returning nullptr; recipes
   // may use this to select ATen explicitly for a shape.
-  [[nodiscard]] TVMFFISafeCallType cute_dsl_function(std::string_view operation,
+  [[nodiscard]] grid_kernel::Entry cute_dsl_function(std::string_view operation,
                                                      const std::string& entry_json,
                                                      std::string_view entrypoint,
                                                      json::Value* metadata = nullptr) const;

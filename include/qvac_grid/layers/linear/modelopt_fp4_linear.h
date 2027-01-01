@@ -38,7 +38,7 @@ class FlashinferNvfp4Quantizer final {
   std::int64_t k_, block_unit_ = 0, blocks_per_sm_ = 0;
   int num_sms_ = 0;
   Nvfp4ScaleLayout layout_;
-  TVMFFISafeCallType function_ = nullptr;
+  grid_kernel::Entry function_ = nullptr;
 };
 
 // ModelOpt NVFP4 W4A4 linear on SM12x: FlashInfer fp4_quantize (CUDA backend,
@@ -95,10 +95,10 @@ class ModelOptFp4Linear final {
   at::Tensor alpha_;            // fp32 0-dim: max(input_scale) * max(weight_scale_2)
   at::Tensor input_scale_inv_;  // fp32 [1]
   // KDA GEMM entry points by M (SM 12.0, qualified shapes only).
-  std::map<std::int64_t, TVMFFISafeCallType> kda_gemm_;
+  std::map<std::int64_t, grid_kernel::Entry> kda_gemm_;
   std::string backend_ = "flashinfer_cutlass";
   std::unique_ptr<FlashinferNvfp4Quantizer> cute_quantize_;
-  struct CuteGemm { TVMFFISafeCallType function = nullptr; bool swap_ab = false; };
+  struct CuteGemm { grid_kernel::Entry function = nullptr; bool swap_ab = false; };
   mutable std::map<std::int64_t, CuteGemm> cute_gemm_;
 };
 

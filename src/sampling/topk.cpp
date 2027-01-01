@@ -1,6 +1,6 @@
 #include "qvac_grid/sampling/topk.h"
 #include "qvac_grid/kernels/package_kernels.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 #include <c10/cuda/CUDAGuard.h>
 #include <c10/cuda/CUDAStream.h>
 
@@ -33,7 +33,7 @@ std::pair<at::Tensor, at::Tensor> RadixTopK::operator()(const at::Tensor& scores
   // Deterministic sorted calls are ineligible for both CUB and cluster top-k
   // on every architecture; this is the wrapper's radix branch, not a fallback.
   const bool sorted_cuda = k <= 2048;
-  tvm_ffi_call(kernels_.tvm_function("topk", "radix_topk"), scores.device(),
+  kernel_call(kernels_.kernel_function("topk", "radix_topk"), scores.device(),
       input, ids32, values, scratch, k, sorted_cuda, true, std::int64_t{0}, false);
   auto ids = ids32.to(at::kLong);
   if (sorted_cuda) return {values, ids};

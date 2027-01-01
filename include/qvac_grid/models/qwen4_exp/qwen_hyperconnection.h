@@ -1,9 +1,9 @@
 #pragma once
+#include "qvac_grid/kernels/kernel_entry.h"
 #include "qvac_grid/models/qwen4_exp/qwen4_exp_weight_loader.h"
 
 #include <ATen/ATen.h>
 
-#include <tvm/ffi/c_api.h>
 
 #include <cstdint>
 #include <string>
@@ -97,9 +97,9 @@ class QwenHyperConnection final {
   // The normalization's module name, for debug_tensor_dump.
   std::string dump_name_;
   // hc_combine_norm of the kernel package for this shape, if it ships one.
-  TVMFFISafeCallType combine_norm_{nullptr};
+  grid_kernel::Entry combine_norm_{nullptr};
   // --enable-fused-hc-combine-gate: the same module's hc_combine_norm_gate.
-  TVMFFISafeCallType combine_norm_gate_{nullptr};
+  grid_kernel::Entry combine_norm_gate_{nullptr};
   // --enable-fused-hc-up-mix: mixes above 16 rows run the up projection, gate
   // and stream mean as one kernel.
   bool fused_up_mix_{false};

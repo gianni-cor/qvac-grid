@@ -4,7 +4,7 @@
 #include "qvac_grid/model_executor/model_runner.h"
 #include "qvac_grid/model_executor/forward_context.h"
 #include "qvac_grid/model_executor/graph_shared_output.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 #include "qvac_grid/layers/attention/kv_indices.h"
 #include "qvac_grid/mem_cache/kv_cache_dtype.h"
 #include "qvac_grid/models/qwen3_5/qwen3_5_model_adapter.h"

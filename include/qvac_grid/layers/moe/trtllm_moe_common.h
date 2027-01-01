@@ -24,7 +24,7 @@ class TrtllmMoEFinalize {
   at::Tensor forward(const DeferredFinalizeOutput&, const at::Tensor& shared_output) const;
  private:
   int64_t top_k_;
-  TVMFFISafeCallType legacy_ = nullptr;
-  std::map<std::string, TVMFFISafeCallType, std::less<>> functions_;
+  grid_kernel::Entry legacy_ = nullptr;
+  std::map<std::string, grid_kernel::Entry, std::less<>> functions_;
 };
 }  // namespace qvac_grid

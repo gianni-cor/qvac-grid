@@ -1,4 +1,8 @@
 #ifdef QVAC_GRID_NATIVE_MOE_CUDA
+#include "qvac_grid/kernels/kernel_entry.h"
+#ifndef QVAC_GRID_NATIVE_PACKAGES
+#include <tvm/ffi/extra/module.h>
+#endif
 #include "qvac_grid/kernels/native_moe.h"
 #include "qvac_grid/model_executor/forward_context.h"
 #include "native_shapes.h"
@@ -8,12 +12,12 @@
 #include "qvac_grid/entrypoints/http_json.h"
 #include "qvac_grid/layers/norm/rms_norm.h"
 #include "qvac_grid/kernels/tilelang_runtime.h"
-#include "qvac_grid/kernels/tvm_ffi_bridge.h"
-#include <tvm/ffi/extra/module.h>
+#include "qvac_grid/kernels/tensor_bridge.h"
 #include <map>
 
 namespace qvac_grid {
 namespace {
+#ifndef QVAC_GRID_NATIVE_PACKAGES
 struct Module {
   tvm::ffi::Module library;
   tvm::ffi::Function function;
@@ -24,6 +28,7 @@ struct Module {
   Module(const CompiledTileLangModule& compiled, const std::string& name)
       : library(load(compiled)), function(library->GetFunction(name,true).value()) {}
 };
+#endif
 class Kernels final : public MhcKernels {
  public:
   explicit Kernels(const PackageKernels& package) : package_(package), gemm_(package) {}
@@ -63,8 +68,8 @@ class Kernels final : public MhcKernels {
 #else
     auto& op = module("mhc_post_tilelang", 5, {integer(p.hc_mult),integer(p.hidden_size)},
         {{"n_thr",integer(128)},{"h_blk",integer(1024)},{"num_h_blocks",integer(blocks)}});
-    tvm_bridge::StreamScope stream(r.device());
-    tvm_bridge::DlView c(combine), residual(r), s(post), branch(x), output(out);
+    tensor_bridge::StreamScope stream(r.device());
+    tensor_bridge::DlView c(combine), residual(r), s(post), branch(x), output(out);
     op.function(c.view(),residual.view(),s.view(),branch.view(),output.view());
 #endif
   }
@@ -98,8 +103,8 @@ class Kernels final : public MhcKernels {
     auto& op = module("mhc_fused_post_pre_fma_tilelang", 8,
         {integer(p.hc_mult),integer(p.hidden_size),integer(width)},
         {{"tile_mix_outputs",integer(tile)},{"split_k",integer(splits)}});
-    tvm_bridge::StreamScope stream(r.device());
-    tvm_bridge::DlView c(combine), residual(r), s(post), branch(x),
+    tensor_bridge::StreamScope stream(r.device());
+    tensor_bridge::DlView c(combine), residual(r), s(post), branch(x),
         f(fn.view({width,p.hc_mult,p.hidden_size})), mul(partial), sq(square), out(current);
     op.function(c.view(),residual.view(),s.view(),branch.view(),f.view(),mul.view(),sq.view(),out.view());
 #endif
@@ -107,6 +112,7 @@ class Kernels final : public MhcKernels {
   }
  private:
   static json::Value integer(int64_t i) { return json::Value(i); }
+#ifndef QVAC_GRID_NATIVE_PACKAGES
   Module& module(const std::string& name, int64_t tensors, json::Value::Array args,
       json::Value::Object kwargs) const {
     auto key = http_json::serialize_json(json::Value(json::Value::Object{
@@ -118,6 +124,7 @@ class Kernels final : public MhcKernels {
       it = modules_.emplace(key,std::make_unique<Module>(package_.tilelang_module(key),name)).first;
     return *it->second;
   }
+#endif
   MhcPreOutput mix(const at::Tensor& mul, const at::Tensor& sq, const at::Tensor& r,
       const at::Tensor& scale, const at::Tensor& base, const at::Tensor& norm,
       int64_t splits, const MhcParams& p) const {
@@ -142,10 +149,10 @@ class Kernels final : public MhcKernels {
     auto post = at::empty({r.size(0),p.hc_mult},scale.options());
     auto combine = at::empty({r.size(0),p.hc_mult*p.hc_mult},scale.options());
     auto input = at::empty({r.size(0),p.hidden_size},r.options());
-    tvm_bridge::StreamScope stream(r.device());
-    tvm_bridge::DlView a(mul), b(sq), c(scale), d(base), e(r), f(post), g(combine), h(input);
+    tensor_bridge::StreamScope stream(r.device());
+    tensor_bridge::DlView a(mul), b(sq), c(scale), d(base), e(r), f(post), g(combine), h(input);
     if (with_norm) {
-      tvm_bridge::DlView n(norm);
+      tensor_bridge::DlView n(norm);
       op.function(a.view(),b.view(),c.view(),d.view(),e.view(),f.view(),g.view(),h.view(),n.view());
     } else {
       op.function(a.view(),b.view(),c.view(),d.view(),e.view(),f.view(),g.view(),h.view());
@@ -155,7 +162,9 @@ class Kernels final : public MhcKernels {
   }
   const PackageKernels& package_;
   mutable DeepGemmAot gemm_;
+#ifndef QVAC_GRID_NATIVE_PACKAGES
   mutable std::map<std::string,std::unique_ptr<Module>> modules_;
+#endif
 };
 }  // namespace
 std::shared_ptr<const MhcKernels> make_package_mhc_kernels(const PackageKernels& package) {

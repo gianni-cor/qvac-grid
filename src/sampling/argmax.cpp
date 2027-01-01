@@ -1,13 +1,13 @@
+#include "qvac_grid/kernels/kernel_entry.h"
 #include "qvac_grid/sampling/argmax.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
-#include <tvm/ffi/optional.h>
+#include "qvac_grid/kernels/kernel_call.h"
 #include <stdexcept>
 
 namespace qvac_grid {
 namespace {
 bool is_argmax(const KernelArtifactRecord& a) {
   const auto it = a.selectors.find("operation");
-  return a.abi_kind == "tvm_ffi_safe_call" && it != a.selectors.end() &&
+  return a.abi_kind == QVAC_GRID_CALL_ABI && it != a.selectors.end() &&
          it->second == "sampling_argmax";
 }
 }
@@ -40,8 +40,8 @@ at::Tensor sampling_argmax(const PackageKernels& kernels, const at::Tensor& x) {
   if (x.get_device() != kernels.device_index())
     throw std::invalid_argument("sampling.argmax device does not match package device");
   auto out = at::empty({x.size(0)}, x.options().dtype(at::kLong));
-  const tvm::ffi::Optional<tvm::ffi::Tensor> none;
-  tvm_ffi_call(kernels.tvm_function(selected->operation, "argmax"), x.device(), x, out, none);
+  const grid_kernel::Optional<grid_kernel::Tensor> none;
+  kernel_call(kernels.kernel_function(selected->operation, "argmax"), x.device(), x, out, none);
   return out;
 }
 }  // namespace qvac_grid

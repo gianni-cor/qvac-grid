@@ -2,7 +2,7 @@
 #include "qvac_grid/kernels/batch_invariant_ops.h"
 #include "qvac_grid/model_executor/runtime_options.h"
 #include "qvac_grid/kernels/table_qk_norm_rope.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 #include <algorithm>
 #include <cmath>
 
@@ -235,7 +235,7 @@ at::Tensor DFlashMLP::forward(const at::Tensor& x) const {
   at::Tensor activated;
   if (activation_ == "silu") {
     activated = at::empty({projected.size(0), projected.size(1) / 2}, projected.options());
-    tvm_ffi_call(kernels_.tvm_function("activation_bf16_t_true", "run_activation"),
+    kernel_call(kernels_.kernel_function("activation_bf16_t_true", "run_activation"),
         projected.device(), projected, activated, std::string("silu"));
   } else {
     // No standalone kernel exists for this activation. ATen keeps its FP32

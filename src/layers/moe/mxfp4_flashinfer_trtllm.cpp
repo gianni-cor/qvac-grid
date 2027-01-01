@@ -1,10 +1,9 @@
+#include "qvac_grid/kernels/kernel_entry.h"
 #include "qvac_grid/layers/moe/mxfp4_flashinfer_trtllm.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 
 #include <ATen/DLConvertor.h>
 #include <c10/cuda/CUDAGuard.h>
-#include <tvm/ffi/container/array.h>
-#include <tvm/ffi/optional.h>
 
 #include <algorithm>
 #include <array>
@@ -111,7 +110,7 @@ void Mxfp4FlashinferTrtllmMoEMethod::create_weights(FusedMoE& layer) {
   // uint8 weights hold two FP4 values per byte.
   quantize_ = std::make_unique<FlashinferMxfp8Quantizer>(*kernels_, device, h,
                                                          Mxfp8ScaleLayout::Linear);
-  function_ = kernels_->tvm_function("trtllm_fused_moe", "trtllm_fp4_block_scale_moe");
+  function_ = kernels_->kernel_function("trtllm_fused_moe", "trtllm_fp4_block_scale_moe");
   // Standalone finalize goes through the method; a fused all-reduce consumes
   // the deferred triple directly.
   try {
@@ -161,11 +160,11 @@ void Mxfp4FlashinferTrtllmMoEMethod::create_moe_runner(FusedMoE& layer,
     const auto tactic = tuning_ ? tuning_->trtllm_moe_tactic(tuned_shape_, rows, output.size(1))
                                 : std::array<std::int64_t, 2>{-1, -1};
     const auto owned = [](const at::Tensor& t) {
-      return tvm::ffi::Optional<tvm::ffi::Tensor>(tvm_bridge::owning_tensor(t));
+      return grid_kernel::Optional<grid_kernel::Tensor>(tensor_bridge::owning_tensor(t));
     };
     const auto none = nullptr;
     const auto launch = [&](const auto& clamp) {
-      return tvm_ffi_call(function_, x.device(), kUnpackedPrecomputed,
+      return kernel_call(function_, x.device(), kUnpackedPrecomputed,
           none, owned(ids), owned(scores), none,
           a.values, a.scales.view(at::kFloat8_e4m3fn).reshape({rows, hidden / kFp4BlockK}),
           layer.w13_weight, layer.w13_weight_scale, none, none, none, none, clamp,
@@ -174,14 +173,14 @@ void Mxfp4FlashinferTrtllmMoEMethod::create_moe_runner(FusedMoE& layer,
           c.num_experts, top_k, int64_t{0}, int64_t{1}, int64_t{1},
           intermediate_size_, c.local_expert_offset, c.num_local_experts, 1.0,
           kRoutingTopK, !defer, rows <= kPdlMaxTokens, kSwiglu, output,
-          tvm::ffi::Array<int64_t>{tactic[0], tactic[1]}, true, none,
-          tvm::ffi::Array<tvm::ffi::Tensor>{}, tvm::ffi::Array<tvm::ffi::Tensor>{}, false,
+          grid_kernel::Array<int64_t>{tactic[0], tactic[1]}, true, none,
+          grid_kernel::Array<grid_kernel::Tensor>{}, grid_kernel::Array<grid_kernel::Tensor>{}, false,
           none, none, none, false, int64_t{-1});
     };
     auto result = gemm1_clamp_limit_.defined() ? launch(gemm1_clamp_limit_) : launch(none);
     if (!defer) return StandardCombineInput{output};
     // The deferred output keeps the caller's expert weights.
-    const auto values = result.cast<tvm::ffi::Array<tvm::ffi::Tensor>>();
+    const auto values = result.cast<grid_kernel::Array<grid_kernel::Tensor>>();
     if (values.size() < 3)
       throw std::runtime_error("flashinfer_mxfp4 TRT-LLM MoE: deferred finalize returned fewer than three tensors");
     DeferredFinalizeOutput deferred{at::fromDLPack(values[0].ToDLPack()), scores,

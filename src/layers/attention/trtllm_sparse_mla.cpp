@@ -1,6 +1,6 @@
 #include "qvac_grid/layers/attention/trtllm_sparse_mla.h"
 #include "qvac_grid/kernels/cuda_kernel_capabilities.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 #include <c10/cuda/CUDAStream.h>
 #include <algorithm>
 #include <cmath>
@@ -26,7 +26,7 @@ TrtllmSparseMla::TrtllmSparseMla(const PackageKernels& kernels,
   // reset their semaphores on completion; zero only at allocation.
   const auto counter_queries = std::max(std::int64_t{8192}, max_queries);
   counters_ = at::zeros({((std::max(counter_queries * heads, std::int64_t{sms_}) + 7) / 8) * 8 * 4}, opts);
-  function_ = kernels.tvm_function("trtllm_fmha", "trtllm_paged_attention_decode");
+  function_ = kernels.kernel_function("trtllm_fmha", "trtllm_paged_attention_decode");
 }
 
 at::Tensor TrtllmSparseMla::forward(const at::Tensor& q, const at::Tensor& cache,
@@ -60,7 +60,7 @@ at::Tensor TrtllmSparseMla::forward(const at::Tensor& q, const at::Tensor& cache
   const auto run = [&](const auto& top_k_lens) {
     // TRT-LLM-gen MLA decode: one query per sequence and default softmax
     // selection, without tuning.
-    tvm_ffi_call(function_, device, output, none, q, cache, cache, workspace_, counters_,
+    kernel_call(function_, device, output, none, q, cache, cache, workspace_, counters_,
         table.unsqueeze(1), lengths, std::int64_t{1}, max_len, scale, 1.0,
         -1.0, std::int64_t{-1}, std::int64_t{0}, q.size(0), std::int64_t{-1}, width,
         std::int64_t{sms_}, pdl_, workspace_.numel(), none, none, none, none, none,

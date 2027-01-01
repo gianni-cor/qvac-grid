@@ -1,7 +1,7 @@
 #include "qvac_grid/layers/linear/mxfp8_linear.h"
 
 #include "qvac_grid/entrypoints/http_json.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 
 #include <algorithm>
 #include <map>
@@ -141,7 +141,7 @@ at::Tensor FlashinferMxfp8Linear::forward(const Mxfp8Activation& x) const {
   const auto& selected = gemm(m);
   if (selected.warp_splitk) {
     // run_mxfp8_warp_splitk reads the E4M3 bytes as int16 pairs.
-    tvm_ffi_call(selected.function, device_, weight_.view(at::kShort),
+    kernel_call(selected.function, device_, weight_.view(at::kShort),
                  x.values.view(at::kShort), weight_scale_, x.scales, out);
     return out;
   }
@@ -152,7 +152,7 @@ at::Tensor FlashinferMxfp8Linear::forward(const Mxfp8Activation& x) const {
   const auto sf_m = (kernel_m + 127) / 128, sf_n = (kernel_n + 127) / 128;
   const auto sf_k = (in_features_ / 32 + 3) / 4;
   auto launch_out = selected.swap_ab ? out.as_strided(out.sizes(), {1, m}) : out;
-  tvm_ffi_call(selected.function, device_, selected.swap_ab ? weight_ : x.values,
+  kernel_call(selected.function, device_, selected.swap_ab ? weight_ : x.values,
                selected.swap_ab ? x.values : weight_, launch_out, sf_m, sf_n, sf_k,
                selected.swap_ab ? weight_scale_.data_ptr() : x.scales.data_ptr(),
                selected.swap_ab ? x.scales.data_ptr() : weight_scale_.data_ptr(), alpha_);

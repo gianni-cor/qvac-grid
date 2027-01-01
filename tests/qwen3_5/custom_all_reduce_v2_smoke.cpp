@@ -1,11 +1,10 @@
 // CustomAllReduceV2 on two GPUs: every algorithm in eager and CUDA-graph
-// mode, against the exact bfloat16 sum, plus NcclGroup's dispatch order.
+// mode, against the exact bfloat16 sum.
 
 #include "qvac_grid/kernels/aot_kernel_package.h"
 #include "qvac_grid/distributed/collective_topology.h"
 #include "qvac_grid/distributed/custom_all_reduce_v2.h"
 #include "qvac_grid/model_executor/multi_device_cuda_graph.h"
-#include "qvac_grid/distributed/nccl_group.h"
 #include "qvac_grid/kernels/package_kernels.h"
 
 #include <c10/cuda/CUDAGuard.h>
@@ -118,8 +117,8 @@ int main(int argc, char** argv) {
     const auto table = qvac_grid::custom_all_reduce_v2_configs(
         kernels.data("custom_all_reduce_v2"), sm_count);
     const qvac_grid::CustomAllReduceV2Kernels entrypoints{
-        reinterpret_cast<void*>(kernels.tvm_function("communicator", "register_communicator")),
-        reinterpret_cast<void*>(kernels.tvm_function(module, "all_reduce"))};
+        reinterpret_cast<void*>(kernels.kernel_function("communicator", "register_communicator")),
+        reinterpret_cast<void*>(kernels.kernel_function(module, "all_reduce"))};
 
     // The packaged TP2 config: 1-shot push eager; graphs above 8 MiB pull.
     {
@@ -156,23 +155,8 @@ int main(int argc, char** argv) {
       check_graph(custom, 255, hidden, "graph 2shot_pull uneven");
     }
 
-    // NcclGroup: the custom all-reduce takes what it accepts, NCCL the rest.
-    {
-      qvac_grid::NcclGroup group(kDevices);
-      group.set_custom_all_reduce(
-          std::make_unique<qvac_grid::CustomAllReduceV2>(kDevices, table.at(2), entrypoints));
-      constexpr std::int64_t hidden = 5120;
-      for (const std::int64_t rows : {std::int64_t{4}, std::int64_t{2048}}) {
-        auto tensors = random_inputs(rows, hidden);
-        const auto expected = reference_sum(tensors);
-        const auto before = group.custom_all_reduce_calls();
-        group.all_reduce_sum(tensors);
-        synchronize();
-        expect_reduced(tensors, expected, "NcclGroup rows " + std::to_string(rows));
-        expect(group.custom_all_reduce_calls() - before == (rows == 4 ? 1u : 0u),
-               "NcclGroup dispatch rows " + std::to_string(rows));
-      }
-    }
+    // NcclGroup requires one device per process. Its dispatch checks run
+    // in qvac_grid_custom_all_reduce_v2_process_smoke.
     std::cout << "status=pass\n";
     return 0;
   } catch (const std::exception& error) {

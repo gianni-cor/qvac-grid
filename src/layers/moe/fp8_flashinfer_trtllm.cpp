@@ -1,9 +1,8 @@
+#include "qvac_grid/kernels/kernel_entry.h"
 #include "qvac_grid/layers/moe/fp8_flashinfer_trtllm.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 
 #include <c10/cuda/CUDAGuard.h>
-#include <tvm/ffi/container/array.h>
-#include <tvm/ffi/optional.h>
 
 #include <algorithm>
 #include <stdexcept>
@@ -50,9 +49,9 @@ constexpr std::int64_t kFp8BlockScale128 = 1;  // Fp8QuantizationType.DeepSeekFp
 constexpr std::int64_t kSwiglu = 3;
 constexpr std::string_view kOp = "flashinfer::trtllm_fp8_block_scale_moe";
 
-tvm::ffi::Optional<tvm::ffi::Tensor> optional_tensor(const at::Tensor& t) {
-  return t.defined() ? tvm::ffi::Optional<tvm::ffi::Tensor>(tvm_bridge::owning_tensor(t))
-                     : tvm::ffi::Optional<tvm::ffi::Tensor>();
+grid_kernel::Optional<grid_kernel::Tensor> optional_tensor(const at::Tensor& t) {
+  return t.defined() ? grid_kernel::Optional<grid_kernel::Tensor>(tensor_bridge::owning_tensor(t))
+                     : grid_kernel::Optional<grid_kernel::Tensor>();
 }
 }  // namespace
 
@@ -108,14 +107,14 @@ void Fp8BlockFlashinferTrtllmMoEMethod::create_weights(FusedMoE& layer) {
   layer.w2_weight_scale = at::empty({e, h / 128, i / block_k_}, fp32);
   // Both modules resolve here, before any capture.
   pdl_ = device_capability(device_) >= 90;
-  function_ = kernels_->tvm_function("trtllm_fused_moe", "trtllm_fp8_block_scale_moe");
+  function_ = kernels_->kernel_function("trtllm_fused_moe", "trtllm_fp8_block_scale_moe");
   const auto module = activation_quant_module(block_k_, pdl_);
   const auto operation = kernels_->has_module(module) ? module : "sgl_kernel_jit_" + module;
   if (!kernels_->has_module(operation))
     throw std::invalid_argument("flashinfer_trtllm FP8 MoE: kernel package " +
         kernels_->manifest().manifest_id() + " lacks " + module +
         " (per_token_group_quant_fp8 activation quantization)");
-  quantize_ = kernels_->tvm_function(operation, "per_token_group_quant");
+  quantize_ = kernels_->kernel_function(operation, "per_token_group_quant");
   const auto& files = kernels_->manifest().data_files();
   if (std::any_of(files.begin(), files.end(), [](const auto& f) { return f.name == "tuning"; }))
     tuning_ = std::make_unique<AutotuneTable>(
@@ -194,7 +193,7 @@ StandardCombineInput Fp8BlockFlashinferTrtllmMoEMethod::run(FusedMoE& layer,
   // [groups, rows] buffer viewed [rows, groups]; the kernel takes a_sf.t().
   auto a_q = at::empty(x.sizes(), x.options().dtype(at::kFloat8_e4m3fn));
   auto a_sf_t = at::empty({groups, rows}, x.options().dtype(at::kFloat));
-  tvm_ffi_call(quantize_, x.device(), x, a_q, a_sf_t.t());
+  kernel_call(quantize_, x.device(), x, a_q, a_sf_t.t());
   auto output = at::empty_like(x);
   // The wrapper's empty routing outputs when given logits.
   const auto ids = at::empty({0}, x.options().dtype(at::kInt));
@@ -203,7 +202,7 @@ StandardCombineInput Fp8BlockFlashinferTrtllmMoEMethod::run(FusedMoE& layer,
   // untuned [-1, -1] that lets the module choose its tile and config.
   const auto tactic = tuning_ ? tuning_->trtllm_moe_tactic(tuned_shape_, rows, output.size(1), kOp)
                               : std::array<std::int64_t, 2>{-1, -1};
-  tvm::ffi::Any groups_arg, topk_groups_arg;
+  grid_kernel::Value groups_arg, topk_groups_arg;
   if (routing.num_expert_group) groups_arg = *routing.num_expert_group;
   if (routing.topk_group) topk_groups_arg = *routing.topk_group;
   const double scale = c.routed_scaling_factor.value_or(1.0);
@@ -211,14 +210,14 @@ StandardCombineInput Fp8BlockFlashinferTrtllmMoEMethod::run(FusedMoE& layer,
   const bool pdl = pdl_ && device_capability(device_) != 107;
   const auto none = nullptr;
   const auto clamp = optional_tensor(gemm1_clamp_limit_);
-  tvm_ffi_call(function_, x.device(), kFromLogits, optional_tensor(logits), ids, weights,
+  kernel_call(function_, x.device(), kFromLogits, optional_tensor(logits), ids, weights,
       optional_tensor(bias), a_q, a_sf_t, layer.w13_weight, layer.w13_weight_scale,
       none, none, none, none, clamp, layer.w2_weight, layer.w2_weight_scale, none, output,
       c.num_experts, routing.top_k, std::int64_t{0}, groups_arg, topk_groups_arg,
       c.intermediate_size_per_partition, c.local_expert_offset, c.num_local_experts, scale,
       c.routing_method_type, kShuffledWeights, kBlockMajorK, true, pdl,
-      tvm::ffi::Array<std::int64_t>{tactic[0], tactic[1]}, kFp8BlockScale128, kSwiglu, true, none,
-      tvm::ffi::Array<tvm::ffi::Tensor>{}, tvm::ffi::Array<tvm::ffi::Tensor>{}, false, none, none,
+      grid_kernel::Array<std::int64_t>{tactic[0], tactic[1]}, kFp8BlockScale128, kSwiglu, true, none,
+      grid_kernel::Array<grid_kernel::Tensor>{}, grid_kernel::Array<grid_kernel::Tensor>{}, false, none, none,
       none, false);  // FlashInfer 0.7.4: workspace_buffer, query_workspace_size
   return StandardCombineInput{output};
 }
@@ -231,7 +230,7 @@ std::pair<at::Tensor, at::Tensor> Fp8BlockFlashinferTrtllmMoEMethod::quantize_ro
   const c10::cuda::CUDAGuard guard(device_);
   auto a_q = at::empty(x.sizes(), x.options().dtype(at::kFloat8_e4m3fn));
   auto a_sf_t = at::empty({x.size(1) / block_k_, x.size(0)}, x.options().dtype(at::kFloat));
-  if (x.size(0)) tvm_ffi_call(quantize_, x.device(), x, a_q, a_sf_t.t());
+  if (x.size(0)) kernel_call(quantize_, x.device(), x, a_q, a_sf_t.t());
   return {a_q, by_group ? a_sf_t : a_sf_t.t().contiguous()};
 }
 
@@ -253,21 +252,21 @@ at::Tensor Fp8BlockFlashinferTrtllmMoEMethod::run_prequantized(FusedMoE& layer, 
   const auto weights = at::empty({0}, logits.options());
   const auto tactic = tuning_ ? tuning_->trtllm_moe_tactic(tuned_shape_, rows, output.size(1), kOp)
                               : std::array<std::int64_t, 2>{-1, -1};
-  tvm::ffi::Any groups_arg, topk_groups_arg;
+  grid_kernel::Value groups_arg, topk_groups_arg;
   if (routing.num_expert_group) groups_arg = *routing.num_expert_group;
   if (routing.topk_group) topk_groups_arg = *routing.topk_group;
   const double scale = c.routed_scaling_factor.value_or(1.0);
   const bool pdl = pdl_ && device_capability(device_) != 107;
   const auto none = nullptr;
   const auto clamp = optional_tensor(gemm1_clamp_limit_);
-  tvm_ffi_call(function_, a_q.device(), kFromLogits, optional_tensor(logits), ids, weights,
+  kernel_call(function_, a_q.device(), kFromLogits, optional_tensor(logits), ids, weights,
       optional_tensor(bias), a_q, a_sf_t, layer.w13_weight, layer.w13_weight_scale,
       none, none, none, none, clamp, layer.w2_weight, layer.w2_weight_scale, none, output,
       c.num_experts, routing.top_k, std::int64_t{0}, groups_arg, topk_groups_arg,
       c.intermediate_size_per_partition, c.local_expert_offset, c.num_local_experts, scale,
       c.routing_method_type, kShuffledWeights, kBlockMajorK, true, pdl,
-      tvm::ffi::Array<std::int64_t>{tactic[0], tactic[1]}, kFp8BlockScale128, kSwiglu, true, none,
-      tvm::ffi::Array<tvm::ffi::Tensor>{}, tvm::ffi::Array<tvm::ffi::Tensor>{}, false, none, none,
+      grid_kernel::Array<std::int64_t>{tactic[0], tactic[1]}, kFp8BlockScale128, kSwiglu, true, none,
+      grid_kernel::Array<grid_kernel::Tensor>{}, grid_kernel::Array<grid_kernel::Tensor>{}, false, none, none,
       none, false);
   return output;
 }
@@ -284,7 +283,7 @@ at::Tensor Fp8BlockFlashinferTrtllmMoEMethod::run_routed_rows(FusedMoE& layer, c
   const c10::cuda::CUDAGuard guard(device_);
   auto a_q = at::empty(x.sizes(), x.options().dtype(at::kFloat8_e4m3fn));
   auto a_sf_t = at::empty({groups, rows}, x.options().dtype(at::kFloat));
-  tvm_ffi_call(quantize_, x.device(), x, a_q, a_sf_t.t());
+  kernel_call(quantize_, x.device(), x, a_q, a_sf_t.t());
   return launch_routed(layer, a_q, a_sf_t, ids, weights);
 }
 
@@ -315,12 +314,12 @@ at::Tensor Fp8BlockFlashinferTrtllmMoEMethod::launch_routed(FusedMoE& layer, con
   const bool pdl = pdl_ && device_capability(device_) != 107;
   const auto none = nullptr;
   const auto clamp = optional_tensor(gemm1_clamp_limit_);
-  tvm_ffi_call(function_, a_q.device(), kUnpackedPrecomputed, none, ids, weights, none, a_q, a_sf_t, layer.w13_weight,
+  kernel_call(function_, a_q.device(), kUnpackedPrecomputed, none, ids, weights, none, a_q, a_sf_t, layer.w13_weight,
       layer.w13_weight_scale, none, none, none, none, clamp, layer.w2_weight, layer.w2_weight_scale, none,
       output, c.num_experts, ids.size(1), std::int64_t{0}, none, none, c.intermediate_size_per_partition,
       c.local_expert_offset, c.num_local_experts, none, kRoutingRenormalize, kShuffledWeights, kBlockMajorK, true, pdl,
-      tvm::ffi::Array<std::int64_t>{tactic[0], tactic[1]}, kFp8BlockScale128, kSwiglu, true, none,
-      tvm::ffi::Array<tvm::ffi::Tensor>{}, tvm::ffi::Array<tvm::ffi::Tensor>{}, false, none, none,
+      grid_kernel::Array<std::int64_t>{tactic[0], tactic[1]}, kFp8BlockScale128, kSwiglu, true, none,
+      grid_kernel::Array<grid_kernel::Tensor>{}, grid_kernel::Array<grid_kernel::Tensor>{}, false, none, none,
       none, false);
   return output;
 }

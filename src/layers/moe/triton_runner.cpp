@@ -7,7 +7,7 @@
 #include "qvac_grid/kernels/package_kernels.h"
 #include "qvac_grid/model_executor/runtime_options.h"
 #include "qvac_grid/kernels/triton_specialization.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -263,9 +263,9 @@ TritonRunnerCore::TritonRunnerCore(TorchCheckpoint &checkpoint,
     if (!kernels) throw std::invalid_argument("Triton MoE requires PackageKernels");
     kernels_ = kernels;
     pdl_supported_ = is_arch_support_pdl(device_.index());
-    activation_filtered_ = kernels_->tvm_function(
+    activation_filtered_ = kernels_->kernel_function(
         "activation_bf16_t_true", "run_activation_filtered");
-    per_token_group_quant_ = kernels_->tvm_function(
+    per_token_group_quant_ = kernels_->kernel_function(
         "per_token_group_quant_bf16_t_fp8_e4m3_t_128_false_true_true_false_true_flat",
         "per_token_group_quant");
     sorted_token_ids_ = at::empty({topk_ * fused_moe_config().block_size_m}, int_options);
@@ -413,7 +413,7 @@ at::Tensor TritonRunnerCore::forward(const at::Tensor &hidden_states,
 void TritonRunnerCore::per_token_group_quant(const at::Tensor &input,
                                                at::Tensor &output_q,
                                                at::Tensor &output_s) const {
-  tvm_ffi_call(per_token_group_quant_, device_, input, output_q, output_s);
+  kernel_call(per_token_group_quant_, device_, input, output_q, output_s);
 }
 
 void TritonRunnerCore::sum_reduce(const at::Tensor &expert_output,
@@ -451,7 +451,7 @@ TritonRunnerCore::forward_triton_decode(const at::Tensor &hidden_states,
       sorted_token_ids_, aligned_expert_ids_, num_tokens_post_padded_, false,
       topk, 1, config, cu_stream);
 
-  tvm_ffi_call(activation_filtered_, device_, decode_gate_up_, decode_intermediate_,
+  kernel_call(activation_filtered_, device_, decode_gate_up_, decode_intermediate_,
                local_topk_ids.to(at::kInt).view({-1}), std::int64_t{1},
                std::string("silu"));
   per_token_group_quant(decode_intermediate_, decode_intermediate_q_,
@@ -500,7 +500,7 @@ at::Tensor TritonRunnerCore::forward_triton_target_verify(
       target_verify_aligned_expert_ids_, target_verify_num_tokens_post_padded_,
       false, topk, 1, config, cu_stream);
 
-  tvm_ffi_call(activation_filtered_, device_, target_verify_gate_up_, target_verify_intermediate_,
+  kernel_call(activation_filtered_, device_, target_verify_gate_up_, target_verify_intermediate_,
                local_topk_ids.to(at::kInt).view({-1}), std::int64_t{1},
                std::string("silu"));
   per_token_group_quant(target_verify_intermediate_,
@@ -577,7 +577,7 @@ TritonRunnerCore::forward_triton_prefill(const at::Tensor &hidden_states,
       at::empty({valid_tokens, intermediate_}, hidden_states.options());
   // Expert-parallel activation: skip remote expert rows.
   // The down projection masks those rows before consuming its input.
-  tvm_ffi_call(activation_filtered_, device_, gate_up, intermediate,
+  kernel_call(activation_filtered_, device_, gate_up, intermediate,
                local_topk_ids.to(at::kInt).view({-1}), std::int64_t{1},
                std::string("silu"));
   // The activation is the final reader of the gate/up result; no owner needs

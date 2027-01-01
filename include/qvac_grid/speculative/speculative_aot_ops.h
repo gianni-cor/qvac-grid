@@ -1,7 +1,7 @@
 #pragma once
 
+#include "qvac_grid/kernels/kernel_entry.h"
 #include <ATen/ATen.h>
-#include <tvm/ffi/c_api.h>
 
 namespace qvac_grid {
 
@@ -45,7 +45,7 @@ public:
                           const at::Tensor &target_probs) const;
 private:
   const PackageKernels &kernels_;
-  TVMFFISafeCallType verify_tree_greedy_;
+  grid_kernel::Entry verify_tree_greedy_;
 };
 
 } // namespace qvac_grid

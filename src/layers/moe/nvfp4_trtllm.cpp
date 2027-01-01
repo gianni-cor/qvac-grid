@@ -1,9 +1,9 @@
+#include "qvac_grid/kernels/kernel_entry.h"
 #include "qvac_grid/layers/moe/quant_methods.h"
 #include "qvac_grid/layers/moe/trtllm_moe_common.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 
 #include <ATen/DLConvertor.h>
-#include <tvm/ffi/container/array.h>
 
 #include <algorithm>
 #include <array>
@@ -77,7 +77,7 @@ void ModelOptNvFp4TrtllmMoEMethod::create_weights(FusedMoE& layer) {
   weights_ = {};
   quantize_ = std::make_unique<FlashinferNvfp4Quantizer>(*kernels_, device, h,
       Nvfp4ScaleLayout::Linear);
-  function_ = kernels_->tvm_function("trtllm_fused_moe", "trtllm_fp4_block_scale_moe");
+  function_ = kernels_->kernel_function("trtllm_fused_moe", "trtllm_fp4_block_scale_moe");
   // SGLANG_ENABLE_MOE_DEFERRED_FINALIZE (default on) for ModelOpt NVFP4 on
   // the TRT-LLM runner: the finalize kernel ships in the package and is
   // resolved here, before CUDA graph capture.
@@ -157,7 +157,7 @@ void ModelOptNvFp4TrtllmMoEMethod::create_moe_runner(FusedMoE& layer,
     const auto* bypassed = std::get_if<BypassedTopKOutput>(&input.topk_output);
     at::Tensor logits, ids, scores, bias;
     int64_t groups = 0, topk_groups = 0, routing_method = 1;
-    tvm::ffi::Any scale, shared;
+    grid_kernel::Value scale, shared;
     bool renormalize = true;
     if (bypassed) {
       const auto& routing = bypassed->topk_config;
@@ -185,8 +185,8 @@ void ModelOptNvFp4TrtllmMoEMethod::create_moe_runner(FusedMoE& layer,
         throw std::invalid_argument("TRT-LLM NVFP4: routing weights must be FP32 or BF16");
     }
     const auto optional_tensor = [](const at::Tensor& t) {
-      return t.defined() ? tvm::ffi::Optional<tvm::ffi::Tensor>(tvm_bridge::owning_tensor(t))
-                        : tvm::ffi::Optional<tvm::ffi::Tensor>();
+      return t.defined() ? grid_kernel::Optional<grid_kernel::Tensor>(tensor_bridge::owning_tensor(t))
+                        : grid_kernel::Optional<grid_kernel::Tensor>();
     };
     const auto none = nullptr;
     // The recorded [tile_N, config] for hybrid_bucket(rows), or the untuned
@@ -197,7 +197,7 @@ void ModelOptNvFp4TrtllmMoEMethod::create_moe_runner(FusedMoE& layer,
     // RoutingInputMode.FromLogits=0 / UnpackedPrecomputed=2;
     // ActivationType.Swiglu=3. Default serving keeps the fused router.
     const auto launch = [&](const auto& clamp) {
-      return tvm_ffi_call(function_, x.device(), int64_t{bypassed ? 0 : 2},
+      return kernel_call(function_, x.device(), int64_t{bypassed ? 0 : 2},
         optional_tensor(logits), optional_tensor(ids), optional_tensor(scores), optional_tensor(bias),
         a.values, a.scales.view(at::kFloat8_e4m3fn), layer.w13_weight,
         layer.w13_weight_scale, none, none, none, none,
@@ -206,8 +206,8 @@ void ModelOptNvFp4TrtllmMoEMethod::create_moe_runner(FusedMoE& layer,
         c.num_experts, c.top_k, shared, groups, topk_groups,
         c.intermediate_size_per_partition, c.local_expert_offset, c.num_local_experts, scale,
         routing_method, !defer, x.size(0) <= 8192, int64_t{3}, output,
-        tvm::ffi::Array<int64_t>{tactic[0], tactic[1]}, renormalize, none,
-        tvm::ffi::Array<tvm::ffi::Tensor>{}, tvm::ffi::Array<tvm::ffi::Tensor>{}, false, none, none,
+        grid_kernel::Array<int64_t>{tactic[0], tactic[1]}, renormalize, none,
+        grid_kernel::Array<grid_kernel::Tensor>{}, grid_kernel::Array<grid_kernel::Tensor>{}, false, none, none,
         /*workspace_buffer=*/none, /*query_workspace_size=*/false,
         /*nvfp4_4over6_code=*/int64_t{-1});  // FROM_ENV, the default
     };
@@ -218,7 +218,7 @@ void ModelOptNvFp4TrtllmMoEMethod::create_moe_runner(FusedMoE& layer,
     // expanded_idx_to_permuted_idx].
     if (!bypassed)
       throw std::invalid_argument("TRT-LLM NVFP4 deferred finalize requires bypassed routing");
-    const auto values = result.cast<tvm::ffi::Array<tvm::ffi::Tensor>>();
+    const auto values = result.cast<grid_kernel::Array<grid_kernel::Tensor>>();
     if (values.size() < 3)
       throw std::runtime_error("TRT-LLM NVFP4: deferred finalize returned fewer than three tensors");
     DeferredFinalizeOutput deferred{at::fromDLPack(values[0].ToDLPack()), scores,

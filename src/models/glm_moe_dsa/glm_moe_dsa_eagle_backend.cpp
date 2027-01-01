@@ -200,9 +200,9 @@ GlmMoeDsaEagleDraftWorker::GlmMoeDsaEagleDraftWorker(ModelRunner& runner, GlmMoe
     runner_.attention_backend()->init_cuda_graph_state(graph_request_capacity_,
                                                        graph_request_capacity_ * width_);
   // Resolve the target-only sampling modules before the first round.
-  (void)kernels_->tvm_function("speculative_sampling_" +
+  (void)kernels_->kernel_function("speculative_sampling_" +
       std::to_string(std::gcd(std::int64_t{4}, runner.model().vocab_size())) + "_True", "sample");
-  (void)kernels_->tvm_function("sampling", "top_k_renorm_probs");
+  (void)kernels_->kernel_function("sampling", "top_k_renorm_probs");
 }
 
 GlmMoeDsaEagleDraftWorker::~GlmMoeDsaEagleDraftWorker() { release_graphs(); }

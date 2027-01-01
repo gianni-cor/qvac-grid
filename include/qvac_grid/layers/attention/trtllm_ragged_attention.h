@@ -12,7 +12,7 @@ class TrtllmRaggedAttention final {
       const at::Tensor& cu_query, const at::Tensor& cu_key,
       std::int64_t max_query, std::int64_t max_key, double scale) const;
  private:
-  TVMFFISafeCallType function_;
+  grid_kernel::Entry function_;
   at::Tensor workspace_;
   int sms_ = 0;
 };

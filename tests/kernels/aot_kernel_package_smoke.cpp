@@ -1,8 +1,9 @@
 // Every package of one artifact target (<artifacts>/<target>/<package>/):
 // the device's kernel target selects it, preflight (which rejects another
-// target), TVM-FFI records equal to the module spec's entries for the package
-// and target, every TVM-FFI library loads, and the loader rejects a missing
+// target), kernel records equal to the module spec's entries for the package
+// and target, every kernel library loads, and the loader rejects a missing
 // entrypoint and a cross-ABI substitution.
+#include "qvac_grid/kernels/kernel_abi.h"
 #include "qvac_grid/kernels/aot_kernel_package.h"
 #include "qvac_grid/utils/json.h"
 
@@ -24,19 +25,28 @@ void require(bool condition, const std::string& message) {
   if (!condition) throw std::runtime_error(message);
 }
 
-// Library files of the TVM-FFI module spec entries that name this package
+// Library files of the kernel module spec entries that name this package
 // and target: <output>_<target>a.so.
-std::set<std::string> spec_tvm_ffi_files(const qvac_grid::json::Value& document,
-                                         const std::string& package,
-                                         const std::string& target) {
+std::set<std::string> spec_module_files(const qvac_grid::json::Value& document,
+                                        const std::string& package,
+                                        const std::string& target) {
   const auto contains = [](const qvac_grid::json::Value& list, const std::string& value) {
     return std::any_of(list.array().begin(), list.array().end(),
                        [&](const auto& item) { return item.string() == value; });
   };
   std::set<std::string> files;
-  for (const auto& module : document.at("modules").array())
-    if (contains(module.at("packages"), package) && contains(module.at("targets"), target))
-      files.insert(module.at("output").string() + "_" + target + "a.so");
+  for (const auto& module : document.at("modules").array()) {
+    if (!contains(module.at("packages"), package) || !contains(module.at("targets"), target))
+      continue;
+    // Match the package-specific target restrictions in tools/aot/kernel_specs.py.
+    const auto& fields = module.object();
+    if (auto it = fields.find("package_targets"); it != fields.end()) {
+      const auto& restrictions = it->second.object();
+      auto allowed = restrictions.find(package);
+      if (allowed != restrictions.end() && !contains(allowed->second, target)) continue;
+    }
+    files.insert(module.at("output").string() + "_" + target + "a.so");
+  }
   return files;
 }
 
@@ -64,21 +74,18 @@ void check_package(const std::filesystem::path& directory, const std::string& ta
               std::string::npos,
           fail("preflight did not reject the sm1 target by name: " + mismatch));
 
-  // The package ships only ahead-of-time modules: TVM-FFI kernel
-  // libraries and C10 dispatcher libraries. Its FlashInfer, Triton,
-  // TileLang, CuTe DSL and DeepGEMM kernels, and the TVM and CuTe DSL
-  // runtimes they load, come from the compile sidecar at run time.
-  std::size_t tvm_records = 0;
-  std::set<std::string> tvm_files;
+  // Runtime compiler recipes never contribute binaries to the package.
+  std::size_t module_records = 0;
+  std::set<std::string> module_files;
   std::size_t triton_records = 0;
   std::size_t deep_gemm_records = 0;
   std::size_t runtime_records = 0;
   for (const auto& artifact : package.manifest().artifacts()) {
-    if (artifact.abi_kind == "tvm_ffi_safe_call") {
-      ++tvm_records;
-      tvm_files.insert(artifact.file);
-      auto library = package.load_tvm_ffi(artifact);
-      require(library != nullptr, fail("TVM-FFI library did not load: " + artifact.file));
+    if (artifact.abi_kind == QVAC_GRID_CALL_ABI) {
+      ++module_records;
+      module_files.insert(artifact.file);
+      auto library = package.load_kernel_module(artifact);
+      require(library != nullptr, fail("kernel library did not load: " + artifact.file));
     } else if (artifact.abi_kind == "triton_cuda_driver") {
       ++triton_records;
     } else if (artifact.abi_kind == "deep_gemm_cuda_driver") {
@@ -87,22 +94,22 @@ void check_package(const std::filesystem::path& directory, const std::string& ta
       ++runtime_records;
     }
   }
-  // The package lists exactly the TVM-FFI modules the spec builds for this
+  // The package lists exactly the kernel modules the spec builds for this
   // package and target.
-  const auto expected = spec_tvm_ffi_files(spec, directory.filename().string(), target);
-  require(!expected.empty(), fail("the spec lists no TVM-FFI modules for the package"));
-  require(tvm_files.size() == tvm_records, fail("duplicate TVM-FFI record file"));
+  const auto expected = spec_module_files(spec, directory.filename().string(), target);
+  require(!expected.empty(), fail("the spec lists no kernel modules for the package"));
+  require(module_files.size() == module_records, fail("duplicate kernel record file"));
   for (const auto& file : expected)
-    require(tvm_files.contains(file), fail("package lacks spec TVM-FFI module " + file));
-  for (const auto& file : tvm_files)
-    require(expected.contains(file), fail("package carries TVM-FFI module outside the spec: " + file));
+    require(module_files.contains(file), fail("package lacks spec kernel module " + file));
+  for (const auto& file : module_files)
+    require(expected.contains(file), fail("package carries kernel module outside the spec: " + file));
   require(triton_records == 0, fail("the package ships Triton cubins"));
   require(package.manifest().triton_runtime_compile(),
           fail("package does not compile Triton at run time"));
   require(deep_gemm_records == 0, fail("the package ships DeepGEMM cubins"));
   require(runtime_records == 0, fail("the package ships runtime dependencies"));
   const auto loaded_ids = package.loaded_artifact_ids();
-  require(loaded_ids.size() == tvm_records,
+  require(loaded_ids.size() == module_records,
           fail("runtime artifact telemetry missed or duplicated a loaded record"));
   require(std::is_sorted(loaded_ids.begin(), loaded_ids.end()),
           fail("runtime artifact telemetry is not deterministic"));
@@ -113,27 +120,27 @@ void check_package(const std::filesystem::path& directory, const std::string& ta
               }),
           fail("runtime artifact telemetry did not use stable manifest IDs"));
 
-  const auto& tvm_artifact = *std::find_if(
+  const auto& module_artifact = *std::find_if(
       package.manifest().artifacts().begin(),
       package.manifest().artifacts().end(), [](const auto& artifact) {
-        return artifact.abi_kind == "tvm_ffi_safe_call";
+        return artifact.abi_kind == QVAC_GRID_CALL_ABI;
       });
-  auto missing_symbol = tvm_artifact;
-  missing_symbol.entrypoints = {"__tvm_ffi_intentionally_absent"};
+  auto missing_symbol = module_artifact;
+  missing_symbol.entrypoints = {QVAC_GRID_SYMBOL "intentionally_absent"};
   bool missing_symbol_rejected = false;
   try {
-    (void)package.load_tvm_ffi(missing_symbol);
+    (void)package.load_kernel_module(missing_symbol);
   } catch (const std::runtime_error& error) {
     missing_symbol_rejected =
         std::string(error.what()).find("missing symbol") != std::string::npos;
   }
-  require(missing_symbol_rejected, fail("missing TVM-FFI entrypoint was not rejected"));
+  require(missing_symbol_rejected, fail("missing kernel entrypoint was not rejected"));
 
-  auto wrong_abi = tvm_artifact;
+  auto wrong_abi = module_artifact;
   wrong_abi.abi_kind = "triton_cuda_driver";
   bool wrong_abi_rejected = false;
   try {
-    (void)package.load_tvm_ffi(wrong_abi);
+    (void)package.load_kernel_module(wrong_abi);
   } catch (const std::runtime_error&) {
     wrong_abi_rejected = true;
   }
@@ -141,7 +148,7 @@ void check_package(const std::filesystem::path& directory, const std::string& ta
 
   std::cout << "aot_kernel_package_smoke: " << name
             << " records=" << package.manifest().artifacts().size()
-            << " tvm_ffi=" << tvm_records << '\n';
+            << " modules=" << module_records << '\n';
 }
 
 }  // namespace
@@ -150,7 +157,7 @@ int main(int argc, char** argv) {
   try {
     if (argc != 4) {
       throw std::runtime_error(
-          "usage: aot_kernel_package_smoke TARGET_ARTIFACT_DIR TVM_FFI_MODULE_SPEC DEVICE");
+          "usage: aot_kernel_package_smoke TARGET_ARTIFACT_DIR MODULE_SPEC DEVICE");
     }
     auto root = std::filesystem::path(argv[1]).lexically_normal();
     if (root.filename().empty()) root = root.parent_path();

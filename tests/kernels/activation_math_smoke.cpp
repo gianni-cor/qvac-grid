@@ -2,7 +2,7 @@
 // compiled with --use_fast_math on SM90. A precise-math package returns
 // adjacent BF16 values and must fail.
 #include "qvac_grid/kernels/package_kernels.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 #include <ATen/ATen.h>
 #include <cuda_runtime.h>
 #include <filesystem>
@@ -38,8 +38,8 @@ int main(int argc, char** argv) {
         at::TensorOptions().dtype(at::kFloat)).reshape({1, 8}).to(options);
     auto input = at::cat({gate, up}, -1);
     auto output = at::empty_like(up);
-    qvac_grid::tvm_ffi_call(
-        kernels.tvm_function("activation_bf16_t_true", "run_activation"),
+    qvac_grid::kernel_call(
+        kernels.kernel_function("activation_bf16_t_true", "run_activation"),
         device, input, output, std::string("silu"));
     if (!at::equal(output, expected))
       throw std::runtime_error("packaged activation does not match upstream SM90 fast-math rounding");

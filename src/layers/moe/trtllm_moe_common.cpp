@@ -1,6 +1,6 @@
+#include "qvac_grid/kernels/kernel_entry.h"
 #include "qvac_grid/layers/moe/trtllm_moe_common.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
-#include <tvm/ffi/optional.h>
+#include "qvac_grid/kernels/kernel_call.h"
 
 #include <stdexcept>
 #include <vector>
@@ -57,7 +57,7 @@ TrtllmMoEFinalize::TrtllmMoEFinalize(const PackageKernels& kernels, int64_t top_
         for (const auto shared : {"false", "true"})
           for (const auto pdl : {"false", "true"}) {
             const auto name = std::string(dtype) + "_" + std::to_string(vec) + "_" + shared + "_" + pdl;
-            functions_[name] = kernels.tvm_function(selected->operation, name);
+            functions_[name] = kernels.kernel_function(selected->operation, name);
           }
     return;
   }
@@ -67,7 +67,7 @@ TrtllmMoEFinalize::TrtllmMoEFinalize(const PackageKernels& kernels, int64_t top_
     throw std::invalid_argument(std::string(method) +
         ": kernel package lacks moe_finalize_fuse_shared (deferred finalize); "
         "rebuild the package from kernels/specs");
-  legacy_ = kernels.tvm_function(finalize, "moe_finalize_fuse_shared");
+  legacy_ = kernels.kernel_function(finalize, "moe_finalize_fuse_shared");
 }
 
 at::Tensor TrtllmMoEFinalize::forward(const DeferredFinalizeOutput& deferred,
@@ -88,7 +88,7 @@ at::Tensor TrtllmMoEFinalize::forward(const DeferredFinalizeOutput& deferred,
   const auto shared_contiguous = shared.defined() ? shared.contiguous() : at::Tensor{};
   if (legacy_) {
     const auto empty = shared.defined() ? shared_contiguous : at::empty({0, 0}, out.options());
-    tvm_ffi_call(legacy_, out.device(), out, deferred.gemm2_out,
+    kernel_call(legacy_, out.device(), out, deferred.gemm2_out,
         deferred.expanded_idx_to_permuted_idx, weights, empty, deferred.top_k, tokens <= 8192);
   } else {
     const auto dtype = weights.scalar_type() == at::kFloat ? "fp32_t" :
@@ -98,12 +98,12 @@ at::Tensor TrtllmMoEFinalize::forward(const DeferredFinalizeOutput& deferred,
         (shared.defined() ? "true" : "false") + "_" + (tokens <= 8192 ? "true" : "false");
     const auto it = functions_.find(name);
     if (it == functions_.end()) throw std::invalid_argument("MoE finalize: unsupported weight dtype/hidden width");
-    const tvm::ffi::Optional<tvm::ffi::Tensor> none;
+    const grid_kernel::Optional<grid_kernel::Tensor> none;
     if (shared.defined())
-      tvm_ffi_call(it->second, out.device(), out, deferred.gemm2_out,
+      kernel_call(it->second, out.device(), out, deferred.gemm2_out,
           deferred.expanded_idx_to_permuted_idx, weights, shared_contiguous, true);
     else
-      tvm_ffi_call(it->second, out.device(), out, deferred.gemm2_out,
+      kernel_call(it->second, out.device(), out, deferred.gemm2_out,
           deferred.expanded_idx_to_permuted_idx, weights, none, true);
   }
   return out;

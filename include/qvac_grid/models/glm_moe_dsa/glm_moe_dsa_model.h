@@ -222,7 +222,7 @@ class GlmMoeDsaNextN {
   std::shared_ptr<GlmMoeDsaParameters> parameters_;
   GlmMoeDsaModelContext context_;
   const GlmMoeDsaModel& target_;
-  TVMFFISafeCallType fused_eh_norm_ = nullptr;
+  grid_kernel::Entry fused_eh_norm_ = nullptr;
   ModelWeights norm_storage_;
   std::unique_ptr<RMSNorm> shared_head_norm_;
   std::unique_ptr<GlmMoeDsaDecoderLayer> decoder_;

@@ -1,10 +1,10 @@
+#include "qvac_grid/kernels/kernel_entry.h"
 #include "qvac_grid/kernels/native_moe.h"
 #include "qvac_grid/models/deepseek_v41/deepseek_v41_paged_indexer.h"
-#include "qvac_grid/kernels/tvm_ffi_bridge.h"
+#include "qvac_grid/kernels/tensor_bridge.h"
 #include <c10/cuda/CUDAGuard.h>
 #include <c10/cuda/CUDAStream.h>
 #include <cuda_runtime_api.h>
-#include <tvm/ffi/function.h>
 #include <algorithm>
 namespace qvac_grid {
 namespace {
@@ -95,9 +95,9 @@ at::Tensor DeepseekV41PagedIndexer::publish_blocks(const at::Tensor& scores,cons
   vector_on(lengths,scores,at::kInt,scores.size(0));
   auto nblocks=at::floor_divide(lengths+7,8),meta=plan(nblocks);
   auto keys=at::empty({scores.size(0),(scores.size(1)+31)/32*4},scores.options());
-  tvm_bridge::DlView sv(scores),lv(lengths),kv(keys);
-  tvm_bridge::StreamScope stream(scores.device());
-  tvm::ffi::Function::InvokeExternC(nullptr,kernels_->tvm_function("block_amax_fp32","amax8_varlen"),
+  tensor_bridge::DlView sv(scores),lv(lengths),kv(keys);
+  tensor_bridge::StreamScope stream(scores.device());
+  grid_kernel::invoke(kernels_->kernel_function("block_amax_fp32","amax8_varlen"),
       sv.view(),lv.view(),kv.view(),std::int64_t{0});
   return ops_->topk_raw_v2(keys,nblocks,meta,topk);
 }

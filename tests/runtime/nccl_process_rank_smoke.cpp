@@ -476,8 +476,8 @@ int run_custom_all_reduce_child(int rank, int device, const std::string& manifes
           group.symmetric_memory(), group.symmetric_workspaces()},
       table.at(kWorldSize),
       qvac_grid::CustomAllReduceV2Kernels{
-          reinterpret_cast<void*>(kernels.tvm_function("communicator", "register_communicator")),
-          reinterpret_cast<void*>(kernels.tvm_function(module, "all_reduce"))}));
+          reinterpret_cast<void*>(kernels.kernel_function("communicator", "register_communicator")),
+          reinterpret_cast<void*>(kernels.kernel_function(module, "all_reduce"))}));
   const at::TensorOptions options =
       at::TensorOptions().device(at::Device(at::kCUDA, device)).dtype(at::kBFloat16);
   // One rank's input: small multiples of 1/8, so the sum is exact in
@@ -498,8 +498,8 @@ int run_custom_all_reduce_child(int rank, int device, const std::string& manifes
     if (!condition) throw std::runtime_error("custom all-reduce check failed: " + what);
   };
   constexpr std::int64_t kHidden = 5120;
-  // Eager.
-  for (const std::int64_t rows : {std::int64_t{1}, std::int64_t{16}, std::int64_t{1600}}) {
+  // Check NcclGroup dispatch with one device per process.
+  for (const std::int64_t rows : {std::int64_t{1}, std::int64_t{4}, std::int64_t{16}, std::int64_t{1600}}) {
     std::vector<at::Tensor> tensors{input_of(rank, rows, kHidden, 1).to(options)};
     const auto before = group.custom_all_reduce_calls();
     group.all_reduce_sum(tensors);

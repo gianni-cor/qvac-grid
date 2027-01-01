@@ -1,6 +1,6 @@
 #include "qvac_grid/utils/word_copy.h"
 #include "qvac_grid/layers/attention/flashinfer_kda_prefill.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 #include <c10/cuda/CUDAStream.h>
 #include <cuda_runtime_api.h>
 #include <algorithm>
@@ -99,7 +99,7 @@ at::Tensor FlashInferKDAPrefill::forward(
   auto output = at::empty_like(q);
   const auto stream = reinterpret_cast<void*>(c10::cuda::getCurrentCUDAStream(device_.index()).stream());
   const auto launch = [&](const auto& checkpoint_arg, const auto& checkpoint_starts, const auto& checkpoint_indices) {
-    tvm_ffi_call(ckpt ? checkpoints_ : plain_, device_, q, k, v, gate, a_log, dt_bias, beta,
+    kernel_call(ckpt ? checkpoints_ : plain_, device_, q, k, v, gate, a_log, dt_bias, beta,
         cu, order, std::int64_t{!decomp}, indices, cu_chunks, std::int64_t{decomp},
         kd, qd, w, qk, diag, state, output, state, stream, std::int64_t{1},
         std::int64_t{sms_}, ckpt ? ckpt->every_n_tokens / tile_ : 0,

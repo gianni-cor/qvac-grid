@@ -258,7 +258,8 @@ For GLM-5.3 Flash NVFP4 and DeepSeek V4.1 Flash development, set both
 `QVAC_GRID_NATIVE_CUDA=ON` and `QVAC_GRID_NATIVE_MOE_CUDA=ON`. The latter
 option is off by default. It disables the runtime compiler for the entire
 build. Unsupported operators and shapes fail instead of starting Python.
-Use a fresh build directory, standalone LibTorch and source-built TVM-FFI.
+Use a fresh build directory and standalone LibTorch. With native packages
+enabled, the build and server need no TVM-FFI headers or libraries.
 The SM90a target needs FlashInfer 0.7.4 CUDA sources with CCCL and CUTLASS,
 and DeepGEMM 0.2.8 headers under `$QVAC_GRID_DEEP_GEMM_ROOT/include`.
 The build still uses Python for package metadata and build orchestration.
@@ -288,15 +289,23 @@ Prebuilt v4 packages require `-DQVAC_GRID_NATIVE_PACKAGES=OFF` and their
 matching v1 registry. The legacy template refresh target is available only
 with native packages disabled.
 
-By default, configuration exports the licensed C++ and CUDA inputs from
-`third_party/sglang/` into `<build>/native-sources/`. To build without that
-vendor tree, copy the complete export, including notices and `sources.json`,
-and add `-DQVAC_GRID_NATIVE_SOURCE_DIR=/path/to/native-sources` to the same
-configure command. Configuration verifies the inventory against
-`kernels/native/sources.sha256` and checks each file. No SGLang Python package,
-source checkout or runtime compiler is needed for this path. Python is still
-used for build tools. TVM-FFI, LibTorch and the other kernel dependencies
-listed above are still required.
+Native packages use the licensed C++ and CUDA inputs in
+`third_party/native/`. An external copy can be selected with
+`-DQVAC_GRID_NATIVE_SOURCE_DIR=/path/to/native-sources`. Include the notices
+and `sources.json`. Configuration verifies the inventory against
+`kernels/native/sources.sha256` and checks each file. No SGLang checkout,
+Python package or runtime compiler is required. The legacy build with
+`QVAC_GRID_NATIVE_PACKAGES=OFF` still needs the vendored SGLang tree and
+`QVAC_GRID_TVM_FFI_ROOT`.
+
+Native packages and the server must both use `qvac_grid.cuda.v2`, with the
+same C++ standard library ABI. Rebuild any earlier native packages. The
+[entry points](../include/qvac_grid/kernels/native/entry.h) pass the caller's
+CUDA stream, workspace allocator and arguments directly to the shared
+library. The build [generates bindings](../tools/aot/native_bindings.py)
+under `<build>/native-bindings/` from the pinned CUDA sources. Keep changes
+to the bindings in the generator. The files under `third_party/native/` are
+verified inputs.
 
 CMake loads `kernels/native/<target>/build.cmake` for the selected package
 target. The experimental implementation currently covers `sm90`. Python runs [the generator](../tools/aot/native_specializations.py) at
@@ -362,6 +371,29 @@ The target model supports BF16 with NVFP4 and FP8 with MXFP4.
 Unrecognized plans fail at load. Leaving the root empty omits the linked
 Humming support and its test. Other GPU architectures and shard layouts
 require separate tuning and validation.
+
+#### Inventory of executed CUDA kernels
+
+Use a separate diagnostic run with CUDA 13 CUPTI. Set `CUDA_HOME` to the
+toolkit root and `CUPTI_LIB` to the absolute path of its CUPTI shared
+library. The server and all workers must inherit the injection settings.
+
+```bash
+trace=$(mktemp -d)
+c++ -O2 -shared -fPIC tools/benchmark/kernel_inventory.cpp \
+  -I"$CUDA_HOME/include" "$CUPTI_LIB" -Wl,-rpath,"$(dirname "$CUPTI_LIB")" \
+  -o "$trace/inventory.so"
+CUDA_INJECTION64_PATH="$trace/inventory.so" QVAC_GRID_TRACE_DIR="$trace" \
+  build-moe-sm90/qvac_grid_server "${server_args[@]}"
+```
+
+Record the request window in nanoseconds on the server host with
+`time.time_ns()`. After the workers exit, use
+`python3 tools/benchmark/kernel_inventory.py "$trace" "$start_ns" "$end_ns" kernels.csv`.
+The CSV groups launches by GPU, graph or eager execution, and CUDA symbol.
+It includes launches starting in the half-open interval and rejects traces
+with dropped records. Device durations can overlap. Measure request latency
+and throughput separately with injection disabled.
 
 ### Build with packages from another build
 

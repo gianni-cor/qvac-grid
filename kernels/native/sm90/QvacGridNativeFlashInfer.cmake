@@ -9,11 +9,11 @@ foreach(unit IN ITEMS topk cub_topk flashinfer_topk_binding
       --expt-relaxed-constexpr -gencode=arch=compute_90a,code=sm_90a -use_fast_math -DNDEBUG
       -DFLASHINFER_ENABLE_F16 -DFLASHINFER_ENABLE_BF16 -DFLASHINFER_ENABLE_FP8_E4M3
       -DFLASHINFER_ENABLE_FP8_E5M2 -DFLASHINFER_ENABLE_FP4_E2M1 -DFLASHINFER_ENABLE_FP8_E8M0
-      "-I${QVAC_GRID_TVM_FFI_INCLUDE_DIR}" "-I${fi_data}/include" "-I${fi_data}/csrc"
+      ${kernel_includes} "-I${kernel_flashinfer_sources}" "-I${fi_data}/include" "-I${fi_data}/include/flashinfer" "-I${fi_data}/csrc"
       "-I${fi_data}/cccl/libcudacxx/include" "-I${fi_data}/cccl/cub" "-I${fi_data}/cccl/thrust"
       "-I${fi_data}/cutlass/include" "-I${fi_data}/cutlass/tools/util/include"
       "-I${fi_data}/spdlog/include" "-I${CMAKE_CURRENT_SOURCE_DIR}/src/kernels/flashinfer"
-      -MD -MF "${obj}.d" -c "${fi_data}/csrc/${unit}.cu" -o "${obj}"
-    DEPENDS "${fi_data}/csrc/${unit}.cu" DEPFILE "${obj}.d" VERBATIM)
+      -MD -MF "${obj}.d" -c "${kernel_flashinfer_sources}/${unit}.cu" -o "${obj}"
+    DEPENDS "${kernel_flashinfer_sources}/${unit}.cu" DEPFILE "${obj}.d" VERBATIM)
   target_sources(qvac_grid_libtorch_runtime PRIVATE "${obj}")
 endforeach()

@@ -1,8 +1,8 @@
+#include "qvac_grid/kernels/kernel_entry.h"
 #include "qvac_grid/models/deepseek_v41/deepseek_v41_cache_ops.h"
-#include "qvac_grid/kernels/tvm_ffi_bridge.h"
+#include "qvac_grid/kernels/tensor_bridge.h"
 #include <c10/cuda/CUDAGuard.h>
 #include <c10/cuda/CUDAStream.h>
-#include <tvm/ffi/function.h>
 #include <limits>
 namespace qvac_grid {
 namespace {
@@ -73,8 +73,8 @@ void DeepseekV41CacheOps::store_compressed(const at::Tensor& x,at::Tensor cache,
   }
   if(!record)throw std::runtime_error("missing V4 cache store specialization for page size "+std::to_string(page));
   if(cache.size(1)<page*584)throw std::invalid_argument("undersized V4 cache page");
-  tvm_bridge::DlView xv(x),cv(cache),sv(slots);tvm_bridge::StreamScope stream(x.device());
-  tvm::ffi::Function::InvokeExternC(nullptr,kernels_->tvm_function(record->operation,"run"),xv.view(),cv.view(),sv.view());
+  tensor_bridge::DlView xv(x),cv(cache),sv(slots);tensor_bridge::StreamScope stream(x.device());
+  grid_kernel::invoke(kernels_->kernel_function(record->operation,"run"),xv.view(),cv.view(),sv.view());
 }
 std::pair<at::Tensor,at::Tensor> DeepseekV41CacheOps::extend_partners(
     const at::Tensor& kv,const at::Tensor& scores,const at::Tensor& req,

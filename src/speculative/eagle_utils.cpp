@@ -1,5 +1,5 @@
 #include "qvac_grid/speculative/eagle_utils.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 #include "qvac_grid/kernels/package_kernels.h"
 #include <c10/cuda/CUDAStream.h>
 #include <stdexcept>
@@ -237,7 +237,7 @@ EagleTree build_tree_kernel_efficient(const PackageKernels& kernels,
   return build_tree_kernel_efficient([&](const at::Tensor& parents, const at::Tensor& indices,
       const at::Tensor& lengths, EagleTree& out, std::int64_t k, std::int64_t steps,
       std::int64_t width, TreeMaskMode mask_mode) {
-    tvm_ffi_call(kernels.tvm_function("speculative_tree", "build_tree_kernel_efficient"),
+    kernel_call(kernels.kernel_function("speculative_tree", "build_tree_kernel_efficient"),
         lengths.device(), parents, indices, lengths, out.tree_mask, out.positions,
         out.retrieve_index, out.retrieve_next_token, out.retrieve_next_sibling,
         k, steps, width, static_cast<std::int64_t>(mask_mode));

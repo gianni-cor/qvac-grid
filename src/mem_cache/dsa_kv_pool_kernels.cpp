@@ -3,7 +3,7 @@
 #endif
 #include "qvac_grid/mem_cache/dsa_kv_pool.h"
 #include "qvac_grid/kernels/package_kernels.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 #include <c10/cuda/CUDAGuard.h>
 #include <c10/cuda/CUDAStream.h>
 
@@ -129,7 +129,7 @@ void DSATokenToKVPool::set_mla_kv_buffer(const PackageKernels& kernels,
   const auto operation = "set_mla_kv_buffer_" + widths + "_" + widths + "_true";
   // num_warps is ignored by the module; reserved_skip_index = 0. The table is
   // token-major: page_size 1, row_stride 0.
-  tvm_ffi_call(kernels.tvm_function(operation, "set_mla_kv_buffer"), buffer.device(),
+  kernel_call(kernels.kernel_function(operation, "set_mla_kv_buffer"), buffer.device(),
       table, loc, bytes(nope), bytes(rope), std::int64_t{0}, std::int64_t{0},
       std::int64_t{1}, std::int64_t{0});
 }

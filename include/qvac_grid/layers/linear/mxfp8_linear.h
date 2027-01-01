@@ -45,7 +45,7 @@ class FlashinferMxfp8Linear final {
 
  private:
   struct Gemm {
-    TVMFFISafeCallType function = nullptr;
+    grid_kernel::Entry function = nullptr;
     bool swap_ab = false;
     bool warp_splitk = false;
   };

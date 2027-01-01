@@ -1,9 +1,9 @@
 #pragma once
 
+#include "qvac_grid/kernels/kernel_entry.h"
 #include "qvac_grid/speculative/ngram_corpus.h"
 #include "qvac_grid/speculative/ngram_info.h"
 
-#include <tvm/ffi/c_api.h>
 
 namespace qvac_grid {
 class PackageKernels;
@@ -24,7 +24,7 @@ class NgramVerifyBuffers {
  private:
   at::Device device_;
   std::int64_t max_batch_size_, draft_token_num_;
-  TVMFFISafeCallType reconstruct_;
+  grid_kernel::Entry reconstruct_;
   at::Tensor draft_tokens_, retrieve_indexes_, retrieve_next_token_;
   at::Tensor retrieve_next_sibling_, positions_, tree_mask_;
 };

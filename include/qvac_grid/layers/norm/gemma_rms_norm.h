@@ -1,11 +1,11 @@
 #pragma once
 
+#include "qvac_grid/kernels/kernel_entry.h"
 #include "qvac_grid/model_loader/model_weights.h"
 
 #include "qvac_grid/kernels/package_kernels.h"
 #include "qvac_grid/model_loader/torch_checkpoint.h"
 
-#include <tvm/ffi/c_api.h>
 
 #include <ATen/ATen.h>
 
@@ -48,8 +48,8 @@ class GemmaRmsNorm final {
   at::Tensor weight_;
   at::Tensor gemma_weight_;
   double eps_;
-  TVMFFISafeCallType rmsnorm_ = nullptr;
-  TVMFFISafeCallType fused_add_rmsnorm_ = nullptr;
+  grid_kernel::Entry rmsnorm_ = nullptr;
+  grid_kernel::Entry fused_add_rmsnorm_ = nullptr;
 };
 
 }  // namespace qvac_grid

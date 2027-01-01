@@ -1,3 +1,4 @@
+#include "qvac_grid/kernels/kernel_entry.h"
 #include "qvac_grid/sampling/logprob_selection.h"
 #include "qvac_grid/kernels/batch_invariant_ops.h"
 #include "qvac_grid/sampling/sampler.h"
@@ -12,13 +13,12 @@
 #include "qvac_grid/sampling/torch_sampling.h"
 
 #include "qvac_grid/kernels/triton_specialization.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 
 #include <ATen/cuda/CUDAContext.h>
 #include <ATen/cuda/CUDAGeneratorImpl.h>
 #include <c10/cuda/CUDACachingAllocator.h>
 #include <c10/cuda/CUDAGuard.h>
-#include <tvm/ffi/optional.h>
 
 #include <algorithm>
 #include <cmath>
@@ -151,10 +151,10 @@ std::unique_ptr<Sampler::Pending> Sampler::launch(
       const at::Tensor& p_arr = info.top_ps;
       at::Tensor samples = at::empty({batch}, logits.options().dtype(at::kInt));
       at::Tensor valid = at::empty({batch}, logits.options().dtype(at::kBool));
-      const tvm::ffi::Optional<tvm::ffi::Tensor> none;
+      const grid_kernel::Optional<grid_kernel::Tensor> none;
       if (!info.need_min_p_sampling) {
         const auto [seed, offset] = next_seed_and_offset(static_cast<std::uint64_t>(batch) * 32);
-        tvm_ffi_call(kernels_.tvm_function("sampling", "top_k_top_p_sampling_from_probs"),
+        kernel_call(kernels_.kernel_function("sampling", "top_k_top_p_sampling_from_probs"),
                      device_, probs.contiguous(), samples, valid, none, OwnedTensor{k_arr}, 0.0,
                      OwnedTensor{p_arr}, 0.0, /*deterministic=*/true, none,
                      static_cast<std::int64_t>(seed), none, static_cast<std::int64_t>(offset));
@@ -165,7 +165,7 @@ std::unique_ptr<Sampler::Pending> Sampler::launch(
         auto p_renorm = sampling_top_p_renorm(kernels_, probs, p_arr, deterministic);
         auto k_renorm = sampling_top_k_renorm(kernels_, p_renorm, k_arr, deterministic);
         const auto [seed, offset] = next_seed_and_offset(static_cast<std::uint64_t>(batch));
-        tvm_ffi_call(kernels_.tvm_function("sampling", "min_p_sampling_from_probs"), device_,
+        kernel_call(kernels_.kernel_function("sampling", "min_p_sampling_from_probs"), device_,
                      k_renorm, samples, valid, none, OwnedTensor{info.min_ps}, 0.0,
                      /*deterministic=*/true, none, static_cast<std::int64_t>(seed), none,
                      static_cast<std::int64_t>(offset));
@@ -397,7 +397,7 @@ at::Tensor Sampler::speculative_plain_target_probs(
   auto output = at::empty_like(input);
   if (!softmax_workspace_.defined())
     softmax_workspace_ = at::empty({1024 * 1024}, input.options().dtype(at::kByte));
-  tvm_ffi_call(kernels_.tvm_function("sampling", "softmax"), device_,
+  kernel_call(kernels_.kernel_function("sampling", "softmax"), device_,
       softmax_workspace_, input, output, OwnedTensor{row_temperatures}, 0.0,
       cuda_arch_supports_pdl(device_.index()));
   return output.view({bs, draft_tokens, logits.size(1)});

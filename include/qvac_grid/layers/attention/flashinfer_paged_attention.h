@@ -1,11 +1,11 @@
 #pragma once
 
+#include "qvac_grid/kernels/kernel_entry.h"
 #include "qvac_grid/kernels/kernel_backend_defaults.h"
 #include "qvac_grid/kernels/package_kernels.h"
 #include "qvac_grid/model_executor/forward_mode.h"
 
 #include <ATen/ATen.h>
-#include <tvm/ffi/any.h>
 
 #include <cstdint>
 #include <string>
@@ -70,7 +70,7 @@ class FlashInferPagedAttention final {
   at::Tensor int_workspace_;
   at::Tensor alibi_slopes_;
   at::Tensor custom_mask_, mask_indptr_;
-  tvm::ffi::Any plan_info_;
+  grid_kernel::Value plan_info_;
   at::Tensor plan_qo_, plan_kv_, plan_last_;
   std::int64_t plan_rows_ = 0;
   std::int64_t plan_uniform_q_len_ = 0;
@@ -111,7 +111,7 @@ class FlashInferRaggedAttention final {
   std::string backend_, module_;
   // Allocated by the first plan(), as the wrapper's buffers are first used.
   at::Tensor float_workspace_, int_workspace_, alibi_slopes_;
-  tvm::ffi::Any plan_info_;
+  grid_kernel::Value plan_info_;
 };
 
 // FlashInfer's determine_attention_backend for wrappers built with

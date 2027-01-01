@@ -119,7 +119,7 @@ struct CustomAllReduceV2Choice {
     const CustomAllReduceV2Config& config) noexcept;
 
 // The kernels a CustomAllReduceV2 launches, as TVM-FFI safe-call
-// entrypoints (TVMFFISafeCallType): the communicator module's
+// entrypoints (grid_kernel::Entry): the communicator module's
 // register_communicator and the world size's all_reduce.
 struct CustomAllReduceV2Kernels {
   void* register_communicator = nullptr;

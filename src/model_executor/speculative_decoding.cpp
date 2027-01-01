@@ -3,7 +3,7 @@
 #include "qvac_grid/speculative/speculative_aot_ops.h"
 
 #include "qvac_grid/kernels/package_kernels.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 
 #include <c10/cuda/CUDAGuard.h>
 
@@ -45,7 +45,7 @@ void append_bounded(SpeculativeAcceptance &result, std::uint32_t token,
 
 SpeculativeAotOps::SpeculativeAotOps(const PackageKernels &kernels)
     : kernels_(kernels), verify_tree_greedy_(
-          kernels.tvm_function("speculative_tree", "verify_tree_greedy")) {}
+          kernels.kernel_function("speculative_tree", "verify_tree_greedy")) {}
 
 EagleCommitOutputs SpeculativeAotOps::prepare_verify_commit_outputs(
     const at::Tensor& predict, const at::Tensor& accept_index,
@@ -100,7 +100,7 @@ void SpeculativeAotOps::verify_tree_greedy(
     const at::Tensor &target_predict) const {
   // Arguments in the verify_tree_greedy kernel's order.
   c10::cuda::CUDAGuard device_guard(candidates.device());
-  tvm_ffi_call(verify_tree_greedy_, candidates.device(), predicts, accept_index,
+  kernel_call(verify_tree_greedy_, candidates.device(), predicts, accept_index,
                accept_token_num, candidates, retrieve_index,
                retrieve_next_token, retrieve_next_sibling, target_predict);
 }
@@ -114,7 +114,7 @@ void SpeculativeAotOps::sample_target_only(
   const auto vec = std::gcd(std::int64_t{4}, target_probs.size(-1));
   const auto module = "speculative_sampling_" + std::to_string(vec) + "_True";
   c10::cuda::CUDAGuard guard(candidates.device());
-  tvm_ffi_call(kernels_.tvm_function(module, "sample"), candidates.device(),
+  kernel_call(kernels_.kernel_function(module, "sample"), candidates.device(),
                predicts, accept_index, accept_token_num, candidates, retrieve_index,
                retrieve_next_token, retrieve_next_sibling, coins, final_coins,
                target_probs, at::zeros_like(target_probs), 1.0, 1.0);

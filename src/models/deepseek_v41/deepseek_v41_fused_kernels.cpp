@@ -1,5 +1,5 @@
 #include "qvac_grid/models/deepseek_v41/deepseek_v41_fused_kernels.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 #include <c10/cuda/CUDAGuard.h>
 #include <cmath>
 #include <stdexcept>
@@ -80,7 +80,7 @@ void DeepseekV41FusedKernels::q_rope_out(const at::Tensor& q,at::Tensor out,
   index_vector(*kernels_,positions,q.size(0),true,"positions");
   if(!q.size(0))return;
   const auto& op=require(q_stem(q.size(2),freqs.size(1)),true);
-  tvm_ffi_call(kernels_->tvm_function(op,"forward"),q.device(),q,out,freqs,positions,0.0f);
+  kernel_call(kernels_->kernel_function(op,"forward"),q.device(),q,out,freqs,positions,0.0f);
 }
 
 bool DeepseekV41FusedKernels::has_rope_wo_a(std::int64_t groups,std::int64_t rank) const {
@@ -102,7 +102,7 @@ at::Tensor DeepseekV41FusedKernels::rope_wo_a(const at::Tensor& x,const at::Tens
   const auto groups=weight.size(0),n_out=groups*weight.size(1);
   const auto& op=require(wo_a_stem(groups,tokens<=16?16:32),false);
   auto y=at::empty({tokens,n_out},x.options());
-  tvm_ffi_call(kernels_->tvm_function(op,"run"),x.device(),x,weight,freqs,positions,nullptr,nullptr,y);
+  kernel_call(kernels_->kernel_function(op,"run"),x.device(),x,weight,freqs,positions,nullptr,nullptr,y);
   return y;
 }
 
@@ -137,7 +137,7 @@ at::Tensor DeepseekV41FusedKernels::c1_decode_norm_rope_store(const at::Tensor& 
   auto out=at::empty_like(kv_input);
   if(!n)return out;
   const auto& op=require(compress_stem(1,head,freqs.size(1),page_size),true);
-  tvm_ffi_call(kernels_->tvm_function(op,"decode_fusion"),kv_input.device(),
+  kernel_call(kernels_->kernel_function(op,"decode_fusion"),kv_input.device(),
       kv_input,out,norm_weight,freqs,positions,out_loc,k_cache,static_cast<float>(eps));
   return out;
 }
@@ -169,7 +169,7 @@ at::Tensor DeepseekV41FusedKernels::c2_decode_norm_rope_store(const at::Tensor& 
   auto out=at::empty({n,head},kv_input.options().dtype(at::kBFloat16));
   if(!n)return out;
   const auto& op=require(compress_stem(2,head,freqs.size(1),page_size),true);
-  tvm_ffi_call(kernels_->tvm_function(op,"decode_fusion"),kv_input.device(),
+  kernel_call(kernels_->kernel_function(op,"decode_fusion"),kv_input.device(),
       kv_input,kv_state,out,norm_weight,positions,req,raw_out_loc,static_cast<float>(eps),
       freqs,k_cache,ring_size,draft_len);
   return out;
@@ -192,7 +192,7 @@ at::Tensor DeepseekV41FusedKernels::c2_prefill_norm_rope_store(const at::Tensor&
   auto out=at::empty({n,head},kv_input.options().dtype(at::kBFloat16));
   if(!n)return out;
   const auto& op=require(compress_stem(2,head,freqs.size(1),page_size),true);
-  tvm_ffi_call(kernels_->tvm_function(op,"prefill_fusion"),kv_input.device(),
+  kernel_call(kernels_->kernel_function(op,"prefill_fusion"),kv_input.device(),
       kv_input,kv_state,out,norm_weight,positions,req,raw_out_loc,static_cast<float>(eps),
       freqs,k_cache,ring_size,extend_start_loc,extend_seq_lens);
   return out;
@@ -221,7 +221,7 @@ void DeepseekV41FusedKernels::index_k_norm_rope_pack_store(const at::Tensor& inp
   index_vector(*kernels_,loc,input.size(0),false,"loc");
   if(!input.size(0))return;
   const auto& op=require(index_k_stem(head,freqs.size(1),cache.size(1)/slot,ratio),true);
-  tvm_ffi_call(kernels_->tvm_function(op,"index_k"),input.device(),
+  kernel_call(kernels_->kernel_function(op,"index_k"),input.device(),
       input,norm_weight,freqs,positions,loc,cache,static_cast<float>(eps));
 }
 }  // namespace qvac_grid

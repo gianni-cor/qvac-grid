@@ -52,7 +52,7 @@ class FlashinferMxfp8Quantizer final {
 
  private:
   struct Variant {
-    TVMFFISafeCallType function = nullptr;
+    grid_kernel::Entry function = nullptr;
     std::int64_t block_unit = 0;  // rows (128x4) or scale blocks (linear) per CTA
   };
   at::Device device_;

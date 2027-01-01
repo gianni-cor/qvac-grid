@@ -1,5 +1,5 @@
 #include "qvac_grid/models/glm5_next/glm5_next_nextn.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 #include "qvac_grid/models/glm5_next/glm5_next_model.h"
 #include "qvac_grid/kernels/batch_invariant_ops.h"
 #include "qvac_grid/layers/moe/unquantized.h"
@@ -24,7 +24,7 @@ Glm5NextNextNBoundary::Glm5NextNextNBoundary(ModelWeights& weights,
   C10_CUDA_CHECK(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, device.index()));
   // Match the packaged fused EH norm specialization; absence is an explicit
   // package error, never a replacement normalization implementation.
-  fused_eh_norm_ = kernels.tvm_function("sgl_kernel_jit_fused_eh_norm_" +
+  fused_eh_norm_ = kernels.kernel_function("sgl_kernel_jit_fused_eh_norm_" +
       std::to_string(hidden) + "_" + (major >= 9 ? "true" : "false") + "_bf16_t", "fused_eh_norm");
   const auto options = at::TensorOptions().device(device).dtype(at::kBFloat16);
   enorm_ = at::empty({hidden}, options); hnorm_ = at::empty({hidden}, options);
@@ -48,7 +48,7 @@ at::Tensor Glm5NextNextNBoundary::fuse_inputs(const at::Tensor& embedding,
     throw std::invalid_argument("GLM NEXTN requires matching contiguous BF16 embedding/target hidden rows");
   auto fused = at::empty({embedding.size(0), 2 * embedding.size(1)}, embedding.options());
   if (embedding.size(0))
-    tvm_ffi_call(fused_eh_norm_, embedding.device(), embedding, previous, enorm_, hnorm_, fused, eps_);
+    kernel_call(fused_eh_norm_, embedding.device(), embedding, previous, enorm_, hnorm_, fused, eps_);
   return fused;
 }
 at::Tensor Glm5NextNextNBoundary::project_inputs(const at::Tensor& fused) const {

@@ -1,8 +1,8 @@
 #pragma once
 
+#include "qvac_grid/kernels/kernel_entry.h"
 #include "qvac_grid/kernels/package_kernels.h"
 #include <ATen/ATen.h>
-#include <tvm/ffi/container/array.h>
 
 namespace qvac_grid {
 
@@ -12,7 +12,7 @@ namespace qvac_grid {
 class FlashInferSparseMla {
  public:
   struct Schedule {
-    tvm::ffi::Array<std::int64_t> info;
+    grid_kernel::Array<std::int64_t> info;
     at::Tensor workspace, work_rows, start, upper_end, end, kv_length;
     std::int64_t rows;
   };
@@ -31,6 +31,6 @@ class FlashInferSparseMla {
   Schedule plan_chunk(std::int64_t rows, std::int64_t planned_rows) const;
   std::int64_t heads_, dim_, width_, chunk_rows_;
   at::Tensor float_workspace_, planning_workspace_;
-  TVMFFISafeCallType plan_, run_;
+  grid_kernel::Entry plan_, run_;
 };
 }  // namespace qvac_grid

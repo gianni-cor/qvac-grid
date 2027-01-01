@@ -14,7 +14,7 @@
 #include "qvac_grid/layers/quantization/mxfp8_quantize.h"
 #include "qvac_grid/layers/moe/fused_moe.h"
 #include "qvac_grid/distributed/nccl_group.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 namespace qvac_grid {
 std::shared_ptr<const DeepseekV41FusedMoePost> DeepseekV41FusedMoePost::make(
     const PackageKernels& kernels, CustomAllReduceV2* comm, std::int64_t world_size,
@@ -30,11 +30,11 @@ std::shared_ptr<const DeepseekV41FusedMoePost> DeepseekV41FusedMoePost::make(
   const auto module=kernels.find_jit_module(id);
   if(module.empty())return nullptr;
   auto post=std::make_shared<DeepseekV41FusedMoePost>(*comm,
-      reinterpret_cast<void*>(kernels.tvm_function(module,"run")),hidden,top_k);
+      reinterpret_cast<void*>(kernels.kernel_function(module,"run")),hidden,top_k);
   const auto quant=kernels.find_jit_module("moe_finalize_all_reduce_mhc_post_combine_norm_quant_"+
       std::to_string(world_size)+"_"+std::to_string(hidden)+"_"+std::to_string(top_k)+"_"+
       std::to_string(cluster)+"_true_fp32_t_true_true");
-  if(!quant.empty())post->bind_quant_kernel(reinterpret_cast<void*>(kernels.tvm_function(quant,"run")));
+  if(!quant.empty())post->bind_quant_kernel(reinterpret_cast<void*>(kernels.kernel_function(quant,"run")));
   return post;
 }
 DeepseekV41FusedMoePost::DeepseekV41FusedMoePost(CustomAllReduceV2& comm,void* kernel,
@@ -91,7 +91,7 @@ std::shared_ptr<const DeepseekV41FusedAttnPost> DeepseekV41FusedAttnPost::make(
   if(module.empty())return nullptr;
   const auto options=at::TensorOptions().device(at::kCUDA,kernels.device_index());
   return std::make_shared<DeepseekV41FusedAttnPost>(*comm,
-      reinterpret_cast<void*>(kernels.tvm_function(module,"run_norm")),hidden,
+      reinterpret_cast<void*>(kernels.kernel_function(module,"run_norm")),hidden,
       at::arange(384,options.dtype(at::kInt)),at::ones({384,1},options.dtype(at::kFloat)));
 }
 DeepseekV41FusedAttnPost::DeepseekV41FusedAttnPost(CustomAllReduceV2& comm,void* kernel,
@@ -439,7 +439,7 @@ DeepseekHcState DeepseekV41DecoderLayer::forward(
           residual_out,ffn.pre,ffn.post,ffn.combine,ffn_input);
       mega_ffn_stats=std::move(ffn);
     } else
-    tvm_ffi_call(kernels_->tvm_function("mhc_post_combine_norm_prefill","run"),output.device(),
+    kernel_call(kernels_->kernel_function("mhc_post_combine_norm_prefill","run"),output.device(),
         output,state.residual,stats.post,stats.combine,stats.pre,ffn_hc_->norm_weight(),
         residual_out,ffn_input,static_cast<float>(eps_));
     state={std::move(residual_out),stats.pre};

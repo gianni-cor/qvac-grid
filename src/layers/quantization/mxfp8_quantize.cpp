@@ -1,6 +1,6 @@
 #include "qvac_grid/layers/quantization/mxfp8_quantize.h"
 
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 
 #include <c10/cuda/CUDAException.h>
 #include <cuda_runtime_api.h>
@@ -70,11 +70,11 @@ Mxfp8Activation FlashinferMxfp8Quantizer::operator()(const at::Tensor& input) co
     if (linear) {
       const auto total_sf_blocks = m * sf_cols;
       const auto blocks = std::min(ceil_div(total_sf_blocks, variant.block_unit), target_grid);
-      tvm_ffi_call(variant.function, device_, source, values, scales.view({-1}),
+      kernel_call(variant.function, device_, source, values, scales.view({-1}),
                    total_sf_blocks, blocks);
     } else {
       const auto blocks = std::min(ceil_div(padded_m, variant.block_unit), target_grid);
-      tvm_ffi_call(variant.function, device_, source, values, scales, m, padded_m, blocks);
+      kernel_call(variant.function, device_, source, values, scales, m, padded_m, blocks);
     }
   }
   return {values.view(at::kFloat8_e4m3fn), scales};

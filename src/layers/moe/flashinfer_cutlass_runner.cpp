@@ -1,9 +1,9 @@
+#include "qvac_grid/kernels/kernel_entry.h"
 #include "qvac_grid/layers/moe/checkpoint_weights.h"
 #include "qvac_grid/layers/moe/flashinfer_cutlass_runner.h"
 
 #include <c10/cuda/CUDAGuard.h>
 #include <dlfcn.h>
-#include <tvm/ffi/container/array.h>
 
 #include <algorithm>
 #include <stdexcept>
@@ -11,7 +11,7 @@
 #include <vector>
 
 #include "qvac_grid/kernels/package_kernels.h"
-#include "qvac_grid/kernels/tvm_ffi_bridge.h"
+#include "qvac_grid/kernels/tensor_bridge.h"
 
 namespace qvac_grid {
 namespace {
@@ -80,6 +80,7 @@ FlashinferCutlassRunner::FlashinferCutlassRunner(
       num_experts_(num_experts),
       total_experts_(config.num_experts),
       pdl_supported_(device.is_cuda() && is_arch_support_pdl(device.index())) {
+#ifndef QVAC_GRID_NATIVE_PACKAGES
   if (!device_.is_cuda() || first_expert_ < 0 || num_experts_ <= 0 ||
       total_experts_ % num_experts_ != 0 ||
       first_expert_ % num_experts_ != 0 ||
@@ -177,13 +178,13 @@ FlashinferCutlassRunner::FlashinferCutlassRunner(
 
   // Order fixed by the binding for NVFP4: fc1 act global, fc1 block scales,
   // fc1 alphas, fc2 act global, fc2 block scales, fc2 alphas.
-  quant_scales_ = tvm::ffi::Array<tvm::ffi::Tensor>{
-      tvm_bridge::owning_tensor(w13_input_scale_quant_),
-      tvm_bridge::owning_tensor(w13_block_scale_int32_),
-      tvm_bridge::owning_tensor(w13_alpha_),
-      tvm_bridge::owning_tensor(w2_input_scale_quant_),
-      tvm_bridge::owning_tensor(w2_block_scale_int32_),
-      tvm_bridge::owning_tensor(w2_alpha_)};
+  quant_scales_ = grid_kernel::Array<grid_kernel::Tensor>{
+      tensor_bridge::owning_tensor(w13_input_scale_quant_),
+      tensor_bridge::owning_tensor(w13_block_scale_int32_),
+      tensor_bridge::owning_tensor(w13_alpha_),
+      tensor_bridge::owning_tensor(w2_input_scale_quant_),
+      tensor_bridge::owning_tensor(w2_block_scale_int32_),
+      tensor_bridge::owning_tensor(w2_alpha_)};
   };
 
   // Loading the first tensor onto CUDA above created LibTorch's context; the
@@ -195,13 +196,12 @@ FlashinferCutlassRunner::FlashinferCutlassRunner(
         fused_moe_module_path + "': " + dlerror());
   }
   try {
-    auto* init = reinterpret_cast<TVMFFISafeCallType>(
-        load_symbol(module_handle_, "__tvm_ffi_init"));
+    auto* init = reinterpret_cast<grid_kernel::Entry>(
+        load_symbol(module_handle_, QVAC_GRID_SYMBOL "init"));
     const DLDataType activation{kDLBfloat, 16, 1};
     const DLDataType weight{kDLInt, 64, 1};
     const DLDataType output{kDLBfloat, 16, 1};
-    runner_.emplace(tvm::ffi::Function::InvokeExternC(
-                        nullptr, init, activation, weight, output,
+    runner_.emplace(grid_kernel::invoke(init, activation, weight, output,
                         /*use_deepseek_fp8_block_scale=*/false,
                         /*use_w4_group_scaling=*/false,
                         /*use_mxfp8_act_scaling=*/false,
@@ -227,17 +227,23 @@ FlashinferCutlassRunner::FlashinferCutlassRunner(
     prepare();
   }
   ensure_workspace(64);
+#else
+  throw std::invalid_argument("FlashInfer CUTLASS MoE requires a runtime-compiled module");
+#endif
 }
 
 FlashinferCutlassRunner::~FlashinferCutlassRunner() {
-  quant_scales_ = tvm::ffi::Array<tvm::ffi::Tensor>();
+#ifndef QVAC_GRID_NATIVE_PACKAGES
+  quant_scales_ = grid_kernel::Array<grid_kernel::Tensor>();
   run_moe_ = tvm::ffi::Function();
   workspace_size_ = tvm::ffi::Function();
   runner_.reset();
   if (module_handle_ != nullptr) dlclose(module_handle_);
+#endif
 }
 
 void FlashinferCutlassRunner::ensure_workspace(std::int64_t rows) {
+#ifndef QVAC_GRID_NATIVE_PACKAGES
   if (rows <= workspace_rows_) return;
   const std::int64_t padded_rows = std::max<std::int64_t>(rows, 64);
   const std::int64_t bytes =
@@ -248,6 +254,9 @@ void FlashinferCutlassRunner::ensure_workspace(std::int64_t rows) {
   workspace_ = at::empty(
       {bytes}, at::TensorOptions().device(device_).dtype(at::kByte));
   workspace_rows_ = padded_rows;
+#else
+  throw std::invalid_argument("FlashInfer CUTLASS MoE requires a runtime-compiled module");
+#endif
 }
 
 at::Tensor FlashinferCutlassRunner::forward(
@@ -255,6 +264,7 @@ at::Tensor FlashinferCutlassRunner::forward(
     const at::Tensor& topk_weights,
     const at::Tensor& /*local_topk_ids*/,
     const at::Tensor& global_topk_ids) {
+#ifndef QVAC_GRID_NATIVE_PACKAGES
   if (hidden_states.dim() != 2 || hidden_states.size(1) != hidden_ ||
       hidden_states.device() != device_ ||
       hidden_states.scalar_type() != at::kBFloat16 ||
@@ -271,14 +281,14 @@ at::Tensor FlashinferCutlassRunner::forward(
   const at::Tensor weights = topk_weights.to(at::kFloat).contiguous();
   at::Tensor output = at::empty({rows, hidden_}, input.options());
 
-  tvm_bridge::DlView output_view(output);
-  tvm_bridge::DlView input_view(input);
-  tvm_bridge::DlView ids_view(ids);
-  tvm_bridge::DlView weights_view(weights);
-  tvm_bridge::DlView fc1_view(w13_int64_);
-  tvm_bridge::DlView fc2_view(w2_int64_);
-  tvm_bridge::DlView workspace_view(workspace_);
-  tvm_bridge::StreamScope stream_scope(device_);
+  tensor_bridge::DlView output_view(output);
+  tensor_bridge::DlView input_view(input);
+  tensor_bridge::DlView ids_view(ids);
+  tensor_bridge::DlView weights_view(weights);
+  tensor_bridge::DlView fc1_view(w13_int64_);
+  tensor_bridge::DlView fc2_view(w2_int64_);
+  tensor_bridge::DlView workspace_view(workspace_);
+  tensor_bridge::StreamScope stream_scope(device_);
   run_moe_(
       output_view.view(), input_view.view(), ids_view.view(),
       weights_view.view(), fc1_view.view(), nullptr, fc2_view.view(), nullptr,
@@ -288,6 +298,9 @@ at::Tensor FlashinferCutlassRunner::forward(
       /*min_latency_mode=*/false, nullptr, /*enable_pdl=*/pdl_supported_,
       kSwigluActivation, workspace_view.view());
   return output;
+#else
+  throw std::invalid_argument("FlashInfer CUTLASS MoE requires a runtime-compiled module");
+#endif
 }
 
 at::Tensor FlashinferCutlassRunner::dequantize_expert(

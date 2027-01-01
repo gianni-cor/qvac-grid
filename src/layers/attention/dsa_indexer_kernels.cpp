@@ -4,7 +4,7 @@
 #include "qvac_grid/layers/attention/dsa_indexer_kernels.h"
 #include "qvac_grid/kernels/topk_ops.h"
 #include "qvac_grid/kernels/package_kernels.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 #include <c10/cuda/CUDAGuard.h>
 #include <c10/cuda/CUDAStream.h>
 
@@ -24,8 +24,8 @@ void vector(const at::Tensor& t, const at::Tensor& ref, std::int64_t rows) {
     throw std::invalid_argument("DSA top-k metadata must be contiguous CUDA int32 with one entry per score row");
 }
 auto optional(const at::Tensor& t) {
-  return t.defined() ? tvm::ffi::Optional<tvm::ffi::Tensor>(tvm_bridge::owning_tensor(t))
-                     : tvm::ffi::Optional<tvm::ffi::Tensor>();
+  return t.defined() ? grid_kernel::Optional<grid_kernel::Tensor>(tensor_bridge::owning_tensor(t))
+                     : grid_kernel::Optional<grid_kernel::Tensor>();
 }
 }
 at::Tensor dsa_indexer_rotate(const PackageKernels& kernels, const at::Tensor& x) {
@@ -37,9 +37,9 @@ at::Tensor dsa_indexer_rotate(const PackageKernels& kernels, const at::Tensor& x
   const c10::cuda::CUDAGuard guard(x.device());
   const auto dtype = x.scalar_type() == at::kBFloat16 ? "bf16" :
       x.scalar_type() == at::kHalf ? "fp16" : "fp32";
-  auto fn = kernels.tvm_function(std::string("hadamard_") + dtype, "hadamard_transform");
+  auto fn = kernels.kernel_function(std::string("hadamard_") + dtype, "hadamard_transform");
   auto input = x.reshape({-1, x.size(-1)}), out = at::empty_like(input);
-  if (input.size(0)) tvm_ffi_call(fn, x.device(), input, out, std::pow(x.size(-1), -0.5));
+  if (input.size(0)) kernel_call(fn, x.device(), input, out, std::pow(x.size(-1), -0.5));
   return out.reshape(x.sizes());
 }
 std::pair<at::Tensor, at::Tensor> dsa_indexer_act_quant(const PackageKernels& kernels,
@@ -147,8 +147,8 @@ at::Tensor dsa_kpool_topk(const PackageKernels& kernels, TopkV2Ops& v2, const at
     }
   } else {
     const auto operation = "dsa_kpool_topk_" + std::to_string(group_topk);
-    auto fn = kernels.tvm_function(operation, "kpool_topk_transform");
-    if (rows) tvm_ffi_call(fn, logits.device(), logits, lengths, result, pool,
+    auto fn = kernels.kernel_function(operation, "kpool_topk_transform");
+    if (rows) kernel_call(fn, logits.device(), logits, lengths, result, pool,
         optional(m.page_table), optional(offsets), optional(m.row_starts),
         optional(m.seq_lens), optional(m.page_table_row_index));
   }
@@ -161,10 +161,10 @@ at::Tensor dsa_kpool_topk(const PackageKernels& kernels, TopkV2Ops& v2, const at
 namespace {
 // Packages assembled from kernels/specs name a JIT module by its spec id;
 // packages recorded from a JIT cache prefix it with sgl_kernel_jit_.
-TVMFFISafeCallType jit_function(const PackageKernels& kernels, const std::string& id,
+grid_kernel::Entry jit_function(const PackageKernels& kernels, const std::string& id,
     const char* entrypoint) {
   const auto recorded = "sgl_kernel_jit_" + id;
-  return kernels.tvm_function(!kernels.has_module(id) && kernels.has_module(recorded) ? recorded : id,
+  return kernels.kernel_function(!kernels.has_module(id) && kernels.has_module(recorded) ? recorded : id,
       entrypoint);
 }
 std::string bool_arg(bool value) { return value ? "true" : "false"; }
@@ -197,7 +197,7 @@ void dsa_indexer_fused_k_store(const PackageKernels& kernels, const at::Tensor& 
   const c10::cuda::CUDAGuard guard(key.device());
   const auto page = std::to_string(page_size);
   // _jit_k_indexer_norm_rope_store_module: the module takes int64 slots.
-  tvm_ffi_call(jit_function(kernels, "dpsk_v32_k_indexer_norm_rope_store_p" + page + "_bf16_t_" +
+  kernel_call(jit_function(kernels, "dpsk_v32_k_indexer_norm_rope_store_p" + page + "_bf16_t_" +
       bool_arg(pdl) + "_" + page, "forward"), key.device(), key, cache,
       loc.to(at::kLong).contiguous(), weight.reshape({kHeadDim}), bias.reshape({kHeadDim}),
       cos_sin, positions, eps);
@@ -222,7 +222,7 @@ std::pair<at::Tensor, at::Tensor> dsa_indexer_fused_q(const PackageKernels& kern
   auto q_fp8 = at::empty(q.sizes(), q.options().dtype(at::kFloat8_e4m3fn));
   auto gate = at::empty({q.size(0), q.size(1), 1}, q.options().dtype(at::kFloat));
   if (q.size(0))
-    tvm_ffi_call(jit_function(kernels, "dpsk_v4_main_q_indexer_rope_first_quant_bf16_t_" +
+    kernel_call(jit_function(kernels, "dpsk_v4_main_q_indexer_rope_first_quant_bf16_t_" +
         bool_arg(pdl) + "_true_false", "forward"), q.device(), q, q_fp8, weights, gate,
         weight_scale, cos_sin, positions);
   return {q_fp8, gate};

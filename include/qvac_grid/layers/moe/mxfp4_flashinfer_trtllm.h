@@ -37,7 +37,7 @@ class Mxfp4FlashinferTrtllmMoEMethod final : public FusedMoEMethodBase {
   Mxfp4MoeWeights weights_;
   const PackageKernels* kernels_ = nullptr;
   std::unique_ptr<FlashinferMxfp8Quantizer> quantize_;
-  TVMFFISafeCallType function_ = nullptr;
+  grid_kernel::Entry function_ = nullptr;
   std::unique_ptr<TrtllmMoEFinalize> finalize_;
   // gemm1_clamp_limit and unit FP32 output scales.
   at::Tensor gemm1_clamp_limit_, output1_scale_scalar_, output1_scale_gate_scalar_,

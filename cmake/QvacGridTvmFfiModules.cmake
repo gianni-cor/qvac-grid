@@ -1,15 +1,6 @@
-# tvm-ffi kernel modules built from the SGLang JIT kernel sources.
-#
-# kernels/specs/tvm_ffi_modules.json lists every module a package ships. For
-# each entry this writes a wrapper translation unit (tvm-ffi headers, the
-# kernel headers, one TVM_FFI_DLL_EXPORT_TYPED_FUNC per wrapper) and compiles
-# it with one nvcc invocation. Outputs land in ${QVAC_GRID_AOT_OUTPUT_DIR} as
-# <output>_<arch-tag>.so, each beside a .provenance.json.
-#
-# Requires: QVAC_GRID_NVCC_EXECUTABLE, QVAC_GRID_TVM_FFI_INCLUDE_DIR, QVAC_GRID_TVM_FFI_ROOT,
-# QVAC_GRID_CUDART_LIBRARY, QVAC_GRID_CUDA_ARCH(_NUMBER), QVAC_GRID_JIT_CUDA_ARCH, QVAC_GRID_ARCH_TAG,
-# QVAC_GRID_ARTIFACT_TARGET, QVAC_GRID_KERNELS_DIR (specs), QVAC_GRID_AOT_OUTPUT_DIR,
-# QVAC_GRID_KERNEL_SOURCE_ROOT and QVAC_GRID_JIT_KERNEL_ROOT.
+# Shared module specifications for native C++ and legacy TVM-FFI builds.
+# Build one CUDA wrapper per module and record its ABI, entry points and
+# verified inputs alongside the shared library in QVAC_GRID_AOT_OUTPUT_DIR.
 
 include("${CMAKE_CURRENT_LIST_DIR}/QvacGridTvmFfiFlags.cmake")
 set(QVAC_GRID_TVM_FFI_SPEC "${QVAC_GRID_KERNEL_SPECS_DIR}/tvm_ffi_modules.json")
@@ -17,11 +8,29 @@ set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${QVAC_GRID_TVM_
 file(READ "${QVAC_GRID_TVM_FFI_SPEC}" QVAC_GRID_TVM_FFI_SPEC_TEXT)
 
 if(QVAC_GRID_NATIVE_PACKAGES)
-  set(source_base "${QVAC_GRID_KERNEL_SOURCE_ROOT}")
+  set(source_base "${native_bindings}")
+  set(export_macro QVAC_GRID_EXPORT)
+  set(entry_prefix qvac_grid_call_)
+  set(wrapper_header "#include <qvac_grid/kernels/native/cuda.h>")
+  set(module_links)
+  set(module_dependencies "")
+  foreach(header IN LISTS native_binding_headers)
+    file(SHA256 "${header}" digest)
+    string(APPEND module_include_digest "${digest}")
+  endforeach()
   set(source_label "native-sources")
   set(source_prefix "")
 else()
   set(source_base "${QVAC_GRID_SGLANG_SOURCE_DIR}")
+  set(export_macro TVM_FFI_DLL_EXPORT_TYPED_FUNC)
+  set(entry_prefix __tvm_ffi_)
+  set(module_links "-L${QVAC_GRID_TVM_FFI_ROOT}/lib" -ltvm_ffi)
+  set(module_dependencies "\"apache_tvm_ffi\": \"${QVAC_GRID_DEP_TVM_FFI_VERSION}\", ")
+  set(wrapper_header "#include <tvm/ffi/container/tensor.h>
+#include <tvm/ffi/dtype.h>
+#include <tvm/ffi/error.h>
+#include <tvm/ffi/extra/c_env_api.h>
+#include <tvm/ffi/function.h>")
   set(source_label "sglang")
   set(source_prefix "python/sglang/kernels/")
 endif()
@@ -38,8 +47,7 @@ foreach(file IN LISTS QVAC_GRID_JIT_TREE_FILES)
 endforeach()
 set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${QVAC_GRID_JIT_TREE_FILES})
 
-# The default target flags + -Xcompiler -fPIC, linked with -shared -ltvm_ffi
-# -lcudart. SGL_CUDA_ARCH is the macro the kernel headers read.
+# SGL_CUDA_ARCH is the architecture macro used by the pinned headers.
 set(QVAC_GRID_TVM_FFI_CUDA_FLAGS
   -gencode=arch=compute_${QVAC_GRID_JIT_CUDA_ARCH},code=sm_${QVAC_GRID_JIT_CUDA_ARCH}
   -DSGL_CUDA_ARCH=${QVAC_GRID_CUDA_ARCH_NUMBER}
@@ -51,7 +59,9 @@ qvac_grid_check_nvcc_random_seed("${QVAC_GRID_NVCC_EXECUTABLE}")
 execute_process(COMMAND "${QVAC_GRID_NVCC_EXECUTABLE}" --version
   OUTPUT_VARIABLE QVAC_GRID_NVCC_VERSION_TEXT OUTPUT_STRIP_TRAILING_WHITESPACE)
 string(REGEX MATCH "release [0-9.]+, V[0-9.]+" QVAC_GRID_NVCC_VERSION "${QVAC_GRID_NVCC_VERSION_TEXT}")
-qvac_grid_require_dist_version(apache_tvm_ffi "${QVAC_GRID_TVM_FFI_ROOT}" "${QVAC_GRID_DEP_TVM_FFI_VERSION}")
+if(NOT QVAC_GRID_NATIVE_PACKAGES)
+  qvac_grid_require_dist_version(apache_tvm_ffi "${QVAC_GRID_TVM_FFI_ROOT}" "${QVAC_GRID_DEP_TVM_FFI_VERSION}")
+endif()
 set(QVAC_GRID_TVM_FFI_VERSION "${QVAC_GRID_DEP_TVM_FFI_VERSION}")
 
 set(QVAC_GRID_TVM_FFI_MODULE_TARGETS)
@@ -83,13 +93,17 @@ foreach(index RANGE ${QVAC_GRID_TVM_FFI_LAST})
   endif()
   set(pinned_source_include)
   if(source_root MATCHES "^qvac_grid:(.+)$")
-    set(source_dir "${PROJECT_SOURCE_DIR}/${CMAKE_MATCH_1}")
+    if(QVAC_GRID_NATIVE_PACKAGES)
+      set(source_dir "${native_bindings}/${CMAKE_MATCH_1}")
+    else()
+      set(source_dir "${PROJECT_SOURCE_DIR}/${CMAKE_MATCH_1}")
+    endif()
     set(listing_prefix "${CMAKE_MATCH_1}")
     # A first-party kernel may include the pinned kernel it derives from, to
     # reuse its device helpers; the tree digest below covers those sources.
     set(pinned_source_include "-I${QVAC_GRID_JIT_KERNEL_ROOT}/csrc")
   else()
-    set(source_dir "${QVAC_GRID_KERNEL_SOURCE_ROOT}/${source_root}")
+    set(source_dir "${source_base}/${source_prefix}${source_root}")
     set(listing_prefix "${source_prefix}${source_root}")
   endif()
   set(source_listing "")
@@ -173,8 +187,8 @@ foreach(index RANGE ${QVAC_GRID_TVM_FFI_LAST})
     foreach(i RANGE ${last})
       string(JSON export_name GET "${module}" wrappers ${i} 0)
       string(JSON kernel_name GET "${module}" wrappers ${i} 1)
-      string(APPEND exports "TVM_FFI_DLL_EXPORT_TYPED_FUNC(${export_name}, (${kernel_name}));\n")
-      list(APPEND symbols "\"__tvm_ffi_${export_name}\"")
+      string(APPEND exports "${export_macro}(${export_name}, (${kernel_name}));\n")
+      list(APPEND symbols "\"${entry_prefix}${export_name}\"")
     endforeach()
   endif()
   # "source_exports": sources that export their own functions, as
@@ -184,7 +198,7 @@ foreach(index RANGE ${QVAC_GRID_TVM_FFI_LAST})
     math(EXPR last "${nself} - 1")
     foreach(i RANGE ${last})
       string(JSON export_name GET "${module}" source_exports ${i})
-      list(APPEND symbols "\"__tvm_ffi_${export_name}\"")
+      list(APPEND symbols "\"${entry_prefix}${export_name}\"")
     endforeach()
   endif()
   if(NOT symbols)
@@ -199,11 +213,7 @@ foreach(index RANGE ${QVAC_GRID_TVM_FFI_LAST})
 
   set(wrapper "${CMAKE_CURRENT_BINARY_DIR}/aot-build/tvm_ffi/${id}/cuda.cu")
   file(CONFIGURE OUTPUT "${wrapper}" CONTENT
-"#include <tvm/ffi/container/tensor.h>
-#include <tvm/ffi/dtype.h>
-#include <tvm/ffi/error.h>
-#include <tvm/ffi/extra/c_env_api.h>
-#include <tvm/ffi/function.h>
+"${wrapper_header}
 ${includes}namespace sglang {
 ${exports}}  // namespace sglang
 " @ONLY)
@@ -218,26 +228,26 @@ ${exports}}  // namespace sglang
     OUTPUT "${library}"
     COMMAND "${QVAC_GRID_NVCC_EXECUTABLE}" -shared
       ${QVAC_GRID_TVM_FFI_CUDA_FLAGS} ${extra_flags} ${seed_flag}
-      -I"${QVAC_GRID_TVM_FFI_INCLUDE_DIR}"
+      ${kernel_includes}
       -I"${QVAC_GRID_JIT_KERNEL_ROOT}/include"
       -I"${source_dir}"
       ${pinned_source_include}
       ${module_includes}
       ${dependency_includes}
       "${wrapper}"
-      -L"${QVAC_GRID_TVM_FFI_ROOT}/lib" -ltvm_ffi
+      ${module_links}
       "${QVAC_GRID_CUDART_LIBRARY}"
       -Xlinker --strip-all
       -o "${library}"
-    DEPENDS "${wrapper}" ${depends} ${QVAC_GRID_JIT_TREE_FILES} "${QVAC_GRID_TVM_FFI_SPEC}"
-    COMMENT "tvm-ffi module ${file_name}"
+    DEPENDS "${wrapper}" ${native_binding_headers} ${depends} ${QVAC_GRID_JIT_TREE_FILES} "${QVAC_GRID_TVM_FFI_SPEC}"
+    COMMENT "kernel module ${file_name}"
     VERBATIM)
   add_custom_target(qvac_grid_aot_${id} DEPENDS "${library}")
   list(APPEND QVAC_GRID_TVM_FFI_MODULE_TARGETS qvac_grid_aot_${id})
   set(QVAC_GRID_TVM_FFI_MODULE_${id} "${library}")
 
   file(READ "${wrapper}" wrapper_text)
-  string(SHA256 sources_sha256 "${QVAC_GRID_JIT_TREE_LISTING}${source_listing}${module_include_listing}${wrapper_text}")
+  string(SHA256 sources_sha256 "${QVAC_GRID_JIT_TREE_LISTING}${source_listing}${module_include_listing}${module_include_digest}${wrapper_text}")
   list(JOIN symbols ", " symbols_json)
   set(flags_all ${QVAC_GRID_TVM_FFI_CUDA_FLAGS} ${extra_flags})
   list(FILTER flags_all EXCLUDE REGEX "file-prefix-map")
@@ -245,10 +255,10 @@ ${exports}}  // namespace sglang
   list(JOIN flags_all " " flags_text)
   file(WRITE "${library}.provenance.json" "{
   \"producer\": \"cmake/QvacGridTvmFfiModules.cmake\",
-  \"component\": \"tvm-ffi module ${id} (${QVAC_GRID_ARCH_TAG})\",
+  \"component\": \"kernel module ${id} (${QVAC_GRID_ARCH_TAG})\",
   \"cuda_compiler\": \"NVIDIA ${QVAC_GRID_NVCC_VERSION}\",
   \"cxx_compiler\": \"${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION}\",
-  \"dependencies\": {\"apache_tvm_ffi\": \"${QVAC_GRID_TVM_FFI_VERSION}\", \"${QVAC_GRID_KERNEL_ID_KEY}\": \"${QVAC_GRID_KERNEL_ID}\"},
+  \"dependencies\": {${module_dependencies}\"${QVAC_GRID_KERNEL_ID_KEY}\": \"${QVAC_GRID_KERNEL_ID}\"},
   \"cuda_flags\": \"${flags_text}\",
   \"symbols\": [${symbols_json}],
   \"legacy_files\": ${legacy},

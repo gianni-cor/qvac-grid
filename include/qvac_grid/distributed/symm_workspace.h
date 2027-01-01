@@ -10,7 +10,12 @@
 #include <string>
 #include <vector>
 
+#ifdef QVAC_GRID_NATIVE_PACKAGES
+namespace grid_kernel { using ObjectRef = std::shared_ptr<void>; }
+#else
 namespace tvm::ffi { class ObjectRef; }
+namespace grid_kernel { using tvm::ffi::ObjectRef; }
+#endif
 namespace qvac_grid {
 class SymmetricMemoryGroup;
 
@@ -44,7 +49,7 @@ class SymmetricWorkspace final {
   [[nodiscard]] bool has_multicast() const noexcept;
   void finalize();
   void close();
-  [[nodiscard]] const tvm::ffi::ObjectRef& communicator(
+  [[nodiscard]] const grid_kernel::ObjectRef& communicator(
       void* register_kernel, std::int64_t push_blocks, std::int64_t pull_blocks,
       std::optional<std::int64_t> multicast_blocks = std::nullopt);
  private:

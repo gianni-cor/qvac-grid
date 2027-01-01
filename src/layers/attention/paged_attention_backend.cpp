@@ -2,7 +2,7 @@
 #include "qvac_grid/layers/attention/attention_registry.h"
 #include "qvac_grid/layers/attention/gated_full_attention.h"
 #include "qvac_grid/layers/radix_attention.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 #include "qvac_grid/model_executor/runtime_options.h"
 #include "qvac_grid/speculative/spec_input.h"
 #include "qvac_grid/layers/attention/kv_indices.h"
@@ -542,7 +542,7 @@ at::Tensor PagedAttentionBackend::forward_extend(const at::Tensor& q,
         std::to_string(row_bytes) + "_" + std::to_string(num_threads) + "_true";
     const auto k_rows = cache_k.reshape({real, kv_size}).view(at::kByte);
     const auto v_rows = cache_v.reshape({real, kv_size}).view(at::kByte);
-    tvm_ffi_call(args->kernels->tvm_function(module, "store_cache"), q.device(), k_rows, v_rows,
+    kernel_call(args->kernels->kernel_function(module, "store_cache"), q.device(), k_rows, v_rows,
         k_cache.view(at::kByte).reshape({k_cache.size(0), -1}),
         v_cache.view(at::kByte).reshape({v_cache.size(0), -1}), batch.out_cache_loc,
         static_cast<std::int64_t>(k_cache.size(0)), std::int64_t{0});
@@ -578,7 +578,7 @@ void FlashInferAttnBackend::init_forward_metadata_out_graph(ForwardBatch& batch,
     prefix_ = std::make_unique<FlashInferPagedAttention>(kernels_, geometry_.module,
         geometry_.device, geometry_.heads, geometry_.kv_heads, geometry_.head_dim,
         geometry_.page_size, false);
-    (void)kernels_.tvm_function("cascade", "merge_state");
+    (void)kernels_.kernel_function("cascade", "merge_state");
   }
   const auto full = paged_attention_indptr(batch, geometry_.page_size);
   ragged_->plan(full.qo);
@@ -625,7 +625,7 @@ void FlashInferAttnBackend::run(const at::Tensor& q, const at::Tensor& k,
       if (args.v_scale_value != 1.0) cached.mul_(args.v_scale_value);
       const auto vec = std::max<std::int64_t>(16 / q.element_size(), q.size(2) / 32);
       if (q.size(1) <= 1024 / (q.size(2) / vec)) {
-        tvm_ffi_call(kernels_.tvm_function("cascade", "merge_state"), q.device(),
+        kernel_call(kernels_.kernel_function("cascade", "merge_state"), q.device(),
             fresh, s1, cached, s2, out, merged_lse);
       } else {
         std::int64_t padded = 1;

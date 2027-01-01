@@ -1,3 +1,4 @@
+#include "qvac_grid/kernels/kernel_entry.h"
 #include "qvac_grid/kernels/batch_invariant_ops.h"
 #include "qvac_grid/models/qwen4_exp/qwen_hyperconnection.h"
 
@@ -5,15 +6,11 @@
 #include "qvac_grid/models/qwen4_exp/qwen_package_kernels.h"
 #include "qvac_grid/model_executor/runtime_options.h"
 #include "qvac_grid/kernels/triton_specialization.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 
 #include <c10/cuda/CUDAStream.h>
 #include <cuda_runtime_api.h>
-#include <dlpack/dlpack.h>
 #include <dlfcn.h>
-#include <tvm/ffi/container/tensor.h>
-#include <tvm/ffi/extra/c_env_api.h>
-#include <tvm/ffi/function.h>
 
 #include <cstdlib>
 #include <stdexcept>
@@ -46,15 +43,15 @@ struct DlView {
         break;
       default:
         throw std::invalid_argument(
-            "unsupported hyperconnection TVM-FFI tensor dtype");
+            "unsupported hyperconnection kernel tensor dtype");
     }
     tensor.shape = shape.data();
     tensor.strides = strides.data();
     tensor.byte_offset = 0;
   }
 
-  [[nodiscard]] tvm::ffi::TensorView view() const {
-    return tvm::ffi::TensorView(&tensor);
+  [[nodiscard]] grid_kernel::TensorView view() const {
+    return grid_kernel::TensorView(&tensor);
   }
 };
 
@@ -67,23 +64,23 @@ class TvmStreamScope final {
           "could not select CUDA device for hyperconnection AOT call");
     }
     const auto stream = c10::cuda::getCurrentCUDAStream(device_);
-    if (TVMFFIEnvSetStream(
+    if (grid_kernel::set_stream(
             kDLCUDA, device_, stream.stream(), &previous_stream_) != 0) {
       cudaSetDevice(previous_device_);
       throw std::runtime_error(
-          "TVMFFIEnvSetStream failed for hyperconnection AOT call");
+          "grid_kernel::set_stream failed for hyperconnection AOT call");
     }
   }
 
   ~TvmStreamScope() {
-    TVMFFIEnvSetStream(kDLCUDA, device_, previous_stream_, nullptr);
+    grid_kernel::set_stream(kDLCUDA, device_, previous_stream_, nullptr);
     cudaSetDevice(previous_device_);
   }
 
  private:
   std::int32_t device_;
   int previous_device_{};
-  TVMFFIStreamHandle previous_stream_{nullptr};
+  grid_kernel::Stream previous_stream_{nullptr};
 };
 
 void* load_symbol(void* module, const char* name) {
@@ -116,9 +113,9 @@ struct HyperconnectionAot {
           "': " + dlerror());
     }
     grouped_gemma_rmsnorm =
-        load_symbol(module, "__tvm_ffi_grouped_gemma_rmsnorm");
-    hc_combine = load_symbol(module, "__tvm_ffi_hc_combine");
-    hc_combine_split = load_symbol(module, "__tvm_ffi_hc_combine_split");
+        load_symbol(module, QVAC_GRID_SYMBOL "grouped_gemma_rmsnorm");
+    hc_combine = load_symbol(module, QVAC_GRID_SYMBOL "hc_combine");
+    hc_combine_split = load_symbol(module, QVAC_GRID_SYMBOL "hc_combine_split");
   }
 
   ~HyperconnectionAot() {
@@ -195,9 +192,9 @@ QwenHyperConnection::QwenHyperConnection(
                                   std::to_string(branches_) + "_" +
                                   std::to_string(hidden_size_);
     if (package != nullptr && package->has_module(operation)) {
-      combine_norm_ = package->tvm_function(operation, "hc_combine_norm");
+      combine_norm_ = package->kernel_function(operation, "hc_combine_norm");
       if (fused_hc_combine_gate())
-        combine_norm_gate_ = package->tvm_function(operation, "hc_combine_norm_gate");
+        combine_norm_gate_ = package->kernel_function(operation, "hc_combine_norm_gate");
     }
   }
   if (use_combine && fused_hc_combine_gate() && combine_norm_gate_ == nullptr)
@@ -240,9 +237,7 @@ at::Tensor qwen_grouped_gemma_rmsnorm(const at::Tensor& input,
     DlView weight_view(weight);
     DlView output_view(output);
     TvmStreamScope stream(input.get_device());
-    tvm::ffi::Function::InvokeExternC(
-        nullptr,
-        reinterpret_cast<TVMFFISafeCallType>(aot.grouped_gemma_rmsnorm),
+    grid_kernel::invoke(reinterpret_cast<grid_kernel::Entry>(aot.grouped_gemma_rmsnorm),
         input_view.view(),
         weight_view.view(),
         output_view.view(),
@@ -442,7 +437,7 @@ at::Tensor QwenHyperConnection::combine(
     // (kernels/csrc/qvac_grid/elementwise/hc_combine_norm.cuh).
     at::Tensor output = at::empty_like(residuals.input);
     at::Tensor normalized = at::empty_like(residuals.input);
-    tvm_ffi_call(combine_norm_, block_output.device(), block_output,
+    kernel_call(combine_norm_, block_output.device(), block_output,
                  residuals.input, residuals.normalized, block_inject_weight_,
                  next_mix_->norm_weight_, output, normalized,
                  static_cast<float>(next_mix_->eps_));
@@ -471,7 +466,7 @@ at::Tensor QwenHyperConnection::combine(
       gate = at::empty({block_output.size(0), branches_},
                        block_output.options().dtype(at::kFloat));
     const auto launch = [&](const auto& gate_in, const auto& next, const auto& gate_out) {
-      tvm_ffi_call(combine_norm_gate_, block_output.device(), block_output,
+      kernel_call(combine_norm_gate_, block_output.device(), block_output,
                    residuals.input, residuals.normalized, gate_in, block_inject_weight_,
                    next_mix_->norm_weight_, next, output, normalized, gate_out,
                    static_cast<float>(next_mix_->eps_));
@@ -500,9 +495,7 @@ at::Tensor QwenHyperConnection::combine(
       at::Tensor partials = combine_partials_.narrow(
           0, 0, block_output.size(0));
       DlView partials_view(partials);
-      tvm::ffi::Function::InvokeExternC(
-          nullptr,
-          reinterpret_cast<TVMFFISafeCallType>(aot.hc_combine_split),
+      grid_kernel::invoke(reinterpret_cast<grid_kernel::Entry>(aot.hc_combine_split),
           block_view.view(),
           residual_view.view(),
           normalized_view.view(),
@@ -510,9 +503,7 @@ at::Tensor QwenHyperConnection::combine(
           output_view.view(),
           partials_view.view());
     } else {
-      tvm::ffi::Function::InvokeExternC(
-          nullptr,
-          reinterpret_cast<TVMFFISafeCallType>(aot.hc_combine),
+      grid_kernel::invoke(reinterpret_cast<grid_kernel::Entry>(aot.hc_combine),
           block_view.view(),
           residual_view.view(),
           normalized_view.view(),

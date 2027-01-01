@@ -2,7 +2,7 @@
 // selects their manifest identities and preserves their call ABI.
 #include "qvac_grid/mem_cache/host_pool_transfer.h"
 #include "qvac_grid/kernels/package_kernels.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 
 namespace qvac_grid {
 namespace {
@@ -40,10 +40,10 @@ PagedTokenCopy make_paged_token_copy(std::shared_ptr<const PackageKernels> kerne
     if (family == r.selectors.end() || family->second != "compressed_token" ||
         !match(r.selectors, "page_slots", page_slots) ||
         !match(r.selectors, "page_bytes", page_bytes)) continue;
-    auto launch = kernels->tvm_function(r.operation, "launch");
+    auto launch = kernels->kernel_function(r.operation, "launch");
     return [kernels, launch](const at::Tensor& src_ptrs, const at::Tensor& dst_ptrs,
                              const at::Tensor& src_indices, const at::Tensor& dst_indices) {
-      tvm_ffi_call(launch, src_indices.device(), src_ptrs, dst_ptrs, src_indices, dst_indices);
+      kernel_call(launch, src_indices.device(), src_ptrs, dst_ptrs, src_indices, dst_indices);
     };
   }
   return {};
@@ -63,16 +63,16 @@ MHATransferKernels make_mha_transfer_kernels(std::shared_ptr<const PackageKernel
     // a one-token page can select TMA here.
     if (bytes <= 32768) {
       auto tma = require_operation(*kernels, "tma", 0);
-      if (tvm_ffi_call(kernels->tvm_function(tma, "fits_device"), device,
+      if (kernel_call(kernels->kernel_function(tma, "fits_device"), device,
                        std::int64_t{kernels->device_index()}).cast<bool>()) op = tma;
     }
     if (op.empty()) op = require_operation(*kernels, "page_unified_register", bytes);
-    auto load = kernels->tvm_function(op, "launch_one_page_unified");
-    auto backup = kernels->tvm_function(
+    auto load = kernels->kernel_function(op, "launch_one_page_unified");
+    auto backup = kernels->kernel_function(
         require_operation(*kernels, "page_unified_write_back", bytes), "launch");
     result.unified_load = [kernels, device, load](const auto& dk, const auto& dv,
         const auto& src, const auto& si, const auto& di, auto layer) {
-      tvm_ffi_call(load, device, dk.view({dk.size(0), -1}), dv.view({dv.size(0), -1}),
+      kernel_call(load, device, dk.view({dk.size(0), -1}), dv.view({dv.size(0), -1}),
           src.view({src.size(0), -1}), si, di, layer, src.size(2), src.size(1), src.size(4));
     };
     result.unified_backup = [kernels, device, backup](const auto& sk, const auto& sv,
@@ -82,7 +82,7 @@ MHATransferKernels make_mha_transfer_kernels(std::shared_ptr<const PackageKernel
       auto host = dst.view({dst.size(0), -1});
       for (std::int64_t begin = 0; begin < si.numel(); begin += capacity) {
         const auto end = std::min(begin + capacity, si.numel());
-        tvm_ffi_call(backup, device, host, flat.slice(0, 0, end - begin), sk, sv,
+        kernel_call(backup, device, host, flat.slice(0, 0, end - begin), sk, sv,
             si.slice(0, begin, end), di.slice(0, begin, end), dst.size(1), dst.size(4));
       }
     };
@@ -98,31 +98,31 @@ MHATransferKernels make_mha_transfer_kernels(std::shared_ptr<const PackageKernel
   while (rows * 2 <= 32768 / bytes && rows * 2 <= 128) rows *= 2;
   if (bytes % 16 == 0 && page % rows == 0) {
     tma_op = require_operation(*kernels, "tma", 0);
-    auto fits = kernels->tvm_function(tma_op, "fits_device");
-    tma = tvm_ffi_call(fits, device, std::int64_t{kernels->device_index()}).cast<bool>();
+    auto fits = kernels->kernel_function(tma_op, "fits_device");
+    tma = kernel_call(fits, device, std::int64_t{kernels->device_index()}).cast<bool>();
   }
   if (tma || bytes % 128 == 0) {
     const auto op = tma ? tma_op : require_operation(*kernels, "register", bytes);
-    auto load = kernels->tvm_function(op, "launch_one");
+    auto load = kernels->kernel_function(op, "launch_one");
     result.load = [kernels, load, device](const auto& dk, const auto& dv, const auto& di,
                                         const auto& sk, const auto& sv, const auto& si) {
-      tvm_ffi_call(load, device, dk, dv, di, sk, sv, si);
+      kernel_call(load, device, dk, dv, di, sk, sv, si);
     };
     if (layout == "layer_first" || !packed) {
-      auto backup = kernels->tvm_function(op, "launch_all");
+      auto backup = kernels->kernel_function(op, "launch_all");
       result.backup = [kernels, backup, device, bytes, tma](const auto& dk, const auto& dv,
           const auto& di, const auto& sk, const auto& sv, const auto& si, auto ss, auto ds) {
-        if (tma) tvm_ffi_call(backup, device, dk, dv, di, sk, sv, si, ss, ds, bytes);
-        else tvm_ffi_call(backup, device, dk, dv, di, sk, sv, si, ss, ds);
+        if (tma) kernel_call(backup, device, dk, dv, di, sk, sv, si, ss, ds, bytes);
+        else kernel_call(backup, device, dk, dv, di, sk, sv, si, ss, ds);
       };
     }
   }
   if (layout == "page_first" && packed && bytes % 16 == 0) {
     const auto op = require_operation(*kernels, "staged", bytes);
-    auto staged = kernels->tvm_function(op, "launch_all_lf_pf_staged");
+    auto staged = kernels->kernel_function(op, "launch_all_lf_pf_staged");
     result.staged = [kernels, staged, device](const auto& dk, const auto& dv, const auto& di,
         const auto& tk, const auto& tv, const auto& si, const auto& sk, const auto& sv, auto page) {
-      tvm_ffi_call(staged, device, dk, dv, di, tk, tv, si, sk, sv, page);
+      kernel_call(staged, device, dk, dv, di, tk, tv, si, sk, sv, page);
     };
   }
   return result;
@@ -140,17 +140,17 @@ MLATransferKernels make_mla_transfer_kernels(std::shared_ptr<const PackageKernel
     std::string op;
     if (bytes <= 32768) {
       auto tma = require_operation(*kernels, "tma", 0);
-      if (tvm_ffi_call(kernels->tvm_function(tma, "fits_device"), device,
+      if (kernel_call(kernels->kernel_function(tma, "fits_device"), device,
                        std::int64_t{kernels->device_index()}).cast<bool>()) op = tma;
     }
     if (op.empty()) op = require_operation(*kernels, "page_unified_register", bytes);
-    auto load = kernels->tvm_function(op, "launch_one_mla_page_unified");
-    auto backup = kernels->tvm_function(
+    auto load = kernels->kernel_function(op, "launch_one_mla_page_unified");
+    auto backup = kernels->kernel_function(
         require_operation(*kernels, "page_unified_mla_write_back", bytes), "launch");
     result.unified_load = [kernels, device, load](const auto& dst, const auto& src,
         const auto& si, const auto& di, auto layer) {
       auto flat = dst.view({dst.size(0), -1});
-      tvm_ffi_call(load, device, flat, flat, src.view({src.size(0), -1}),
+      kernel_call(load, device, flat, flat, src.view({src.size(0), -1}),
           si, di, layer, src.size(1), std::int64_t{1}, src.size(2));
     };
     result.unified_backup = [kernels, device, backup](const auto& ptrs,
@@ -160,7 +160,7 @@ MLATransferKernels make_mla_transfer_kernels(std::shared_ptr<const PackageKernel
       auto host = dst.view({dst.size(0), -1});
       for (std::int64_t begin = 0; begin < si.numel(); begin += capacity) {
         const auto end = std::min(begin + capacity, si.numel());
-        tvm_ffi_call(backup, device, host, flat.slice(0, 0, end - begin), ptrs, ptrs,
+        kernel_call(backup, device, host, flat.slice(0, 0, end - begin), ptrs, ptrs,
             si.slice(0, begin, end), di.slice(0, begin, end), std::int64_t{1}, dst.size(2));
       }
     };
@@ -177,22 +177,22 @@ MLATransferKernels make_mla_transfer_kernels(std::shared_ptr<const PackageKernel
     bool tma = false;
     if (bytes % 16 == 0 && page % rows == 0) {
       op = require_operation(*kernels, "tma", 0);
-      tma = tvm_ffi_call(kernels->tvm_function(op, "fits_device"), device,
+      tma = kernel_call(kernels->kernel_function(op, "fits_device"), device,
                         std::int64_t{kernels->device_index()}).cast<bool>();
     }
     if (tma || bytes % 128 == 0) {
       if (!tma) op = require_operation(*kernels, "register", bytes);
-      auto one = kernels->tvm_function(op, "launch_one_mla");
+      auto one = kernels->kernel_function(op, "launch_one_mla");
       result.one = [kernels, one, device](const auto& dst, const auto& di,
                                         const auto& src, const auto& si) {
-        tvm_ffi_call(one, device, dst, di, src, si);
+        kernel_call(one, device, dst, di, src, si);
       };
       if (!sharded && (layout == "layer_first" || !packed)) {
-        auto all = kernels->tvm_function(op, "launch_all_mla");
+        auto all = kernels->kernel_function(op, "launch_all_mla");
         result.all = [kernels, all, device, bytes, tma](const auto& dst, const auto& di,
             const auto& src, const auto& si, auto ss, auto ds) {
-          if (tma) tvm_ffi_call(all, device, dst, di, src, si, ss, ds, bytes);
-          else tvm_ffi_call(all, device, dst, di, src, si, ss, ds);
+          if (tma) kernel_call(all, device, dst, di, src, si, ss, ds, bytes);
+          else kernel_call(all, device, dst, di, src, si, ss, ds);
         };
       }
     }
@@ -200,11 +200,11 @@ MLATransferKernels make_mla_transfer_kernels(std::shared_ptr<const PackageKernel
   // DSA index pools get staging even on shards, though their per-layer dispatch
   // never uses it. MLA suppresses staging for shards or padded device rows.
   if (layout == "page_first" && (index || (packed && !sharded)) && bytes % 16 == 0) {
-    auto staged = kernels->tvm_function(require_operation(*kernels, "staged", bytes),
+    auto staged = kernels->kernel_function(require_operation(*kernels, "staged", bytes),
                                         "launch_all_mla_lf_pf_staged");
     result.staged = [kernels, staged, device](const auto& dst, const auto& di,
         const auto& scratch, const auto& si, const auto& src, auto physical_page) {
-      tvm_ffi_call(staged, device, dst, di, scratch, si, src, physical_page);
+      kernel_call(staged, device, dst, di, scratch, si, src, physical_page);
     };
   }
   return result;

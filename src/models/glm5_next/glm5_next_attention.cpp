@@ -4,7 +4,7 @@
 #include "qvac_grid/layers/attention/dsa_attention_backend.h"
 #include "qvac_grid/model_executor/forward_context.h"
 #include "qvac_grid/kernels/topk_ops.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 #include "qvac_grid/layers/linear/bf16_gemm.h"
 #include <cmath>
 
@@ -53,11 +53,11 @@ Glm5NextAttention::Glm5NextAttention(ModelWeights& weights, const Glm5NextConfig
   int major = 0;
   C10_CUDA_CHECK(cudaDeviceGetAttribute(&major, cudaDevAttrComputeCapabilityMajor, device.index()));
   use_gdc_ = major >= 9;
-  const auto fused_gemm = [&](const LinearBase& linear) -> TVMFFISafeCallType {
+  const auto fused_gemm = [&](const LinearBase& linear) -> grid_kernel::Entry {
     const auto& w = linear.param("weight").data;
     if (w.scalar_type() != at::kBFloat16 || w.size(0) % 16 || w.size(1) % 256 || major < 9)
       return nullptr;
-    return kernels.tvm_function("sgl_kernel_jit_dsv3_fused_a_gemm_" +
+    return kernels.kernel_function("sgl_kernel_jit_dsv3_fused_a_gemm_" +
         std::to_string(w.size(1)) + "_" + std::to_string(w.size(0)) + "_true", "dsv3_fused_a_gemm");
   };
   fused_a_gemm_ = fused_gemm(*fused_a_);
@@ -101,11 +101,11 @@ Glm5NextMlaProjections Glm5NextAttention::project(const at::Tensor& hidden, bool
   // tiny GEMM limit. Keep the same reduction for both.
   if (has_forward_context() && get_forward_context().is_prefill) tiny = false;
 #endif
-  const auto project_tiles = [&](TVMFFISafeCallType op, const at::Tensor& x,
+  const auto project_tiles = [&](grid_kernel::Entry op, const at::Tensor& x,
                                  const at::Tensor& weight, const at::Tensor& out) {
     for (std::int64_t first = 0; first < x.size(0); first += max_rows) {
       const auto n = std::min(max_rows, x.size(0) - first);
-      tvm_ffi_call(op, x.device(), x.narrow(0, first, n), weight.t(), out.narrow(0, first, n));
+      kernel_call(op, x.device(), x.narrow(0, first, n), weight.t(), out.narrow(0, first, n));
     }
   };
   auto latent = fused_a_gemm_ && tiny

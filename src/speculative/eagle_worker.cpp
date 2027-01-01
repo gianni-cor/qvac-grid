@@ -6,7 +6,7 @@
 #include "qvac_grid/sampling/sampler.h"
 #include "qvac_grid/kernels/batch_invariant_ops.h"
 #include "qvac_grid/kernels/package_kernels.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 #include "qvac_grid/speculative/grammar_tree.h"
 #include <iostream>
 #include <numeric>

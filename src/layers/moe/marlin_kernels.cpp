@@ -5,7 +5,7 @@
 #include "qvac_grid/layers/moe/marlin_runner.h"
 #include "qvac_grid/layers/moe/packed_expert_sum.h"
 #include "qvac_grid/kernels/package_kernels.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 #include <ATen/core/dispatch/Dispatcher.h>
 #include <cuda_runtime_api.h>
 #include <c10/cuda/CUDAException.h>
@@ -47,24 +47,24 @@ MarlinMoeKernels make_marlin_moe_kernels(const PackageKernels& package) {
   C10_CUDA_CHECK(cudaGetDeviceProperties(&properties, package.device_index()));
   const bool pdl = properties.major >= 9;
   const std::string p = pdl ? "true" : "false";
-  const auto repack = package.tvm_function(module_name(package, "gptq_marlin_repack"), "gptq_marlin_repack");
+  const auto repack = package.kernel_function(module_name(package, "gptq_marlin_repack"), "gptq_marlin_repack");
   // The single-token align module that writes the inactive-prefix count.
-  const auto single = package.tvm_function(module_name(package, "moe_align_single_token_" + p + "_true"), "run");
-  const auto align = package.tvm_function(module_name(package, "moe_align_block_size_int32_t_true_false_false"), "moe_align_block_size");
-  const auto first = package.tvm_function(module_name(package, "moe_wna16_marlin_bf16_t_false_false_true_false_true"), "moe_wna16_marlin_gemm");
-  const auto second = package.tvm_function(module_name(package, "moe_wna16_marlin_bf16_t_false_false_true_true_true"), "moe_wna16_marlin_gemm");
+  const auto single = package.kernel_function(module_name(package, "moe_align_single_token_" + p + "_true"), "run");
+  const auto align = package.kernel_function(module_name(package, "moe_align_block_size_int32_t_true_false_false"), "moe_align_block_size");
+  const auto first = package.kernel_function(module_name(package, "moe_wna16_marlin_bf16_t_false_false_true_false_true"), "moe_wna16_marlin_gemm");
+  const auto second = package.kernel_function(module_name(package, "moe_wna16_marlin_bf16_t_false_false_true_true_true"), "moe_wna16_marlin_gemm");
   // The activation modules for this dtype and PDL setting: the rounded one
   // (clamp limit) and the fast-math one (silu_and_mul). A package carries
   // those its models' expert activations use.
   const std::string rounded_module = module_name(package, "rounded_activation_bf16_t_" + p);
   const auto activation = package.has_module(rounded_module)
-      ? package.tvm_function(rounded_module, "run_activation_with_rounding") : nullptr;
+      ? package.kernel_function(rounded_module, "run_activation_with_rounding") : nullptr;
   const std::string fast_module = module_name(package, "activation_bf16_t_" + p);
   const auto fast_activation = package.has_module(fast_module)
-      ? package.tvm_function(fast_module, "run_activation") : nullptr;
+      ? package.kernel_function(fast_module, "run_activation") : nullptr;
   // Optional per package: moe_topk_sum (MXFP4) or moe_sum_reduce (NVFP4).
   const std::string topk_module = module_name(package, "moe_topk_sum_256_256_" + p);
-  const auto topk = package.has_module(topk_module) ? package.tvm_function(topk_module, "run") : nullptr;
+  const auto topk = package.has_module(topk_module) ? package.kernel_function(topk_module, "run") : nullptr;
   if (topk) {
     // TopkSumKernel::run(in, out, scale) (jit/csrc/moe/topk_sum.cuh), declared
     // by the package as topk_sum_abi scale_v1.
@@ -97,12 +97,12 @@ MarlinMoeKernels make_marlin_moe_kernels(const PackageKernels& package) {
       throw std::invalid_argument("invalid 4-bit Marlin repack input");
     auto out = at::empty({k/16, n*2}, w.options());
     auto perm = at::empty({0}, w.options());
-    tvm_ffi_call(repack, w.device(), w, perm, out, k, n, int64_t{4});
+    kernel_call(repack, w.device(), w, perm, out, k, n, int64_t{4});
     return out;
   };
   ops.moe_align_single_token = [single](const at::Tensor& ids, int64_t block,
       at::Tensor& sorted, at::Tensor& experts, at::Tensor& count) {
-    tvm_ffi_call(single, ids.device(), ids, sorted, experts, count, block);
+    kernel_call(single, ids.device(), ids, sorted, experts, count, block);
   };
   const auto align_options = std::string("{'num_warps': 4") + (pdl ? ", 'launch_pdl': True" : "") +
       ", 'debug': False, 'instrumentation_mode': ''}";
@@ -125,7 +125,7 @@ MarlinMoeKernels make_marlin_moe_kernels(const PackageKernels& package) {
           {1, 1, 1}, reinterpret_cast<CUstream>(stream.stream()));
 #endif
     } else {
-      tvm_ffi_call(align, ids.device(), ids, n, block, sorted, experts, count, cumsum, pad);
+      kernel_call(align, ids.device(), ids, n, block, sorted, experts, count, cumsum, pad);
     }
   };
   ops.marlin_moe_gemm = [first, second](const MarlinMoeGemmCall& c) {
@@ -136,7 +136,7 @@ MarlinMoeKernels make_marlin_moe_kernels(const PackageKernels& package) {
       throw std::invalid_argument("Marlin MoE needs the int32[2] inactive-prefix token count");
     // ScalarType id of float4_e2m1f: FP4 E2M1 weights with E8M0 scales.
     constexpr int64_t type = 562949953487106LL;
-    tvm_ffi_call(c.zero_inactive_output ? second : first, c.a.device(), c.a, c.c,
+    kernel_call(c.zero_inactive_output ? second : first, c.a.device(), c.a, c.c,
         c.b_q_weight, c.b_bias, c.b_scales, c.global_scale, c.b_zeros, c.g_idx,
         c.perm, c.workspace, c.sorted_token_ids, c.expert_ids, c.num_tokens_post_padded,
         c.topk_weights, c.a_tmp, c.c_tmp, c.moe_block_size, c.top_k, c.mul_topk_weights,
@@ -145,11 +145,11 @@ MarlinMoeKernels make_marlin_moe_kernels(const PackageKernels& package) {
   };
   if (activation)
     ops.silu_and_mul_with_activation_rounding = [activation](const at::Tensor& x, at::Tensor& y, double limit) {
-      tvm_ffi_call(activation, x.device(), x, y, std::string("silu"), limit);
+      kernel_call(activation, x.device(), x, y, std::string("silu"), limit);
     };
   if (fast_activation)
     ops.silu_and_mul = [fast_activation](const at::Tensor& x, at::Tensor& y) {
-      tvm_ffi_call(fast_activation, x.device(), x, y, std::string("silu"));
+      kernel_call(fast_activation, x.device(), x, y, std::string("silu"));
     };
   if (!activation && !fast_activation)
     throw std::invalid_argument("Marlin package has neither the rounded nor the fast-math activation module");
@@ -159,7 +159,7 @@ MarlinMoeKernels make_marlin_moe_kernels(const PackageKernels& package) {
         throw std::invalid_argument("moe_topk_sum requires BF16 [tokens,topk,hidden], hidden % 8 == 0");
       auto out = at::empty({x.size(0), x.size(2)}, x.options());
       // fused_marlin_moe already applied routed scaling in the down GEMM.
-      tvm_ffi_call(topk, x.device(), x, out, 1.0);
+      kernel_call(topk, x.device(), x, out, 1.0);
       return out;
     };
   }

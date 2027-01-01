@@ -2,7 +2,7 @@
 
 #include "qvac_grid/layers/quantization/modelopt_quant.h"
 
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 
 #include <stdexcept>
 
@@ -59,10 +59,10 @@ at::Tensor DenseGatedMlp::down(const at::Tensor& gate_up) const {
   // sglang JIT act_and_mul (activation_bf16_t_true).
   at::Tensor activated = at::empty({gate_up.size(0), gate_up.size(1) / 2}, gate_up.options());
   if (swiglu_limit_) {
-    tvm_ffi_call(kernels_.tvm_function("sgl_kernel_jit_dpsk_v4_silu_and_mul_clamp_bf16_t_true", "run"),
+    kernel_call(kernels_.kernel_function("sgl_kernel_jit_dpsk_v4_silu_and_mul_clamp_bf16_t_true", "run"),
                  gate_up.device(), gate_up, activated, *swiglu_limit_);
   } else {
-    tvm_ffi_call(kernels_.tvm_function("activation_bf16_t_true", "run_activation"),
+    kernel_call(kernels_.kernel_function("activation_bf16_t_true", "run_activation"),
                  gate_up.device(), gate_up, activated, std::string("silu"));
   }
   // fp4_quantize after a programmatic activation launch needs a full

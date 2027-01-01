@@ -2,7 +2,7 @@
 
 #include "qvac_grid/kernels/deep_gemm_aot.h"
 #include "qvac_grid/kernels/package_kernels.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 #include "qvac_grid/layers/linear/mxfp8_linear.h"
 #include "qvac_grid/layers/moe/method_config.h"
 #include "json_config.h"
@@ -302,7 +302,7 @@ std::pair<at::Tensor, at::Tensor> per_token_group_quant_fp8(const PackageKernels
     // The kernel bakes eps 1e-10 and the FP8 range in.
     const std::string module = "per_token_group_quant_8bit_v2_bf16_t_fp8_e4m3_t_" + pdl;
     const auto operation = kernels.has_module(module) ? module : "sgl_kernel_jit_" + module;
-    tvm_ffi_call(kernels.tvm_function(operation, "per_token_group_quant_8bit_v2"),
+    kernel_call(kernels.kernel_function(operation, "per_token_group_quant_8bit_v2"),
                  input.device(), input, output_q, output_s, input, group_size,
                  /*scale_ue8m0=*/true, /*fuse_silu_and_mul=*/false, /*masked_layout=*/false,
                  /*num_groups=*/m * groups, /*num_local_experts=*/std::int64_t{1},
@@ -325,7 +325,7 @@ std::pair<at::Tensor, at::Tensor> per_token_group_quant_fp8(const PackageKernels
   // The DeepSeek package records the module under its legacy JIT name.
   const auto operation =
       kernels.has_module(module) ? module : "sgl_kernel_jit_" + module;
-  tvm_ffi_call(kernels.tvm_function(operation, "per_token_group_quant"), input.device(), input,
+  kernel_call(kernels.kernel_function(operation, "per_token_group_quant"), input.device(), input,
                output_q, output_s);
   return {std::move(output_q), std::move(output_s)};
 }
@@ -349,8 +349,8 @@ std::pair<at::Tensor, at::Tensor> per_token_group_quant_fp8_ue8m0_mn_major(
   // transpose_fp32's allocation: [groups, align(M, 4)] storage viewed [M, groups].
   at::Tensor storage =
       at::empty({groups, (m + 3) / 4 * 4}, input.options().dtype(at::kFloat));
-  tvm_ffi_call(
-      kernels.tvm_function(kUe8m0MnMajorQuant, "per_token_group_quant_ue8m0_mn_major"),
+  kernel_call(
+      kernels.kernel_function(kUe8m0MnMajorQuant, "per_token_group_quant_ue8m0_mn_major"),
       input.device(), input, output_q, storage, group_size);
   return {std::move(output_q), storage.transpose(0, 1).narrow(0, 0, m)};
 }
@@ -646,7 +646,7 @@ std::pair<at::Tensor, at::Tensor> per_token_group_quant_fp8_packed_ue8m0(
           .transpose(0, 1)
           .narrow(0, 0, m);
   if (m == 0) return {std::move(output_q), std::move(output_s)};
-  tvm_ffi_call(kernels.tvm_function(groups % 4 ? kPackedUe8m0QuantUnaligned : kPackedUe8m0Quant,
+  kernel_call(kernels.kernel_function(groups % 4 ? kPackedUe8m0QuantUnaligned : kPackedUe8m0Quant,
                                    "per_token_group_quant"), input.device(),
                input, output_q, output_s);
   return {std::move(output_q), std::move(output_s)};

@@ -27,7 +27,7 @@
 #include "qvac_grid/mem_cache/kv_cache_configurator.h"
 #include "qvac_grid/layers/attention/kv_indices.h"
 #include "qvac_grid/model_executor/model_runner.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 #include "qvac_grid/model_executor/memory_defaults.h"
 
 #include <algorithm>
@@ -355,7 +355,7 @@ void Qwen3_5ExecutableModel::alloc_memory_pool() {
         pool->init_kv_copy_and_warmup(kernels_);
     // EAGLE tree build and verify: the speculative_tree tvm-ffi module; a
     // package without it is rejected.
-    (void)kernels_.tvm_function("speculative_tree", "verify_tree_greedy");
+    (void)kernels_.kernel_function("speculative_tree", "verify_tree_greedy");
   }
   positions_ = at::zeros({3, std::max(options_.max_prefill_tokens, options_.chunked_prefill_size)},
                          at::TensorOptions().device(device_).dtype(at::kLong));

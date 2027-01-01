@@ -3,7 +3,7 @@
 #include "qvac_grid/kernels/autotune_table.h"
 #include "qvac_grid/kernels/kernel_backend_defaults.h"
 #include "qvac_grid/kernels/package_kernels.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 #include "qvac_grid/model_executor/runtime_options.h"
 
 #include <c10/cuda/CUDAException.h>
@@ -23,7 +23,7 @@ bool aligned(const at::Tensor& tensor) {
 }  // namespace
 
 PackageBf16Gemm::PackageBf16Gemm(const AutotuneTable& tuning,
-                                 std::map<std::string, TVMFFISafeCallType> functions)
+                                 std::map<std::string, grid_kernel::Entry> functions)
     : tuning_(tuning), functions_(std::move(functions)) {}
 
 std::shared_ptr<PackageBf16Gemm> PackageBf16Gemm::create(const PackageKernels* kernels,
@@ -40,7 +40,7 @@ std::shared_ptr<PackageBf16Gemm> PackageBf16Gemm::create(const PackageKernels* k
   if (kernels == nullptr)
     throw std::runtime_error("the tuning table records BF16 GEMM modules but the layer has no "
                              "kernel package");
-  std::map<std::string, TVMFFISafeCallType> functions;
+  std::map<std::string, grid_kernel::Entry> functions;
   for (const auto& row : tuning->bf16_gemm_modules()) {
     if (functions.contains(row.module)) continue;
     if (!kernels->has_module(row.module))
@@ -48,7 +48,7 @@ std::shared_ptr<PackageBf16Gemm> PackageBf16Gemm::create(const PackageKernels* k
                                " for M=" + std::to_string(row.m) + " N=" + std::to_string(row.n) +
                                " K=" + std::to_string(row.k) +
                                ", which the kernel package does not ship");
-    functions.emplace(row.module, kernels->tvm_function(row.module, "run"));
+    functions.emplace(row.module, kernels->kernel_function(row.module, "run"));
   }
   return std::shared_ptr<PackageBf16Gemm>(new PackageBf16Gemm(*tuning, std::move(functions)));
 }
@@ -80,7 +80,7 @@ void PackageBf16Gemm::run(const std::string& module, const at::Tensor& x, const 
               " is not recorded in the tuning table");
   TORCH_CHECK(x.device() == weight.device() && x.device() == out.device(),
               "BF16 GEMM operands must share a device");
-  tvm_ffi_call(found->second, x.device(), x, weight, out);
+  kernel_call(found->second, x.device(), x, weight, out);
 }
 
 }  // namespace qvac_grid

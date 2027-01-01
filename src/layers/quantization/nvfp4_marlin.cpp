@@ -1,6 +1,6 @@
 #include "qvac_grid/layers/quantization/nvfp4_marlin.h"
 #include "qvac_grid/kernels/package_kernels.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 #ifdef QVAC_GRID_NATIVE_MOE_CUDA
 #include "qvac_grid/kernels/native_moe.h"
 #include "native_shapes.h"
@@ -78,7 +78,7 @@ Nvfp4MarlinWeights prepare_nvfp4_marlin(const at::Tensor& weight,
   auto packed = padded_weight.view(at::kInt).transpose(0, 1).contiguous();
   auto perm = at::empty({0}, weight.options().dtype(at::kInt));
   result.weight = at::empty({pk / 16, pn * 2}, weight.options().dtype(at::kInt));
-  tvm_ffi_call(kernels.tvm_function(marlin_module(kernels, "gptq_marlin_repack"), "gptq_marlin_repack"),
+  kernel_call(kernels.kernel_function(marlin_module(kernels, "gptq_marlin_repack"), "gptq_marlin_repack"),
       weight.device(), packed, perm, result.weight, pk, pn, std::int64_t{4});
   std::vector<std::int64_t> order;
   for (std::int64_t i = 0; i < 8; ++i) for (std::int64_t j = 0; j < 8; ++j) order.push_back(i + 8 * j);
@@ -123,7 +123,7 @@ at::Tensor apply_nvfp4_marlin(const at::Tensor& input, const Nvfp4MarlinWeights&
       auto empty_a = at::empty({0}, x.options());
       const auto operation = marlin_module(kernels, std::string("gptq_marlin_") +
           (input.scalar_type() == at::kBFloat16 ? "bf16_t" : "fp16_t"));
-      auto gemm = kernels.tvm_function(operation, "gptq_marlin_gemm");
+      auto gemm = kernels.kernel_function(operation, "gptq_marlin_gemm");
       auto rows = x.size(0);
 #ifdef QVAC_GRID_NATIVE_MOE_CUDA
       // Keep the 16-row K partition on partial wide BF16 tiles. Each
@@ -135,7 +135,7 @@ at::Tensor apply_nvfp4_marlin(const at::Tensor& input, const Nvfp4MarlinWeights&
       for (int64_t start = 0; start < x.size(0); start += rows) {
         const auto count = std::min(rows, x.size(0) - start);
         auto src = x.narrow(0, start, count), dst = out.narrow(0, start, count);
-        tvm_ffi_call(gemm, x.device(), src, w.weight, w.scales, w.global_scale, empty_int, empty_int,
+        kernel_call(gemm, x.device(), src, w.weight, w.scales, w.global_scale, empty_int, empty_int,
             empty_int, dst, tmp, empty_a, w.workspace, int64_t{562949953487106LL}, true, atomic, true, false);
       }
     }

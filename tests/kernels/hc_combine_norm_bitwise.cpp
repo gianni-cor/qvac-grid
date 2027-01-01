@@ -13,7 +13,7 @@
 #include "qvac_grid/kernels/aot_kernel_package.h"
 #include "qvac_grid/model_loader/kernel_manifest.h"
 #include "qvac_grid/kernels/package_kernels.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 
 #include <ATen/ATen.h>
 #include <c10/cuda/CUDAGuard.h>
@@ -63,11 +63,11 @@ int main(int argc, char** argv) {
       std::cout << "QVAC_GRID_TEST_SKIPPED: the package has no " << fused_operation << " module\n";
       return 0;
     }
-    const auto fused = kernels.tvm_function(fused_operation, "hc_combine_norm");
-    const auto split = kernels.tvm_function(stock_operation, "hc_combine_split");
-    const auto reference = kernels.tvm_function(stock_operation, "hc_combine");
-    const auto norm = kernels.tvm_function(stock_operation, "grouped_gemma_rmsnorm");
-    const auto gated = kernels.tvm_function(fused_operation, "hc_combine_norm_gate");
+    const auto fused = kernels.kernel_function(fused_operation, "hc_combine_norm");
+    const auto split = kernels.kernel_function(stock_operation, "hc_combine_split");
+    const auto reference = kernels.kernel_function(stock_operation, "hc_combine");
+    const auto norm = kernels.kernel_function(stock_operation, "grouped_gemma_rmsnorm");
+    const auto gated = kernels.kernel_function(fused_operation, "hc_combine_norm_gate");
 
     struct Regime {
       const char* name;
@@ -104,19 +104,19 @@ int main(int argc, char** argv) {
 
           at::Tensor stock_combined = at::empty_like(residual);
           at::Tensor partials = at::empty({rows, 8, kBranches}, residual.options().dtype(at::kFloat));
-          qvac_grid::tvm_ffi_call(split, device, block, residual, normed, inject, stock_combined,
+          qvac_grid::kernel_call(split, device, block, residual, normed, inject, stock_combined,
                                   partials);
           at::Tensor stock_normalized = at::empty_like(residual);
-          qvac_grid::tvm_ffi_call(norm, device, stock_combined, norm_weight, stock_normalized, eps);
+          qvac_grid::kernel_call(norm, device, stock_combined, norm_weight, stock_normalized, eps);
           at::Tensor reference_combined = at::empty_like(residual);
-          qvac_grid::tvm_ffi_call(reference, device, block, residual, normed, inject,
+          qvac_grid::kernel_call(reference, device, block, residual, normed, inject,
                                   reference_combined);
 
           std::string mismatch;
           if (rows <= 512) {
             at::Tensor combined = at::full_like(residual, 7.0);
             at::Tensor normalized = at::full_like(residual, 7.0);
-            qvac_grid::tvm_ffi_call(fused, device, block, residual, normed, inject, norm_weight,
+            qvac_grid::kernel_call(fused, device, block, residual, normed, inject, norm_weight,
                                     combined, normalized, eps);
             if (!same_bits(combined, stock_combined)) mismatch += " combined";
             if (!same_bits(normalized, stock_normalized)) mismatch += " normalized";
@@ -127,7 +127,7 @@ int main(int argc, char** argv) {
           at::Tensor gate_combined = at::full_like(residual, 7.0);
           at::Tensor gate_normalized = at::full_like(residual, 7.0);
           at::Tensor gate_sums = at::full({rows, kBranches}, 7.0, residual.options().dtype(at::kFloat));
-          qvac_grid::tvm_ffi_call(gated, device, block, residual, normed, nullptr, inject,
+          qvac_grid::kernel_call(gated, device, block, residual, normed, nullptr, inject,
                                   norm_weight, next_inject, gate_combined, gate_normalized, gate_sums,
                                   eps);
           if (!same_bits(gate_combined, stock_combined)) mismatch += " gate-combined";
@@ -137,20 +137,20 @@ int main(int argc, char** argv) {
           const at::Tensor next_residual = bf16(at::randn({rows, kRow}) * regime.scale, device);
           const at::Tensor next_block = bf16(at::randn({rows, kHidden}) * regime.scale, device);
           at::Tensor next_stock_combined = at::empty_like(residual);
-          qvac_grid::tvm_ffi_call(reference, device, next_block, next_residual, stock_normalized,
+          qvac_grid::kernel_call(reference, device, next_block, next_residual, stock_normalized,
                                   next_inject, next_stock_combined);
           at::Tensor next_stock_normalized = at::empty_like(residual);
-          qvac_grid::tvm_ffi_call(norm, device, next_stock_combined, next_norm_weight,
+          qvac_grid::kernel_call(norm, device, next_stock_combined, next_norm_weight,
                                   next_stock_normalized, eps);
           for (const bool carried : {true, false}) {
             at::Tensor next_combined = at::full_like(residual, 7.0);
             at::Tensor next_normalized = at::full_like(residual, 7.0);
             if (carried) {
-              qvac_grid::tvm_ffi_call(gated, device, next_block, next_residual, gate_normalized,
+              qvac_grid::kernel_call(gated, device, next_block, next_residual, gate_normalized,
                                       gate_sums, next_inject, next_norm_weight, nullptr,
                                       next_combined, next_normalized, nullptr, eps);
             } else {
-              qvac_grid::tvm_ffi_call(gated, device, next_block, next_residual, gate_normalized,
+              qvac_grid::kernel_call(gated, device, next_block, next_residual, gate_normalized,
                                       nullptr, next_inject, next_norm_weight, nullptr,
                                       next_combined, next_normalized, nullptr, eps);
             }

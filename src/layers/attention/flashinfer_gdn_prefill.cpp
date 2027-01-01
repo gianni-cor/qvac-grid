@@ -1,3 +1,4 @@
+#include "qvac_grid/kernels/kernel_entry.h"
 #include "qvac_grid/layers/attention/flashinfer_gdn_prefill.h"
 #include "qvac_grid/layers/attention/flashinfer_workspace.h"
 
@@ -8,10 +9,6 @@
 
 #include <c10/cuda/CUDAStream.h>
 #include <cuda_runtime_api.h>
-#include <dlpack/dlpack.h>
-#include <tvm/ffi/container/tensor.h>
-#include <tvm/ffi/extra/c_env_api.h>
-#include <tvm/ffi/function.h>
 
 #include <algorithm>
 #include <cctype>
@@ -70,8 +67,8 @@ struct DlView {
     tensor.byte_offset = 0;
   }
 
-  [[nodiscard]] tvm::ffi::TensorView view() const {
-    return tvm::ffi::TensorView(&tensor);
+  [[nodiscard]] grid_kernel::TensorView view() const {
+    return grid_kernel::TensorView(&tensor);
   }
 };
 
@@ -84,13 +81,13 @@ class TvmStreamScope final {
     }
     const auto stream = c10::cuda::getCurrentCUDAStream(device_);
     current_ = stream.stream();
-    if (TVMFFIEnvSetStream(kDLCUDA, device_, current_, &previous_) != 0) {
+    if (grid_kernel::set_stream(kDLCUDA, device_, current_, &previous_) != 0) {
       cudaSetDevice(previous_device_);
-      throw std::runtime_error("TVMFFIEnvSetStream failed for GDN AOT call");
+      throw std::runtime_error("grid_kernel::set_stream failed for GDN AOT call");
     }
   }
   ~TvmStreamScope() {
-    TVMFFIEnvSetStream(kDLCUDA, device_, previous_, nullptr);
+    grid_kernel::set_stream(kDLCUDA, device_, previous_, nullptr);
     cudaSetDevice(previous_device_);
   }
 
@@ -99,8 +96,8 @@ class TvmStreamScope final {
  private:
   std::int32_t device_;
   int previous_device_{};
-  TVMFFIStreamHandle current_{nullptr};
-  TVMFFIStreamHandle previous_{nullptr};
+  grid_kernel::Stream current_{nullptr};
+  grid_kernel::Stream previous_{nullptr};
 };
 
 std::int64_t ceiling_divide(std::int64_t value, std::int64_t divisor) {
@@ -474,49 +471,39 @@ at::Tensor FlashInferGDNPrefill::forward_packed(
   DlView cu_view(cu_seqlens);
   TvmStreamScope stream(device_);
 
-  tvm::ffi::Function::InvokeExternC(
-      nullptr,
-      t_precompute_,
+  grid_kernel::invoke(t_precompute_,
       key_tma_view.view(), beta_view.view(), t_flat_view.view(), cu_view.view(),
       key_heads_, value_heads_, t_blocks, max_t_blocks, batch,
       stream.get());
-  tvm::ffi::Function::InvokeExternC(
-      nullptr,
-      mn_precompute_,
+  grid_kernel::invoke(mn_precompute_,
       key_tma_view.view(), value_tma_view.view(), t_tma_view.view(),
       alpha_view.view(), transfer_flat_view.view(), state_flat_view.view(),
       cu_view.view(), chunk_len, key_heads_, value_heads_,
       value_heads_, cp_chunks, max_cp_chunks, batch, stream.get());
-  tvm::ffi::Function::InvokeExternC(
-      nullptr,
-      fixup_,
+  grid_kernel::invoke(fixup_,
       transfer_tma_view.view(), state_tma_view.view(), initial_view.view(),
-      /*state_indices=*/tvm::ffi::AnyView(), fixed_view.view(), cu_view.view(),
+      /*state_indices=*/grid_kernel::View(), fixed_view.view(), cu_view.view(),
       chunk_len, cp_chunks, batch, value_heads_, stream.get());
   const float scale = 1.0F / std::sqrt(static_cast<float>(kHeadDim));
   if (checkpoints != nullptr) {
     DlView checkpoint_view(checkpoints->states.flatten());
     DlView checkpoint_cu_view(checkpoints->cu_starts);
-    tvm::ffi::Function::InvokeExternC(
-        nullptr,
-        prefill_checkpoints_,
+    grid_kernel::invoke(prefill_checkpoints_,
         query_tma_view.view(), key_tma_view.view(), value_tma_view.view(),
         t_tma_view.view(), output_tma_view.view(), alpha_view.view(),
         final_view.view(), fixed_view.view(), initial_view.view(),
-        /*state_indices=*/tvm::ffi::AnyView(), checkpoint_view.view(),
+        /*state_indices=*/grid_kernel::View(), checkpoint_view.view(),
         checkpoint_cu_view.view(), tensor_maps_view.view(), cu_view.view(), scale,
         key_heads_, key_heads_, value_heads_, value_heads_, chunk_len, cp_chunks,
         max_cp_chunks, batch, checkpoints->states.size(0),
         checkpoints->every_n_tokens, stream.get());
   } else {
-    tvm::ffi::Function::InvokeExternC(
-        nullptr,
-        prefill_,
+    grid_kernel::invoke(prefill_,
         query_tma_view.view(), key_tma_view.view(), value_tma_view.view(),
         t_tma_view.view(), output_tma_view.view(), alpha_view.view(),
         final_view.view(), fixed_view.view(), initial_view.view(),
-        /*state_indices=*/tvm::ffi::AnyView(), /*state_checkpoints=*/tvm::ffi::AnyView(),
-        /*checkpoint_cu_starts=*/tvm::ffi::AnyView(), tensor_maps_view.view(),
+        /*state_indices=*/grid_kernel::View(), /*state_checkpoints=*/grid_kernel::View(),
+        /*checkpoint_cu_starts=*/grid_kernel::View(), tensor_maps_view.view(),
         cu_view.view(), scale, key_heads_, key_heads_, value_heads_, value_heads_,
         chunk_len, cp_chunks, max_cp_chunks, batch, std::int64_t{1}, std::int64_t{0},
         stream.get());
@@ -570,28 +557,26 @@ at::Tensor FlashInferGDNPrefill::forward_non_cp(
   if (checkpoints != nullptr) {
     DlView checkpoint_view(checkpoints->states.flatten());
     DlView checkpoint_cu_view(checkpoints->cu_starts);
-    tvm::ffi::Function::InvokeExternC(
-        nullptr, non_cp_prefill_checkpoints_, query_view.view(), key_view.view(),
+    grid_kernel::invoke(non_cp_prefill_checkpoints_, query_view.view(), key_view.view(),
         value_view.view(), output_view.view(), alpha_view.view(), beta_view.view(),
-        final_view.view(), initial_view.view(), /*state_indices=*/tvm::ffi::AnyView(),
+        final_view.view(), initial_view.view(), /*state_indices=*/grid_kernel::View(),
         checkpoint_view.view(), checkpoint_cu_view.view(), tensor_maps_view.view(), cu_view.view(), scale,
         key_heads_, key_heads_, value_heads_, value_heads_, batch,
         checkpoints->states.size(0), checkpoints->every_n_tokens,
-        /*output_state_indices=*/tvm::ffi::AnyView(),
-        /*checkpoint_state_indices=*/tvm::ffi::AnyView(),
-        /*prefix_lens=*/tvm::ffi::AnyView(), batch * value_heads_, stream.get());
+        /*output_state_indices=*/grid_kernel::View(),
+        /*checkpoint_state_indices=*/grid_kernel::View(),
+        /*prefix_lens=*/grid_kernel::View(), batch * value_heads_, stream.get());
   } else {
-    tvm::ffi::Function::InvokeExternC(
-        nullptr, non_cp_prefill_, query_view.view(), key_view.view(), value_view.view(),
+    grid_kernel::invoke(non_cp_prefill_, query_view.view(), key_view.view(), value_view.view(),
         output_view.view(), alpha_view.view(), beta_view.view(), final_view.view(),
-        initial_view.view(), /*state_indices=*/tvm::ffi::AnyView(),
-        /*state_checkpoints=*/tvm::ffi::AnyView(),
-        /*checkpoint_cu_starts=*/tvm::ffi::AnyView(),
+        initial_view.view(), /*state_indices=*/grid_kernel::View(),
+        /*state_checkpoints=*/grid_kernel::View(),
+        /*checkpoint_cu_starts=*/grid_kernel::View(),
         tensor_maps_view.view(), cu_view.view(), scale, key_heads_, key_heads_,
         value_heads_, value_heads_, batch, std::int64_t{1}, std::int64_t{0},
-        /*output_state_indices=*/tvm::ffi::AnyView(),
-        /*checkpoint_state_indices=*/tvm::ffi::AnyView(),
-        /*prefix_lens=*/tvm::ffi::AnyView(), batch * value_heads_, stream.get());
+        /*output_state_indices=*/grid_kernel::View(),
+        /*checkpoint_state_indices=*/grid_kernel::View(),
+        /*prefix_lens=*/grid_kernel::View(), batch * value_heads_, stream.get());
   }
   return output;
 }

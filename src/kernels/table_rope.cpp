@@ -1,6 +1,7 @@
+#include "qvac_grid/kernels/kernel_abi.h"
 #include "qvac_grid/layers/rotary_embedding.h"
 #include "qvac_grid/kernels/package_kernels.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 
 namespace qvac_grid {
 void table_rope_inplace(const PackageKernels& kernels, at::Tensor q, at::Tensor k,
@@ -17,7 +18,7 @@ void table_rope_inplace(const PackageKernels& kernels, at::Tensor q, at::Tensor 
     const auto matches = [&](const char* key, const std::string& value) {
       const auto it = record.selectors.find(key); return it != record.selectors.end() && it->second == value;
     };
-    if (record.abi_kind == "tvm_ffi_safe_call" && matches("operation", "table_rope_inplace") &&
+    if (record.abi_kind == QVAC_GRID_CALL_ABI && matches("operation", "table_rope_inplace") &&
         matches("rotary_dim", std::to_string(table.size(1))) && matches("is_neox", neox ? "true" : "false") &&
         matches("dtype", c10::toString(k.scalar_type())) && matches("q_dtype", c10::toString(q.scalar_type()))) {
       if (selected) throw std::runtime_error("ambiguous table RoPE package specialization");
@@ -27,8 +28,8 @@ void table_rope_inplace(const PackageKernels& kernels, at::Tensor q, at::Tensor 
   if (!selected) throw std::runtime_error("no packaged table RoPE for rotary_dim=" + std::to_string(table.size(1)) +
       " key=" + c10::toString(k.scalar_type()) + " query=" + c10::toString(q.scalar_type()) +
       " is_neox=" + (neox ? "true" : "false"));
-  const auto function = kernels.tvm_function(selected->operation, "run_rope");
+  const auto function = kernels.kernel_function(selected->operation, "run_rope");
   if (!q.size(0)) return;
-  tvm_ffi_call(function, q.device(), q, k, table, positions);
+  kernel_call(function, q.device(), q, k, table, positions);
 }
 }  // namespace qvac_grid

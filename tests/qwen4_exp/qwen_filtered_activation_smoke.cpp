@@ -4,7 +4,7 @@
 #include <limits>
 #include <stdexcept>
 #include "qvac_grid/models/qwen4_exp/qwen_package_kernels.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 
 int main(int argc, char **argv) {
   try {
@@ -30,11 +30,11 @@ int main(int argc, char **argv) {
                          std::numeric_limits<float>::quiet_NaN());
       auto expected = at::empty({8, 16}, options);
       auto actual = at::full({8, 16}, -7, options);
-      qvac_grid::tvm_ffi_call(
-          kernels.tvm_function("activation_bf16_t_true", "run_activation"),
+      qvac_grid::kernel_call(
+          kernels.kernel_function("activation_bf16_t_true", "run_activation"),
           device, input, expected, std::string("silu"));
-      qvac_grid::tvm_ffi_call(
-          kernels.tvm_function("activation_bf16_t_true", "run_activation_filtered"),
+      qvac_grid::kernel_call(
+          kernels.kernel_function("activation_bf16_t_true", "run_activation_filtered"),
           device, input, actual, ids, std::int64_t{1}, std::string("silu"));
       if (!at::equal(actual.masked_select(active), expected.masked_select(active)) ||
           !actual.masked_select(active.logical_not()).eq(-7).all().item<bool>())

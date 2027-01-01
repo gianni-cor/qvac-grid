@@ -75,13 +75,13 @@ class FlashInferGDNPrefill final {
   std::int64_t key_heads_;
   std::int64_t value_heads_;
   int multiprocessor_count_{};
-  TVMFFISafeCallType t_precompute_{nullptr};
-  TVMFFISafeCallType mn_precompute_{nullptr};
-  TVMFFISafeCallType fixup_{nullptr};
-  TVMFFISafeCallType prefill_{nullptr};
-  TVMFFISafeCallType prefill_checkpoints_{nullptr};
-  TVMFFISafeCallType non_cp_prefill_{nullptr};
-  TVMFFISafeCallType non_cp_prefill_checkpoints_{nullptr};
+  grid_kernel::Entry t_precompute_{nullptr};
+  grid_kernel::Entry mn_precompute_{nullptr};
+  grid_kernel::Entry fixup_{nullptr};
+  grid_kernel::Entry prefill_{nullptr};
+  grid_kernel::Entry prefill_checkpoints_{nullptr};
+  grid_kernel::Entry non_cp_prefill_{nullptr};
+  grid_kernel::Entry non_cp_prefill_checkpoints_{nullptr};
   bool gddr_device_{false};
 };
 

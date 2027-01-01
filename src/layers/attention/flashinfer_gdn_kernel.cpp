@@ -1,6 +1,6 @@
 #include "qvac_grid/layers/attention/flashinfer_gdn_kernel.h"
 #include "qvac_grid/layers/attention/gdn_attention_metadata.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 #include <algorithm>
 #include <sstream>
 #include <stdexcept>
@@ -64,7 +64,7 @@ at::Tensor FlashInferGDNKernel::decode(
   auto kernel_state = state_pool ? working_state : working_state.view({-1,V,K});
   const auto kernel_slots = state_pool ? slots : module.scatter_indices;
   auto output = at::empty({B,1,HV,V}, v.options());
-  tvm_ffi_call(module.function, q.device(), kernel_state, log, gate_a, bias,
+  kernel_call(module.function, q.device(), kernel_state, log, gate_a, bias,
       query, key, value, gate_b, output, kernel_slots, kernel_slots, module.cu_seqlens,
       static_cast<void*>(c10::cuda::getCurrentCUDAStream(q.get_device()).stream()));
   if (!state_pool) state.index_put_({long_slots}, working_state);
@@ -130,7 +130,7 @@ at::Tensor FlashInferGDNKernel::target_verify(
   auto output = at::zeros({B,T,HV,V}, v.options());
   auto flat_state = state.view({-1,V,K});
   auto flat_intermediate = intermediate.view({-1,V,K});
-  tvm_ffi_call(module.function, q.device(), flat_state, flat_intermediate,
+  kernel_call(module.function, q.device(), flat_state, flat_intermediate,
       log, gate_a, bias, query, key, value, gate_b, output, slots, slots,
       module.cu_seqlens, module.scatter_indices, value, key, log, log, true,
       static_cast<void*>(c10::cuda::getCurrentCUDAStream(q.get_device()).stream()));

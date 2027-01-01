@@ -12,7 +12,7 @@
 #include "qvac_grid/model_executor/breakable_cuda_graph.h"
 #include "qvac_grid/layers/attention/attention_graph_utils.h"
 #include "qvac_grid/kernels/triton_call_abi.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 #include <c10/cuda/CUDAStream.h>
 
 #include <algorithm>
@@ -51,7 +51,7 @@ void rope_quantize(const PackageKernels& kernels, const at::Tensor& q_rope,
     at::Tensor q_rope_out, at::Tensor k_rope_out, at::Tensor q_nope_out,
     at::Tensor k_nope_out, const at::Tensor& cos_sin_cache,
     const at::Tensor& positions, bool is_neox, bool pdl) {
-  tvm_ffi_call(kernels.tvm_function("rope", "rope_quantize"), q_rope.device(),
+  kernel_call(kernels.kernel_function("rope", "rope_quantize"), q_rope.device(),
       q_rope, k_rope, q_nope, k_nope, q_rope_out, k_rope_out, q_nope_out, k_nope_out,
       cos_sin_cache, positions, 1.0, 1.0, !is_neox, pdl);
 }

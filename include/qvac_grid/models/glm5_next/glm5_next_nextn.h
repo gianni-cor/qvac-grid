@@ -29,7 +29,7 @@ class Glm5NextNextNBoundary final {
  private:
   at::Tensor enorm_, hnorm_, eh_proj_;  // eh_proj: plain nn.Linear weight [H, 2H]
   double eps_;
-  TVMFFISafeCallType fused_eh_norm_ = nullptr;
+  grid_kernel::Entry fused_eh_norm_ = nullptr;
   const PackageKernels* kernels_ = nullptr;  // batch-invariant GEMMs only
   std::unique_ptr<RMSNorm> norm_;
 };

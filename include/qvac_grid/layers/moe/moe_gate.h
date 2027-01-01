@@ -12,7 +12,7 @@ class MoEGate {
   at::Tensor weight, e_score_correction_bias;
  private:
   bool use_aten_;
-  TVMFFISafeCallType tiny_ = nullptr;
+  grid_kernel::Entry tiny_ = nullptr;
   std::unique_ptr<TinyGemm> target_tiny_;
 };
 } // namespace qvac_grid

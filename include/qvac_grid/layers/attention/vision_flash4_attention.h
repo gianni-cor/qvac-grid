@@ -38,7 +38,7 @@ class VisionFlash4Attention final {
   int device_;
   at::ScalarType dtype_;
   std::int64_t heads_, kv_heads_, head_dim_, head_dim_v_;
-  std::array<TVMFFISafeCallType, 2> functions_{};  // q_stage 1, 2
+  std::array<grid_kernel::Entry, 2> functions_{};  // q_stage 1, 2
 };
 
 }  // namespace qvac_grid

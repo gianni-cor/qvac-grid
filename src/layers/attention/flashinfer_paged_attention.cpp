@@ -1,6 +1,7 @@
+#include "qvac_grid/kernels/kernel_entry.h"
 #include "qvac_grid/layers/attention/flashinfer_paged_attention.h"
 
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 #include "qvac_grid/model_executor/runtime_options.h"
 
 #include <ATen/core/CachingHostAllocator.h>
@@ -12,7 +13,6 @@
 #include <map>
 #include <mutex>
 #include <string>
-#include <tvm/ffi/optional.h>
 
 namespace qvac_grid {
 namespace {
@@ -162,8 +162,8 @@ void FlashInferPagedAttention::plan(const at::Tensor& qo_indptr_host,
     split = value && *value ? std::stoll(value) : (decode ? 2048 : 4096);
   }
   const auto pinned_int_workspace = pinned_plan_workspace(device_);
-  plan_info_ = tvm_ffi_call(
-      kernels_.tvm_function(planned_module(), "plan"), device_, float_workspace_, int_workspace_,
+  plan_info_ = kernel_call(
+      kernels_.kernel_function(planned_module(), "plan"), device_, float_workspace_, int_workspace_,
       pinned_int_workspace, qo_indptr_host, kv_indptr_host, kv_lens, total_num_rows,
       batch, num_qo_heads_, num_kv_heads_, page_size_, cuda_graph_, head_dim_, head_dim_,
       /*causal=*/false, /*window_left=*/plan_window_left_, /*fixed_split_size=*/split,
@@ -215,7 +215,7 @@ PackedAttentionMask flashinfer_pack_custom_mask(const PackageKernels& kernels,
   PackedAttentionMask result;
   result.indptr = bytes.to(device, /*non_blocking=*/true);
   result.packed = at::empty({y[batch]}, mask.options().dtype(at::kByte));
-  tvm_ffi_call(kernels.tvm_function("quantization", "segment_packbits"), device,
+  kernel_call(kernels.kernel_function("quantization", "segment_packbits"), device,
                mask.contiguous().view(-1), bits.to(device, /*non_blocking=*/true), result.indptr,
                std::string("little"), result.packed);
   return result;
@@ -234,12 +234,12 @@ void FlashInferPagedAttention::run(const at::Tensor& q, const at::Tensor& k_cach
   // MaskMode: NON_CAUSAL 0, CAUSAL 1; QKVLayout NHD 0. rope_scale 1.0 and
   // rope_theta 1e4 are the wrapper defaults (unused without RoPE).
   // MaskMode CUSTOM 2 whenever a custom mask is set.
-  const tvm::ffi::Optional<tvm::ffi::Tensor> none;
+  const grid_kernel::Optional<grid_kernel::Tensor> none;
   const auto call = [&](const auto& custom_mask, const auto& mask_indptr, std::int64_t mode) {
-    tvm_ffi_call(kernels_.tvm_function(planned_module(), "paged_run"), device_, float_workspace_,
+    kernel_call(kernels_.kernel_function(planned_module(), "paged_run"), device_, float_workspace_,
                  int_workspace_, plan_info_, q, k_cache, v_cache, qo_indptr, kv_indptr,
                  kv_indices, kv_last_page_len, out,
-                 lse.defined() ? tvm::ffi::Optional<tvm::ffi::Tensor>(tvm_bridge::owning_tensor(lse)) : none,
+                 lse.defined() ? grid_kernel::Optional<grid_kernel::Tensor>(tensor_bridge::owning_tensor(lse)) : none,
                  /*mask_mode=*/mode, /*layout=*/std::int64_t{0},
                  /*window_left=*/window_left < 0 ? std::int64_t{-1} : window_left,
                  /*enable_pdl=*/true, custom_mask,
@@ -291,13 +291,13 @@ void FlashInferRaggedAttention::plan(const at::Tensor& qo_indptr_host) {
   // Positional plan arguments: page_size 1, no CUDA graph, causal false and
   // window_left -1, as text prefill plans them.
   if (backend_ == "fa3") {
-    plan_info_ = tvm_ffi_call(kernels_.tvm_function(module_, "plan"), device_, float_workspace_,
+    plan_info_ = kernel_call(kernels_.kernel_function(module_, "plan"), device_, float_workspace_,
         int_workspace_, pinned_int_workspace, indptr, indptr, kv_lens, total_num_rows, batch,
         num_qo_heads_, num_kv_heads_, /*page_size=*/std::int64_t{1}, /*enable_cuda_graph=*/false,
         head_dim_, head_dim_, /*causal=*/false, /*window_left=*/std::int64_t{-1});
     return;
   }
-  plan_info_ = tvm_ffi_call(kernels_.tvm_function(module_, "plan"), device_, float_workspace_,
+  plan_info_ = kernel_call(kernels_.kernel_function(module_, "plan"), device_, float_workspace_,
       int_workspace_, pinned_int_workspace, indptr, indptr, kv_lens, total_num_rows, batch,
       num_qo_heads_, num_kv_heads_, /*page_size=*/std::int64_t{1}, /*enable_cuda_graph=*/false,
       head_dim_, head_dim_, /*causal=*/false, /*window_left=*/std::int64_t{-1},
@@ -314,16 +314,16 @@ void FlashInferRaggedAttention::run(const at::Tensor& q, const at::Tensor& k,
     double sm_scale, const at::Tensor& lse) const {
   if (!float_workspace_.defined())
     throw std::logic_error("FlashInfer ragged prefill runs before its plan");
-  const tvm::ffi::Optional<tvm::ffi::Tensor> none;
+  const grid_kernel::Optional<grid_kernel::Tensor> none;
   const auto maybe_lse =
-      lse.defined() ? tvm::ffi::Optional<tvm::ffi::Tensor>(tvm_bridge::owning_tensor(lse)) : none;
+      lse.defined() ? grid_kernel::Optional<grid_kernel::Tensor>(tensor_bridge::owning_tensor(lse)) : none;
   // get_batch_prefill_module's ragged_run: MaskMode CAUSAL 1, QKVLayout NHD 0,
   // window_left -1, enable_pdl, then the backend's own trailing arguments.
   if (backend_ == "fa3") {
     // FA3 BF16: prefix_len, token_pos_in_items and max_item_len pointers,
     // scale_v (no tensor, scalar 1.0),
     // logits_soft_cap, sm_scale, scale_v_scalar, token_pos_in_items_len.
-    tvm_ffi_call(kernels_.tvm_function(module_, "ragged_run"), device_, float_workspace_,
+    kernel_call(kernels_.kernel_function(module_, "ragged_run"), device_, float_workspace_,
         int_workspace_, plan_info_, q, k, v, qo_indptr, qo_indptr, out, maybe_lse,
         /*mask_mode=*/std::int64_t{1}, /*layout=*/std::int64_t{0},
         /*window_left=*/std::int64_t{-1}, /*enable_pdl=*/true, none, none, none,
@@ -334,7 +334,7 @@ void FlashInferRaggedAttention::run(const at::Tensor& q, const at::Tensor& k,
   // FA2: custom mask and its indptr, ALiBi slopes, the multi-item scoring
   // pointers, K/V scale factors, logits_soft_cap, sm_scale, rope_rcp_scale
   // and rope_rcp_theta (wrapper defaults 1.0 and 1e4), token_pos_in_items_len.
-  tvm_ffi_call(kernels_.tvm_function(module_, "ragged_run"), device_, float_workspace_,
+  kernel_call(kernels_.kernel_function(module_, "ragged_run"), device_, float_workspace_,
       int_workspace_, plan_info_, q, k, v, qo_indptr, qo_indptr, out, maybe_lse,
       /*mask_mode=*/std::int64_t{1}, /*layout=*/std::int64_t{0},
       /*window_left=*/std::int64_t{-1}, /*enable_pdl=*/true, none, none,

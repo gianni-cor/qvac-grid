@@ -1,3 +1,4 @@
+#include "qvac_grid/kernels/kernel_entry.h"
 #include "qvac_grid/layers/attention/qsa_sequence_capacity.h"
 #include "qvac_grid/utils/host_tensor.h"
 #include "qvac_grid/models/qwen4_exp/qwen_qsa_attn_backend.h"
@@ -19,11 +20,6 @@
 #include <c10/cuda/CUDAGuard.h>
 #include <c10/cuda/CUDAStream.h>
 #include <cuda_runtime_api.h>
-#include <dlpack/dlpack.h>
-#include <tvm/ffi/container/tensor.h>
-#include <tvm/ffi/container/tuple.h>
-#include <tvm/ffi/extra/c_env_api.h>
-#include <tvm/ffi/function.h>
 
 #include <algorithm>
 #include <cmath>
@@ -176,15 +172,15 @@ struct DlView {
       tensor.dtype = {kDLInt, 64, 1};
       break;
     default:
-      throw std::invalid_argument("unsupported QSA TVM-FFI tensor dtype");
+      throw std::invalid_argument("unsupported QSA kernel tensor dtype");
     }
     tensor.shape = shape.data();
     tensor.strides = strides.data();
     tensor.byte_offset = 0;
   }
 
-  [[nodiscard]] tvm::ffi::TensorView view() const {
-    return tvm::ffi::TensorView(&tensor);
+  [[nodiscard]] grid_kernel::TensorView view() const {
+    return grid_kernel::TensorView(&tensor);
   }
 };
 
@@ -196,22 +192,22 @@ public:
       throw std::runtime_error("failed to select device for QSA AOT call");
     }
     const auto stream = c10::cuda::getCurrentCUDAStream(device_);
-    if (TVMFFIEnvSetStream(kDLCUDA, device_, stream.stream(),
+    if (grid_kernel::set_stream(kDLCUDA, device_, stream.stream(),
                            &previous_stream_) != 0) {
       cudaSetDevice(previous_device_);
-      throw std::runtime_error("TVMFFIEnvSetStream failed for QSA AOT call");
+      throw std::runtime_error("grid_kernel::set_stream failed for QSA AOT call");
     }
   }
 
   ~TvmStreamScope() {
-    TVMFFIEnvSetStream(kDLCUDA, device_, previous_stream_, nullptr);
+    grid_kernel::set_stream(kDLCUDA, device_, previous_stream_, nullptr);
     cudaSetDevice(previous_device_);
   }
 
 private:
   std::int32_t device_;
   int previous_device_{};
-  TVMFFIStreamHandle previous_stream_{nullptr};
+  grid_kernel::Stream previous_stream_{nullptr};
 };
 
 void check_cuda(cudaError_t result, const char *operation) {
@@ -636,7 +632,7 @@ QwenQsaAttentionDecode::QwenQsaAttentionDecode(
       }
     }
     const bool pdl = at::cuda::getDeviceProperties(device_.index())->major >= 9;
-    store_kv_ = reinterpret_cast<void *>(kernels_->tvm_function(
+    store_kv_ = reinterpret_cast<void *>(kernels_->kernel_function(
         "kvcache_" + std::to_string(row_bytes) + "_" + std::to_string(row_bytes) + "_" +
             std::to_string(threads) + (pdl ? "_true" : "_false"),
         "store_cache"));
@@ -706,7 +702,7 @@ void QwenQsaAttentionDecode::run_fa4_decode(
   DlView cu_key_view(cu_key);
   DlView tensormap_view(fa4_tensormap_workspace_);
   const float scale = 1.0F / std::sqrt(static_cast<float>(config_.head_dim));
-  const tvm::ffi::Tuple<tvm::ffi::Any, tvm::ffi::Any> aux_data(nullptr, nullptr);
+  const grid_kernel::Tuple<grid_kernel::Value, grid_kernel::Value> aux_data(nullptr, nullptr);
   TvmStreamScope stream_scope(device_);
   if (cu_total_m_blocks.defined()) {
     // FA4's tile cumsum over cu_seqlens_q (tile size tile_m, pack_gqa), called
@@ -714,19 +710,16 @@ void QwenQsaAttentionDecode::run_fa4_decode(
     // seqused=None, num_splits_dynamic=None, virtual_batch_idx=None). FA4
     // also builds blocks_to_batch_idx, which the SM90 kernel does not take.
     DlView cumsum_view(cu_total_m_blocks);
-    tvm::ffi::Function::InvokeExternC(
-        nullptr, reinterpret_cast<TVMFFISafeCallType>(fa4_tile_cumsum_),
+    grid_kernel::invoke(reinterpret_cast<grid_kernel::Entry>(fa4_tile_cumsum_),
         cumsum_view.view(), nullptr, cu_query_view.view(), nullptr, nullptr, nullptr);
-    tvm::ffi::Function::InvokeExternC(
-        nullptr, reinterpret_cast<TVMFFISafeCallType>(fa4_kernel), query_view.view(),
+    grid_kernel::invoke(reinterpret_cast<grid_kernel::Entry>(fa4_kernel), query_view.view(),
         key_view.view(), value_view.view(), output_view.view(), nullptr, scale,
         cu_query_view.view(), cu_key_view.view(), nullptr, nullptr, nullptr, nullptr,
         nullptr, nullptr, nullptr, aux_data, cumsum_view.view(),
         /*cu_total_splits_m_blocks=*/nullptr, tensormap_view.view());
     return;
   }
-  tvm::ffi::Function::InvokeExternC(
-      nullptr, reinterpret_cast<TVMFFISafeCallType>(fa4_kernel), query_view.view(),
+  grid_kernel::invoke(reinterpret_cast<grid_kernel::Entry>(fa4_kernel), query_view.view(),
       key_view.view(), value_view.view(), output_view.view(), nullptr, scale,
       cu_query_view.view(), cu_key_view.view(), nullptr, nullptr, nullptr, nullptr,
       nullptr, nullptr, nullptr, aux_data, /*cu_total_m_blocks=*/nullptr,
@@ -979,8 +972,7 @@ void QwenQsaAttentionDecode::store_graph_kv(
   DlView value_cache_view(value_cache_rows);
   DlView position_view(storage_position);
   TvmStreamScope stream(device_);
-  tvm::ffi::Function::InvokeExternC(
-      nullptr, reinterpret_cast<TVMFFISafeCallType>(store_kv_), key_view.view(),
+  grid_kernel::invoke(reinterpret_cast<grid_kernel::Entry>(store_kv_), key_view.view(),
       value_view.view(), key_cache_view.view(), value_cache_view.view(),
       // store_cache: size_limit, reserved_skip_index (the warp split is the
       // module's kNumThreads template argument).

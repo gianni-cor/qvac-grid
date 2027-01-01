@@ -1,6 +1,7 @@
+#include "qvac_grid/kernels/kernel_abi.h"
 #include "qvac_grid/kernels/dispatcher_names.h"
 #include "qvac_grid/kernels/topk_ops.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 #include <c10/cuda/CUDAGuard.h>
 #include <ATen/core/dispatch/Dispatcher.h>
 #include <algorithm>
@@ -9,8 +10,8 @@
 #ifdef QVAC_GRID_NATIVE_MOE_CUDA
 #include "native_shapes.h"
 extern "C" {
-std::remove_pointer_t<TVMFFISafeCallType> __tvm_ffi_grid_ordered_kpool;
-std::remove_pointer_t<TVMFFISafeCallType> __tvm_ffi_grid_ordered_kpool_ragged;
+std::remove_pointer_t<grid_kernel::Entry> QVAC_GRID_ENTRY(grid_ordered_kpool);
+std::remove_pointer_t<grid_kernel::Entry> QVAC_GRID_ENTRY(grid_ordered_kpool_ragged);
 }
 #endif
 namespace qvac_grid {
@@ -34,12 +35,12 @@ std::unique_ptr<AotLibrary> load_topk_v2_module(const AotKernelPackage& package,
   // schedulable. The packaged module was built for the values its record
   // names; a device that reports others is rejected.
   const auto& artifact =
-      unique_artifact(package, "sgl_kernel_jit_dpsk_v4_topk_v2_true", "tvm_ffi_safe_call");
+      unique_artifact(package, "sgl_kernel_jit_dpsk_v4_topk_v2_true", QVAC_GRID_CALL_ABI);
   const auto& probe_artifact =
-      unique_artifact(package, "sgl_kernel_jit_occupancy_cluster_probe", "tvm_ffi_safe_call");
-  const std::unique_ptr<AotLibrary> probe = package.load_tvm_ffi(probe_artifact);
-  const auto probe_fn = reinterpret_cast<TVMFFISafeCallType>(
-      probe->symbol("__tvm_ffi_get_max_active_clusters"));
+      unique_artifact(package, "sgl_kernel_jit_occupancy_cluster_probe", QVAC_GRID_CALL_ABI);
+  const std::unique_ptr<AotLibrary> probe = package.load_kernel_module(probe_artifact);
+  const auto probe_fn = reinterpret_cast<grid_kernel::Entry>(
+      probe->symbol(QVAC_GRID_SYMBOL "get_max_active_clusters"));
   c10::cuda::CUDAGuard guard(static_cast<c10::DeviceIndex>(device_index));
   for (const auto& [selector, cluster_size, occupancy] :
        {std::tuple{"max_active_clusters_c8_occ2", 8, 2},
@@ -49,8 +50,7 @@ std::unique_ptr<AotLibrary> load_topk_v2_module(const AotKernelPackage& package,
       throw std::runtime_error("kernel package record " + artifact.file +
                                " does not name the selector " + selector +
                                " its -DSGL_TOPK_V2_MAX_* build flag was derived from");
-    const tvm::ffi::Any clusters = tvm::ffi::Function::InvokeExternC(
-        nullptr, probe_fn, static_cast<std::int64_t>(cluster_size),
+    const grid_kernel::Value clusters = grid_kernel::invoke(probe_fn, static_cast<std::int64_t>(cluster_size),
         static_cast<std::int64_t>(occupancy));
     const std::int64_t device_value = clusters.cast<std::int64_t>();
     if (std::to_string(device_value) != recorded->second)
@@ -60,7 +60,7 @@ std::unique_ptr<AotLibrary> load_topk_v2_module(const AotKernelPackage& package,
           " reports " + std::to_string(device_value) +
           " (cudaOccupancyMaxActiveClusters); no packaged module covers this device");
   }
-  return package.load_tvm_ffi(artifact);
+  return package.load_kernel_module(artifact);
 }
 
 at::Tensor TopkV2Ops::plan(const at::Tensor& lengths, at::Tensor output) {
@@ -72,7 +72,7 @@ at::Tensor TopkV2Ops::plan(const at::Tensor& lengths, at::Tensor output) {
       output.sizes() != at::IntArrayRef({lengths.size(0) + 1, 2}) || !output.is_contiguous())
     throw std::invalid_argument("top-k plan output must be contiguous int32 [rows+1,2] on the length device");
   if (!library_) library_ = load_topk_v2_module(package_, device_index_);
-  tvm_ffi_call(reinterpret_cast<TVMFFISafeCallType>(library_->symbol("__tvm_ffi_topk_plan")),
+  kernel_call(reinterpret_cast<grid_kernel::Entry>(library_->symbol(QVAC_GRID_SYMBOL "topk_plan")),
       lengths.device(), lengths, output, std::int32_t{-1});
   return output;
 }
@@ -133,7 +133,7 @@ at::Tensor TopkV2Ops::transform_paged_v2(const at::Tensor& scores, const at::Ten
   if (!library_) library_ = load_topk_v2_module(package_, device_index_);
   auto out = at::empty({rows, topk}, lengths.options());
   if (rows)
-    tvm_ffi_call(reinterpret_cast<TVMFFISafeCallType>(library_->symbol("__tvm_ffi_topk_transform_paged")),
+    kernel_call(reinterpret_cast<grid_kernel::Entry>(library_->symbol(QVAC_GRID_SYMBOL "topk_transform_paged")),
         scores.device(), scores, lengths, pages, out, static_cast<std::uint32_t>(page_size), plan, nullptr);
   return out;
 }
@@ -147,25 +147,25 @@ void TopkV2Ops::transform_kpool(const at::Tensor& scores,
     throw std::invalid_argument("DSA top-k v2 scores must match the AOT device");
   if (!library_) library_ = load_topk_v2_module(package_, device_index_);
   const auto optional = [](const at::Tensor& t) {
-    return t.defined() ? tvm::ffi::Optional<tvm::ffi::Tensor>(tvm_bridge::owning_tensor(t))
-                       : tvm::ffi::Optional<tvm::ffi::Tensor>();
+    return t.defined() ? grid_kernel::Optional<grid_kernel::Tensor>(tensor_bridge::owning_tensor(t))
+                       : grid_kernel::Optional<grid_kernel::Tensor>();
   };
-  const auto fn = [&](const char* symbol) -> TVMFFISafeCallType {
+  const auto fn = [&](const char* symbol) -> grid_kernel::Entry {
 #ifdef QVAC_GRID_NATIVE_MOE_CUDA
     // The ordered selector uses a 20-bit logical pool index.
     const auto* policy = native_shapes::pool(pool_size);
     if (policy && pool_size > 0 && out.size(1) / pool_size == policy->ordered_pools &&
         scores.size(1) <= policy->ordered_max_columns)
-      return plan.defined() ? __tvm_ffi_grid_ordered_kpool : __tvm_ffi_grid_ordered_kpool_ragged;
+      return plan.defined() ? QVAC_GRID_ENTRY(grid_ordered_kpool) : QVAC_GRID_ENTRY(grid_ordered_kpool_ragged);
 #endif
-    return reinterpret_cast<TVMFFISafeCallType>(library_->symbol(symbol));
+    return reinterpret_cast<grid_kernel::Entry>(library_->symbol(symbol));
   };
   if (plan.defined()) {
-    tvm_ffi_call(fn("__tvm_ffi_topk_transform_kpool"), scores.device(), scores,
+    kernel_call(fn(QVAC_GRID_SYMBOL "topk_transform_kpool"), scores.device(), scores,
         lengths, optional(token_seq_lens), optional(page_table), optional(offsets),
         out, std::int64_t{1}, pool_size, plan);
   } else {
-    tvm_ffi_call(fn("__tvm_ffi_topk_transform_kpool_ragged"), scores.device(), scores,
+    kernel_call(fn(QVAC_GRID_SYMBOL "topk_transform_kpool_ragged"), scores.device(), scores,
         lengths, optional(row_starts), optional(token_seq_lens), optional(page_table),
         optional(page_table_row_index), optional(offsets), out, std::int64_t{1}, pool_size);
   }

@@ -124,7 +124,7 @@ std::unique_ptr<AttentionBackend> DFlashExecutableModel::make_attention_backend(
     }
     // Load the planned module before graph capture; a package without it
     // refuses the draft here, naming the missing operation.
-    (void)options_.linear.kernels->tvm_function(
+    (void)options_.linear.kernels->kernel_function(
         window ? geometry.swa_module : geometry.module, "plan");
     context.bind(PagedAttentionBackendParameters{*options_.linear.kernels, std::move(geometry),
         &pool, layer_slots_});

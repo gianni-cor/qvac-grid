@@ -67,8 +67,8 @@ void dispatch_custom_allreduce(NcclGroup& group, const AotKernelPackage& package
           "custom_all_reduce_v2 table or the communicator/" + module + " modules; rebuild the "
           "package, or pass --disable-custom-all-reduce to reduce with NCCL");
     const CustomAllReduceV2Kernels car_kernels{
-        reinterpret_cast<void*>(kernels.tvm_function("communicator", "register_communicator")),
-        reinterpret_cast<void*>(kernels.tvm_function(module, "all_reduce"))};
+        reinterpret_cast<void*>(kernels.kernel_function("communicator", "register_communicator")),
+        reinterpret_cast<void*>(kernels.kernel_function(module, "all_reduce"))};
     {
       // The group owns the custom all-reduce, which reaches it for its handle
       // exchanges (a raw pointer: the group outlives it). Its workspace is the

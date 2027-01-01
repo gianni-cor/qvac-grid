@@ -1,6 +1,6 @@
 #include "qvac_grid/layers/linear/modelopt_fp8_linear.h"
 
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 
 #include <ATen/cuda/CUDAContext.h>
 #include <c10/cuda/CUDAStream.h>
@@ -141,7 +141,7 @@ void ModelOptFp8Linear::initialize(at::Tensor weight, const at::Tensor& weight_s
   // scale, a 0-dim fp32 CUDA tensor, so the product is fp16) and quantize with
   // the max scale through the JIT per_tensor_quant_fp8<is_static=true, fp16_t>.
   const at::Tensor max_scale = weight_scale.max();
-  const auto requant = kernels_.tvm_function("per_tensor_quant_fp8_true_fp16_t",
+  const auto requant = kernels_.kernel_function("per_tensor_quant_fp8_true_fp16_t",
                                              "per_tensor_quant_fp8");
   std::int64_t start = 0;
   for (std::size_t index = 0; index < weights.size(); ++index) {
@@ -149,7 +149,7 @@ void ModelOptFp8Linear::initialize(at::Tensor weight, const at::Tensor& weight_s
     at::Tensor rows = weight.narrow(0, start, width);
     const at::Tensor dequantized = rows.to(at::kHalf) * weight_scale[index];
     at::Tensor requantized = at::empty_like(dequantized, dequantized.options().dtype(at::kFloat8_e4m3fn));
-    tvm_ffi_call(requant, device_, dequantized.view(-1), requantized.view(-1),
+    kernel_call(requant, device_, dequantized.view(-1), requantized.view(-1),
                  max_scale.view(-1));
     rows.copy_(requantized);
     start += width;
@@ -227,7 +227,7 @@ at::Tensor ModelOptFp8Linear::bmm(const at::Tensor& quantized) const {
       // its own per-thread, per-device cuBLASLt handle.
       at::Tensor buffer = at::empty({100 * 64}, at::TensorOptions().dtype(at::kByte));
       const std::int64_t count =
-          tvm_ffi_call(kernels_.tvm_function("gemm", "bmm_fp8_get_algos"), device_, a, b,
+          kernel_call(kernels_.kernel_function("gemm", "bmm_fp8_get_algos"), device_, a, b,
                        out, a_scale, b_scale, workspace, buffer)
               .cast<std::int64_t>();
       found = algos_.emplace(m, std::make_pair(buffer, count)).first;
@@ -235,10 +235,10 @@ at::Tensor ModelOptFp8Linear::bmm(const at::Tensor& quantized) const {
     algos = found->second;
   }
   if (tactic >= 0 && tactic < algos.second) {
-    tvm_ffi_call(kernels_.tvm_function("gemm", "bmm_fp8_run_with_algo"), device_, a, b,
+    kernel_call(kernels_.kernel_function("gemm", "bmm_fp8_run_with_algo"), device_, a, b,
                  out, a_scale, b_scale, workspace, algos.first, tactic);
   } else {
-    tvm_ffi_call(kernels_.tvm_function("gemm", "bmm_fp8"), device_, a, b, out, a_scale,
+    kernel_call(kernels_.kernel_function("gemm", "bmm_fp8"), device_, a, b, out, a_scale,
                  b_scale, workspace);
   }
   return out.view({m, out_features_});
@@ -252,7 +252,7 @@ at::Tensor ModelOptFp8Linear::forward(const at::Tensor& x) const {
   const std::int64_t m = x.size(0);
   if (m == 1 && !gemv_module_.empty()) {
     at::Tensor out = at::empty({1, out_features_}, x.options());
-    tvm_ffi_call(kernels_.tvm_function(gemv_module_, "run"), device_, quantized, weight_,
+    kernel_call(kernels_.kernel_function(gemv_module_, "run"), device_, quantized, weight_,
                  alpha_, out);
     return out;
   }
@@ -261,7 +261,7 @@ at::Tensor ModelOptFp8Linear::forward(const at::Tensor& x) const {
     // run_quantized(quantized, weight [K, N] = the [N, K] storage transposed,
     // output_scale = alpha as 0-dim).
     at::Tensor out = at::empty({m, out_features_}, x.options());
-    tvm_ffi_call(kernels_.tvm_function("kda_sm120_fp8_skinny_gemm", "run_quantized"),
+    kernel_call(kernels_.kernel_function("kda_sm120_fp8_skinny_gemm", "run_quantized"),
                  device_, quantized, weight_.t(), alpha_.reshape({}), out);
     return out;
   }

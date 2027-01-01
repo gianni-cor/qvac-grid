@@ -4,7 +4,7 @@
 #include "qvac_grid/kernels/native_cuda.h"
 #include "qvac_grid/layers/norm/gemma_rms_norm.h"
 
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 
 #include <ATen/cuda/CUDAContext.h>
 
@@ -17,7 +17,7 @@ namespace {
 // flashinfer.norm's compile-cache key for gemma_(fused_add_)rmsnorm on a
 // contiguous BF16 [M, H] input: weight_bias 1.0, PDL on devices that
 // support it (SM 9.0 and newer), the device's SM.
-TVMFFISafeCallType norm_function(const PackageKernels& kernels, const std::string& kind,
+grid_kernel::Entry norm_function(const PackageKernels& kernels, const std::string& kind,
                                  std::int64_t hidden, const at::Device& device) {
 #ifdef QVAC_GRID_NATIVE_CUDA
   // This BF16 width range uses a 64-thread reduction in FlashInfer.
@@ -89,7 +89,7 @@ at::Tensor GemmaRmsNorm::forward(const at::Tensor& x) const {
     return out;
   }
 #endif
-  tvm_ffi_call(rmsnorm_, x.device(), x, weight_, out, static_cast<std::int64_t>(x.size(0)),
+  kernel_call(rmsnorm_, x.device(), x, weight_, out, static_cast<std::int64_t>(x.size(0)),
                eps_);
   return out;
 }
@@ -111,7 +111,7 @@ void GemmaRmsNorm::forward_residual(at::Tensor& x, at::Tensor& residual) const {
     return;
   }
 #endif
-  tvm_ffi_call(fused_add_rmsnorm_, x.device(), x, residual, weight_,
+  kernel_call(fused_add_rmsnorm_, x.device(), x, residual, weight_,
                static_cast<std::int64_t>(x.size(0)), eps_);
 }
 

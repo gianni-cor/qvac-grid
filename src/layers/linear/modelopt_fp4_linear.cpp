@@ -2,7 +2,7 @@
 
 #include <ATen/cuda/CUDAContext.h>
 
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 #include "qvac_grid/entrypoints/http_json.h"
 
 #include <algorithm>
@@ -77,10 +77,10 @@ Nvfp4Activation FlashinferNvfp4Quantizer::operator()(const at::Tensor& x,
     const auto blocks = std::min((units + block_unit_ - 1) / block_unit_,
                                  num_sms_ * blocks_per_sm_);
     if (linear)
-      tvm_ffi_call(function_, device_, x, values, scales.view({-1}), m, units, blocks,
+      kernel_call(function_, device_, x, values, scales.view({-1}), m, units, blocks,
                    global_scale.reshape({1}));
     else
-      tvm_ffi_call(function_, device_, x, values, scales.view({-1}), m, padded_m, blocks,
+      kernel_call(function_, device_, x, values, scales.view({-1}), m, padded_m, blocks,
                    global_scale.reshape({1}), x.select(0, 0));
   }
   return {values, scales};
@@ -190,7 +190,7 @@ Nvfp4Activation ModelOptFp4Linear::quantize(const at::Tensor& x) const {
   const std::int64_t scale_cols = round_up(k / 16, 4);
   at::Tensor values = at::empty({m, k / 2}, x.options().dtype(at::kByte));
   at::Tensor scales = at::empty({round_up(m, 128) * scale_cols}, x.options().dtype(at::kByte));
-  tvm_ffi_call(kernels_.tvm_function("fp4_quantization_120f", "fp4_quantize"), device_,
+  kernel_call(kernels_.kernel_function("fp4_quantization_120f", "fp4_quantize"), device_,
                x, input_scale_inv_, values, scales, std::int64_t{16}, false, true, false,
                false, true, kNvfp4StandardRecipe);
   return {values, scales.view({-1, scale_cols})};
@@ -222,7 +222,7 @@ at::Tensor ModelOptFp4Linear::forward(const Nvfp4Activation& x) const {
     const auto sf_m = (m + 127) / 128, sf_n = (out_features_ + 127) / 128;
     const auto sf_k = (in_features_ / 16 + 3) / 4;
     auto launch_out = gemm.swap_ab ? out.as_strided(out.sizes(), {1, m}) : out;
-    tvm_ffi_call(gemm.function, device_, gemm.swap_ab ? weight_ : x.values,
+    kernel_call(gemm.function, device_, gemm.swap_ab ? weight_ : x.values,
                  gemm.swap_ab ? x.values : weight_, launch_out,
                  gemm.swap_ab ? sf_n : sf_m, gemm.swap_ab ? sf_m : sf_n, sf_k,
                  gemm.swap_ab ? weight_scale_.data_ptr() : x.scales.data_ptr(),
@@ -235,7 +235,7 @@ at::Tensor ModelOptFp4Linear::forward(const Nvfp4Activation& x) const {
       // weight, output, sf_m, sf_n, sf_k, input_sf.data_ptr(),
       // weight_sf.T.data_ptr() = the swizzled weight scales, alpha[1]).
       const auto ceil_div = [](std::int64_t a, std::int64_t b) { return (a + b - 1) / b; };
-      tvm_ffi_call(kda->second, device_, x.values, weight_, out,
+      kernel_call(kda->second, device_, x.values, weight_, out,
                    ceil_div(m, 128), ceil_div(out_features_, 128),
                    ceil_div(in_features_ / 16, 4), x.scales.data_ptr(),
                    weight_scale_.data_ptr(), alpha_.reshape({1}));
@@ -247,7 +247,7 @@ at::Tensor ModelOptFp4Linear::forward(const Nvfp4Activation& x) const {
   // The CUTLASS FP4 GEMM: fp4_gemm(a, b.T, a_descale, b_descale.T, alpha, out,
   // workspace, tactic) with b = weight.T, i.e. the [N, K/2] weight and its
   // [N_pad, K/16] swizzled scales.
-  tvm_ffi_call(kernels_.tvm_function("fp4_gemm_cutlass_sm120", "fp4_gemm"), device_,
+  kernel_call(kernels_.kernel_function("fp4_gemm_cutlass_sm120", "fp4_gemm"), device_,
                x.values, weight_, x.scales, weight_scale_, alpha_, out,
                flashinfer_mm_fp4_workspace(device_), tactic);
   return out;
@@ -282,7 +282,7 @@ Nvfp4Activation silu_and_mul_nvfp4_quantize(const PackageKernels& kernels,
     if (!entry.defined()) entry = at::full({1}, m, gate_up.options().dtype(at::kInt));
     return entry;
   }();
-  tvm_ffi_call(kernels.tvm_function("fp4_quantization_120f",
+  kernel_call(kernels.kernel_function("fp4_quantization_120f",
                                     "silu_and_mul_scaled_nvfp4_experts_quantize"),
                gate_up.device(), OwnedTensor{values}, OwnedTensor{scales},
                OwnedTensor{gate_up}, OwnedTensor{global_scale.reshape({1}).contiguous()},

@@ -1,6 +1,6 @@
 #include "qvac_grid/layers/moe/moe_gate.h"
 #include "qvac_grid/layers/linear/bf16_gemm.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 #include <ATen/cuda/CUDAContextLight.h>
 #include <cublas_v2.h>
 #include <dlfcn.h>
@@ -35,7 +35,7 @@ MoEGate::MoEGate(ModelWeights& weights, const std::string& prefix,
       if (experts % d == 0) { split = d; if (experts/d <= sms) break; }
     const auto name = "sgl_kernel_jit_tiny_n_gemm_" + std::to_string(experts) + "_" +
         std::to_string(hidden) + "_16_" + std::to_string(split) + "_fp32_t_true_bf16_t";
-    tiny_ = kernels.tvm_function(name, "run");
+    tiny_ = kernels.kernel_function(name, "run");
   } else if (dtype == at::kBFloat16 && major >= 9 && experts >= hidden) {
     throw std::invalid_argument("MoEGate: tiny-K package binding is not installed");
   }
@@ -56,7 +56,7 @@ at::Tensor MoEGate::forward(const at::Tensor& x) const {
   auto output = at::empty({x.size(0), weight.size(0)}, x.options().dtype(at::kFloat));
   if (!x.size(0)) return output;
   if (tiny_ && x.size(0) <= 16) {
-    tvm_ffi_call(tiny_, x.device(), x, weight, output);
+    kernel_call(tiny_, x.device(), x, weight, output);
     return output;
   }
   using Gemm = cublasStatus_t (*)(cublasHandle_t, cublasOperation_t, cublasOperation_t,

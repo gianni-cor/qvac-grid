@@ -270,7 +270,7 @@ int check_column_gather(const std::shared_ptr<NcclGroup>& group, const PackageKe
   const int device = group->devices().front();
   constexpr std::int64_t topk = 8;
   if (width % 512) throw std::runtime_error("column gather check needs a width of 512-element FP8 scale rows");
-  void* kernel = reinterpret_cast<void*>(kernels.tvm_function(module_of(kernels, "dp_column_gather", 0), "column_gather"));
+  void* kernel = reinterpret_cast<void*>(kernels.kernel_function(module_of(kernels, "dp_column_gather", 0), "column_gather"));
   struct Layout {
     const char* name;
     std::int64_t values, scales;  // elements per row
@@ -407,8 +407,8 @@ int check_sparse_return(const std::shared_ptr<NcclGroup>& group, const PackageKe
   const auto options = at::TensorOptions().device(at::kCUDA, device).dtype(at::kBFloat16);
   constexpr std::int64_t topk = 8, experts_per_rank = 4;
   const auto sparse_module = module_of(kernels, "dp_sparse_reduce_scatter", world);
-  void* sparse = reinterpret_cast<void*>(kernels.tvm_function(sparse_module, "sparse_reduce_scatter"));
-  void* stage_fn = reinterpret_cast<void*>(kernels.tvm_function(module_of(kernels, "dp_reduce_scatter", world), "stage"));
+  void* sparse = reinterpret_cast<void*>(kernels.kernel_function(sparse_module, "sparse_reduce_scatter"));
+  void* stage_fn = reinterpret_cast<void*>(kernels.kernel_function(module_of(kernels, "dp_reduce_scatter", world), "stage"));
   const auto mixed = [&](std::int64_t rows, int seed) {
     auto generator = at::make_generator<at::CPUGeneratorImpl>(5000 * seed + rank);
     const auto cpu = at::TensorOptions().dtype(at::kFloat);

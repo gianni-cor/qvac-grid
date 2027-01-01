@@ -1,5 +1,5 @@
 #include "qvac_grid/kernels/package_kernels.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 #include <c10/cuda/CUDAGuard.h>
 #include <c10/cuda/CUDAStream.h>
 #include <cuda_runtime.h>
@@ -20,7 +20,7 @@ int main(int argc,char** argv) {
     auto check=[](cudaError_t e){if(e!=cudaSuccess)throw std::runtime_error(cudaGetErrorString(e));};
     check(cudaStreamBeginCapture(stream.stream(),cudaStreamCaptureModeThreadLocal));
     bool rejected=false;
-    try { (void)kernels.tvm_function("sampling","top_k_renorm_probs"); }
+    try { (void)kernels.kernel_function("sampling","top_k_renorm_probs"); }
     catch(const std::runtime_error& e) { rejected=std::string(e.what()).find("cannot be compiled during CUDA")!=std::string::npos; }
     cudaGraph_t empty=nullptr;
     check(cudaStreamEndCapture(stream.stream(),&empty));
@@ -37,7 +37,7 @@ int main(int argc,char** argv) {
     auto topk=at::full({1},2,options.dtype(at::kInt));
     auto states=at::zeros({1024*1024},options.dtype(at::kByte));
     auto forward=[&]{
-      qvac_grid::tvm_ffi_call(kernels.tvm_function("sampling","top_k_renorm_probs"),
+      qvac_grid::kernel_call(kernels.kernel_function("sampling","top_k_renorm_probs"),
           at::Device(at::kCUDA,0),probs,output,qvac_grid::OwnedTensor{topk},std::int64_t{0},
           /*is_deterministic=*/false,states);
     };

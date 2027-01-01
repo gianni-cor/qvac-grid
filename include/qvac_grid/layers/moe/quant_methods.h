@@ -54,7 +54,7 @@ class ModelOptNvFp4TrtllmMoEMethod final : public FusedMoEMethodBase {
   TopKOutputFormat routing_ = TopKOutputFormat::Bypassed;
   const PackageKernels* kernels_ = nullptr;
   std::unique_ptr<FlashinferNvfp4Quantizer> quantize_;
-  TVMFFISafeCallType function_ = nullptr;
+  grid_kernel::Entry function_ = nullptr;
   std::unique_ptr<TrtllmMoEFinalize> finalize_;
   at::Tensor input_scale_inv_, g1_alpha_, g1_scale_c_, g2_alpha_, clamp_;
   // GEMM1 input scale a1 (max over this rank's experts) and the gate/up weight

@@ -1,5 +1,5 @@
 #include "qvac_grid/sampling/renorm.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 namespace qvac_grid {
 at::Tensor sampling_top_k_renorm(const PackageKernels& kernels, const at::Tensor& probs,
                                const at::Tensor& ks, bool deterministic) {
@@ -11,7 +11,7 @@ at::Tensor sampling_top_k_renorm(const PackageKernels& kernels, const at::Tensor
 #else
   auto out = at::empty_like(probs);
   auto states = at::zeros({1024 * 1024}, probs.options().dtype(at::kByte));
-  tvm_ffi_call(kernels.tvm_function("sampling", "top_k_renorm_probs"), probs.device(),
+  kernel_call(kernels.kernel_function("sampling", "top_k_renorm_probs"), probs.device(),
                probs, out, OwnedTensor{ks}, std::int64_t{0}, deterministic, states);
   return out;
 #endif
@@ -35,7 +35,7 @@ at::Tensor sampling_top_p_renorm(const PackageKernels& kernels, const at::Tensor
                     align256(4 * 2048 * rows) + 2 * align256(4 * buf * rows);
   auto workspace = at::empty({size}, probs.options().dtype(at::kByte));
   auto out = at::empty_like(probs);
-  tvm_ffi_call(kernels.tvm_function("sampling", "top_p_renorm_probs"), probs.device(),
+  kernel_call(kernels.kernel_function("sampling", "top_p_renorm_probs"), probs.device(),
                probs, out, OwnedTensor{ps}, 0.0, deterministic, workspace);
   return out;
 #endif

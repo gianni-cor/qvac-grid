@@ -1,23 +1,17 @@
 #pragma once
 
-// Small LibTorch <-> TVM-FFI adapters shared by the FlashInfer AOT modules the
-// runtime loads at serving time. No Python is involved: the modules are plain
-// shared objects exporting TVM-FFI safe-call symbols.
-
+// Shared storage, dtype and CUDA stream handling for packaged operators.
+#include "qvac_grid/kernels/kernel_entry.h"
 #include <ATen/ATen.h>
 #include <ATen/DLConvertor.h>
 #include <c10/cuda/CUDAStream.h>
 #include <cuda_runtime_api.h>
-#include <dlpack/dlpack.h>
-#include <tvm/ffi/container/tensor.h>
-#include <tvm/ffi/extra/c_env_api.h>
-#include <tvm/ffi/function.h>
 
 #include <stdexcept>
 #include <string>
 #include <vector>
 
-namespace qvac_grid::tvm_bridge {
+namespace qvac_grid::tensor_bridge {
 
 inline DLDataType dl_dtype(at::ScalarType type) {
   switch (type) {
@@ -46,7 +40,7 @@ inline DLDataType dl_dtype(at::ScalarType type) {
     case at::kFloat8_e4m3fn:
       return {kDLFloat8_e4m3fn, 8, 1};
     default:
-      throw std::invalid_argument("unsupported TVM-FFI dtype for LibTorch tensor");
+      throw std::invalid_argument("unsupported kernel dtype for LibTorch tensor");
   }
 }
 
@@ -69,6 +63,7 @@ inline at::ScalarType torch_dtype(DLDataType type) {
   throw std::invalid_argument("unsupported DLPack dtype for LibTorch allocation");
 }
 
+#ifndef QVAC_GRID_NATIVE_PACKAGES
 struct TorchManagedTensor {
   DLManagedTensorVersioned managed{};
   at::Tensor tensor;
@@ -130,63 +125,72 @@ inline int allocate_torch_managed_tensor(
   }
 }
 
+#endif
 // Non-owning DLTensor view over a LibTorch tensor that stays alive for the
 // duration of one call.
 struct DlView {
-  std::vector<std::int64_t> shape;
-  std::vector<std::int64_t> strides;
   DLTensor tensor{};
 
   explicit DlView(const at::Tensor& value) {
-    shape.assign(value.sizes().begin(), value.sizes().end());
-    strides.assign(value.strides().begin(), value.strides().end());
     tensor.data = value.data_ptr();
     tensor.device = {
         value.is_cuda() ? kDLCUDA : kDLCPU,
         static_cast<std::int32_t>(value.is_cuda() ? value.get_device() : 0)};
     tensor.ndim = static_cast<std::int32_t>(value.dim());
     tensor.dtype = dl_dtype(value.scalar_type());
-    tensor.shape = shape.data();
-    tensor.strides = strides.data();
+    tensor.shape = const_cast<int64_t*>(value.sizes().data());
+    tensor.strides = const_cast<int64_t*>(value.strides().data());
     tensor.byte_offset = 0;
   }
 
-  [[nodiscard]] tvm::ffi::TensorView view() const {
-    return tvm::ffi::TensorView(&tensor);
+  [[nodiscard]] grid_kernel::TensorView view() const {
+    return grid_kernel::TensorView(&tensor);
   }
 };
 
-// Owning TVM-FFI tensor that keeps the LibTorch storage alive through DLPack.
-inline tvm::ffi::Tensor owning_tensor(const at::Tensor& value) {
-  return tvm::ffi::Tensor::FromDLPack(at::toDLPack(value));
+// Owning kernel tensor that keeps the LibTorch storage alive through DLPack.
+inline grid_kernel::Tensor owning_tensor(const at::Tensor& value) {
+  return grid_kernel::Tensor::FromDLPack(at::toDLPack(value));
 }
 
-// Publishes LibTorch's current CUDA stream to the TVM-FFI environment for the
-// duration of one AOT call, as the FlashInfer modules read it from there.
+// Bind the caller's CUDA stream and allocator for the duration of one launch.
 class StreamScope final {
  public:
   explicit StreamScope(const at::Device& device) : device_(device.index()) {
     if (cudaGetDevice(&previous_device_) != cudaSuccess ||
         cudaSetDevice(device_) != cudaSuccess) {
-      throw std::runtime_error("CUDA device selection failed for TVM-FFI call");
+      throw std::runtime_error("CUDA device selection failed for kernel call");
     }
     current_ = c10::cuda::getCurrentCUDAStream(device_).stream();
-    if (TVMFFIEnvSetStream(kDLCUDA, device_, current_, &previous_) != 0) {
+    if (grid_kernel::set_stream(kDLCUDA, device_, current_, &previous_) != 0) {
       cudaSetDevice(previous_device_);
-      throw std::runtime_error("TVMFFIEnvSetStream failed for TVM-FFI call");
+      throw std::runtime_error("grid_kernel::set_stream failed for kernel call");
     }
+#ifdef QVAC_GRID_NATIVE_PACKAGES
+    previous_allocator_ = grid_kernel::current.allocate;
+    grid_kernel::current.allocate = [](grid_kernel::ShapeView shape, DLDataType dtype, DLDevice device) {
+      auto target = device.device_type == kDLCUDA ? at::Device(at::kCUDA, device.device_id)
+                                                  : at::Device(at::kCPU);
+      return owning_tensor(at::empty(at::IntArrayRef(shape.data(), shape.size()),
+                           at::TensorOptions().device(target).dtype(torch_dtype(dtype))));
+    };
+#else
     if (TVMFFIEnvSetDLPackManagedTensorAllocator(
             &allocate_torch_managed_tensor, 0, &previous_allocator_) != 0) {
-      TVMFFIEnvSetStream(kDLCUDA, device_, previous_, nullptr);
+      grid_kernel::set_stream(kDLCUDA, device_, previous_, nullptr);
       cudaSetDevice(previous_device_);
       throw std::runtime_error(
           "TVMFFIEnvSetDLPackManagedTensorAllocator failed");
     }
+#endif
   }
   ~StreamScope() {
-    TVMFFIEnvSetDLPackManagedTensorAllocator(
-        previous_allocator_, 0, nullptr);
-    TVMFFIEnvSetStream(kDLCUDA, device_, previous_, nullptr);
+#ifdef QVAC_GRID_NATIVE_PACKAGES
+    grid_kernel::current.allocate = previous_allocator_;
+#else
+    TVMFFIEnvSetDLPackManagedTensorAllocator(previous_allocator_, 0, nullptr);
+#endif
+    grid_kernel::set_stream(kDLCUDA, device_, previous_, nullptr);
     cudaSetDevice(previous_device_);
   }
   StreamScope(const StreamScope&) = delete;
@@ -195,9 +199,13 @@ class StreamScope final {
  private:
   std::int32_t device_;
   int previous_device_{};
-  TVMFFIStreamHandle current_{nullptr};
-  TVMFFIStreamHandle previous_{nullptr};
+  grid_kernel::Stream current_{nullptr};
+  grid_kernel::Stream previous_{nullptr};
+#ifdef QVAC_GRID_NATIVE_PACKAGES
+  decltype(grid_kernel::Context::allocate) previous_allocator_{};
+#else
   DLPackManagedTensorAllocator previous_allocator_{nullptr};
+#endif
 };
 
-}  // namespace qvac_grid::tvm_bridge
+}  // namespace qvac_grid::tensor_bridge

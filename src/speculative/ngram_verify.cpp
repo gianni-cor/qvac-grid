@@ -2,7 +2,7 @@
 
 #include "qvac_grid/utils/host_tensor.h"
 #include "qvac_grid/kernels/package_kernels.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 
 #include <limits>
 
@@ -10,7 +10,7 @@ namespace qvac_grid {
 NgramVerifyBuffers::NgramVerifyBuffers(const PackageKernels& kernels,
     const at::Device& device, std::int64_t max_batch_size, std::int64_t width)
     : device_(device), max_batch_size_(max_batch_size), draft_token_num_(width),
-      reconstruct_(kernels.tvm_function("speculative_tree", "reconstruct_indices_from_tree_mask")) {
+      reconstruct_(kernels.kernel_function("speculative_tree", "reconstruct_indices_from_tree_mask")) {
   TORCH_CHECK(max_batch_size > 0 && width > 0 && width <= 1024 &&
       max_batch_size <= std::numeric_limits<std::int64_t>::max() / width / width,
       "NGRAM verify buffers require a positive batch limit and a draft width in 1..1024");
@@ -57,7 +57,7 @@ NgramVerifyInput NgramVerifyBuffers::prepare(const NgramCorpusResult& proposals,
   result.retrieve_index = retrieve_indexes_.narrow(0, 0, bs);
   result.retrieve_next_token = retrieve_next_token_.narrow(0, 0, bs);
   result.retrieve_next_sibling = retrieve_next_sibling_.narrow(0, 0, bs);
-  tvm_ffi_call(reconstruct_, device_, mask, seq_lens, result.positions,
+  kernel_call(reconstruct_, device_, mask, seq_lens, result.positions,
       result.retrieve_index, result.retrieve_next_token, result.retrieve_next_sibling,
       bs, width);
   std::vector<at::Tensor> full_masks;

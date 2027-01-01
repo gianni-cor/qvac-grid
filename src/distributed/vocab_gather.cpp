@@ -4,7 +4,7 @@
 #include "qvac_grid/distributed/symmetric_memory.h"
 #include "qvac_grid/distributed/symm_workspace.h"
 #if defined(QVAC_GRID_ENABLE_FLASHINFER_GDN_AOT)
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 #endif
 #include <torch/csrc/distributed/c10d/symm_mem/SymmetricMemory.hpp>
 #include <iostream>
@@ -34,7 +34,7 @@ class NVLinkVocabGather final : public VocabGather {
     slot_bytes_ = comm_->max_push_size();
     if (comm_->uses_shared_workspace()) {
       lease_ = comm_->request_workspace("vocab_gather", rows > 0);
-      register_ = reinterpret_cast<void*>(k.tvm_function("communicator", "register_communicator"));
+      register_ = reinterpret_cast<void*>(k.kernel_function("communicator", "register_communicator"));
       config_ = comm_->layout().config;
     }
     const auto type=dtype==at::kFloat?"float32":dtype==at::kBFloat16?"bfloat16":dtype==at::kHalf?"float16":"unsupported";
@@ -42,10 +42,10 @@ class NVLinkVocabGather final : public VocabGather {
       auto match=[&](const char* key,const std::string& val){auto i=record.selectors.find(key);return i!=record.selectors.end()&&i->second==val;};
       if(!match("dtype",type))continue;
       if(match("operation_family","nvlink_all_gather_push") && match("world_size",std::to_string(group_->world_size()))) {
-        if(push_)throw std::runtime_error("ambiguous NVLink push specialization");push_=reinterpret_cast<void*>(k.tvm_function(record.operation,"all_gather"));
+        if(push_)throw std::runtime_error("ambiguous NVLink push specialization");push_=reinterpret_cast<void*>(k.kernel_function(record.operation,"all_gather"));
       }
       if(match("operation_family","nvlink_all_gather_pull") && match("num_unroll","4")) {
-        if(pull_)throw std::runtime_error("ambiguous NVLink pull specialization");pull_=reinterpret_cast<void*>(k.tvm_function(record.operation,"all_gather"));
+        if(pull_)throw std::runtime_error("ambiguous NVLink pull specialization");pull_=reinterpret_cast<void*>(k.kernel_function(record.operation,"all_gather"));
       }
     }
     if(!push_ || (rows>0 && (lease_ || comm_->has_pull_plane()) && !pull_))throw std::runtime_error("package lacks pinned NVLink vocabulary-gather push/pull specialization for dtype/world size");
@@ -64,7 +64,7 @@ class NVLinkVocabGather final : public VocabGather {
       auto output=allocation_.tensor.narrow(0,0,group_->world_size()*x.size(0));
       if (lease_) {
 #if defined(QVAC_GRID_ENABLE_FLASHINFER_GDN_AOT)
-        (void)tvm_ffi_call(reinterpret_cast<TVMFFISafeCallType>(pull_), x.device(),
+        (void)kernel_call(reinterpret_cast<grid_kernel::Entry>(pull_), x.device(),
             communicator(), OwnedTensor{x}, OwnedTensor{output}, nullptr,
             multicast_output_, std::int64_t{0});
 #else
@@ -90,7 +90,7 @@ class NVLinkVocabGather final : public VocabGather {
     auto output=at::empty({group_->world_size()*x.size(0),x.size(1)},x.options());
     if (lease_) {
 #if defined(QVAC_GRID_ENABLE_FLASHINFER_GDN_AOT)
-      (void)tvm_ffi_call(reinterpret_cast<TVMFFISafeCallType>(push_), x.device(),
+      (void)kernel_call(reinterpret_cast<grid_kernel::Entry>(push_), x.device(),
           communicator(), OwnedTensor{x}, OwnedTensor{output}, nullptr);
 #else
       throw std::runtime_error("NVLink gather requires TVM FFI support");
@@ -98,7 +98,7 @@ class NVLinkVocabGather final : public VocabGather {
     } else comm_->all_gather_push(push_,x,output);
     return output;
   }
-  const tvm::ffi::ObjectRef& communicator() {
+  const grid_kernel::ObjectRef& communicator() {
     return lease_->workspace->communicator(register_, config_.num_push_blocks, config_.num_pull_blocks);
   }
   at::Tensor unstack(const at::Tensor& x) const {

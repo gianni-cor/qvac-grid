@@ -1,11 +1,11 @@
+#include "qvac_grid/kernels/kernel_entry.h"
 #include "qvac_grid/kernels/dispatcher_names.h"
 #include "qvac_grid/layers/moe/unquantized.h"
 #include "qvac_grid/layers/moe/trtllm_moe_common.h"
 #include "qvac_grid/model_executor/runtime_options.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 #include <ATen/core/dispatch/Dispatcher.h>
 #include <ATen/DLConvertor.h>
-#include <tvm/ffi/container/array.h>
 #include <c10/cuda/CUDAStream.h>
 #include <c10/cuda/CUDAGuard.h>
 #include <algorithm>
@@ -228,14 +228,14 @@ UnquantizedFusedMoEMethod::UnquantizedFusedMoEMethod(const PackageKernels& kerne
   if (trtllm_) {
     // FlashInfer's TRT-LLM-Gen MoE module (runtime-compiled recipe), the
     // same module the NVFP4 TRT-LLM method binds, resolved before capture.
-    trtllm_function_ = kernels.tvm_function("trtllm_fused_moe", "trtllm_bf16_moe");
+    trtllm_function_ = kernels.kernel_function("trtllm_fused_moe", "trtllm_bf16_moe");
     const auto& files = kernels.manifest().data_files();
     if (std::any_of(files.begin(), files.end(), [](const auto& f) { return f.name == "tuning"; }))
       trtllm_tuning_ = std::make_unique<AutotuneTable>(
         kernels.data("tuning"), std::vector<int>{static_cast<int>(device.index())});
     return;
   }
-  activation_ = kernels.tvm_function("sgl_kernel_jit_dpsk_v4_silu_and_mul_clamp_bf16_t_true", "run");
+  activation_ = kernels.kernel_function("sgl_kernel_jit_dpsk_v4_silu_and_mul_clamp_bf16_t_true", "run");
   for (const auto& record : kernels.manifest().artifacts())
     if (record.abi_kind == "c10_dispatcher" &&
         std::find(record.entrypoints.begin(),record.entrypoints.end(),QVAC_GRID_COMMON_OP("moe_sum_reduce")) != record.entrypoints.end())
@@ -382,10 +382,10 @@ StandardCombineInput UnquantizedFusedMoEMethod::run_trtllm(FusedMoE& layer,
                                           AutotuneTable::kTrtllmBf16MoeOp)
       : std::array<std::int64_t, 2>{-1, -1};
   const auto optional_tensor = [](const at::Tensor& t) {
-    return t.defined() ? tvm::ffi::Optional<tvm::ffi::Tensor>(tvm_bridge::owning_tensor(t))
-                       : tvm::ffi::Optional<tvm::ffi::Tensor>();
+    return t.defined() ? grid_kernel::Optional<grid_kernel::Tensor>(tensor_bridge::owning_tensor(t))
+                       : grid_kernel::Optional<grid_kernel::Tensor>();
   };
-  tvm::ffi::Any groups, topk_groups, scale;
+  grid_kernel::Value groups, topk_groups, scale;
   if (routing.num_expert_group) groups = *routing.num_expert_group;
   if (routing.topk_group) topk_groups = *routing.topk_group;
   if (c.routed_scaling_factor) scale = *c.routed_scaling_factor;
@@ -394,17 +394,17 @@ StandardCombineInput UnquantizedFusedMoEMethod::run_trtllm(FusedMoE& layer,
   const auto none = nullptr;
   // RoutingInputMode.FromLogits=0, WeightLayout.BlockMajorK=2,
   // ActivationType.Swiglu=3, norm_topk_prob default True.
-  auto result = tvm_ffi_call(trtllm_function_, x.device(), int64_t{0},
+  auto result = kernel_call(trtllm_function_, x.device(), int64_t{0},
       optional_tensor(logits), optional_tensor(bias), ids, weights, x,
       layer.w13_weight, layer.w2_weight, none, none, none, none, output,
       c.num_experts, routing.top_k, groups, topk_groups,
       c.intermediate_size_per_partition, int64_t{0}, c.num_local_experts, scale,
       c.routing_method_type, true, int64_t{2}, !defer, pdl,
-      tvm::ffi::Array<int64_t>{tactic[0], tactic[1]}, int64_t{3}, true, none,
-      tvm::ffi::Array<tvm::ffi::Tensor>{}, tvm::ffi::Array<tvm::ffi::Tensor>{}, false,
+      grid_kernel::Array<int64_t>{tactic[0], tactic[1]}, int64_t{3}, true, none,
+      grid_kernel::Array<grid_kernel::Tensor>{}, grid_kernel::Array<grid_kernel::Tensor>{}, false,
       /*workspace_buffer=*/none, /*query_workspace_size=*/false);
   if (!defer) return StandardCombineInput{output};
-  const auto values = result.cast<tvm::ffi::Array<tvm::ffi::Tensor>>();
+  const auto values = result.cast<grid_kernel::Array<grid_kernel::Tensor>>();
   if (values.size() < 3)
     throw std::runtime_error("TRT-LLM BF16 MoE: deferred finalize returned fewer than three tensors");
   DeferredFinalizeOutput deferred{at::fromDLPack(values[0].ToDLPack()),
@@ -446,7 +446,7 @@ StandardCombineInput UnquantizedFusedMoEMethod::run(FusedMoE& layer,
   invoke_fused_moe_kernel(kernels_,pdl_,x,layer.w13_weight,gate_up,
       weights,ids,sorted,expert_ids,count,false,c.top_k,1,up,swap_ab_,stream);
   auto intermediate = at::empty({valid,c.intermediate_size_per_partition},x.options());
-  tvm_ffi_call(activation_,device_,gate_up,intermediate,*c.swiglu_limit);
+  kernel_call(activation_,device_,gate_up,intermediate,*c.swiglu_limit);
   auto expert_output = at::empty({x.size(0),c.top_k,c.hidden_size},x.options());
   invoke_fused_moe_kernel(kernels_,pdl_,intermediate,layer.w2_weight,expert_output,
       weights,ids,sorted,expert_ids,count,true,1,1,down,swap_ab_,stream);

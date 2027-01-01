@@ -144,7 +144,7 @@ KernelManifest KernelManifest::from_json(std::string_view contents) {
           module.recipe_sha256.size() != 64 ||
           !std::all_of(module.recipe_sha256.begin(), module.recipe_sha256.end(),
                        [](unsigned char c) { return std::isxdigit(c); }) ||
-          (module.abi_kind != "tvm_ffi_safe_call" && module.abi_kind != "cuda_driver"))
+          (module.abi_kind != (result.native_package() ? "native_cpp" : "tvm_ffi_safe_call") && module.abi_kind != "cuda_driver"))
         throw std::runtime_error("invalid or duplicate FlashInfer runtime recipe: " + module.operation);
       if (const auto selectors = item.find("selectors"); selectors != item.end())
         for (const auto& [key, value] : selectors->second.object())
@@ -291,7 +291,7 @@ KernelManifest::resolve_exact(const KernelSelection& selection) const {
     selectors.erase("tp_independent");
     auto requested = selection.selectors;
     requested.erase("tp_independent");
-    const bool same_operation = native_package() && artifact.abi_kind == "tvm_ffi_safe_call"
+    const bool same_operation = native_package() && artifact.abi_kind == "native_cpp"
         ? same_sgl_kernel_jit_module(artifact.operation, selection.operation)
         : artifact.operation == selection.operation;
     if (!same_operation ||
@@ -369,8 +369,9 @@ void KernelManifest::validate_production_abi() const {
     throw std::runtime_error(
         "Production AOT ABI validation requires manifest format-version-3");
   }
-  constexpr std::array<std::string_view, 6> supported_abis = {
-      "tvm_ffi_safe_call", "triton_cuda_driver", "deep_gemm_cuda_driver",
+  const std::string_view call_abi = native_package() ? "native_cpp" : "tvm_ffi_safe_call";
+  const std::array<std::string_view, 6> supported_abis = {
+      call_abi, "triton_cuda_driver", "deep_gemm_cuda_driver",
       "c10_dispatcher", "native_runtime_dependency", "native_cuda_driver"};
   for (const auto& artifact : artifacts_) {
     const bool supported = std::find(supported_abis.begin(),
@@ -390,15 +391,20 @@ void KernelManifest::validate_production_abi() const {
           "AOT primary symbol does not match its first entrypoint: " +
           artifact.file);
     }
-    if (artifact.abi_kind == "tvm_ffi_safe_call") {
+    if (artifact.abi_kind == call_abi) {
+      static const std::vector<std::string> native_layout = {
+          "Context", "const Value*", "size_t", "Value*"};
+      if (native_package() && artifact.argument_layout != native_layout) {
+        throw std::runtime_error("Invalid native kernel argument layout: " + artifact.file);
+      }
       if (artifact.file.ends_with(".cubin")) {
         throw std::runtime_error(
-            "TVM-FFI record points to a cubin: " + artifact.file);
+            "Kernel module record points to a cubin: " + artifact.file);
       }
       for (const auto& entrypoint : artifact.entrypoints) {
-        if (!entrypoint.starts_with("__tvm_ffi_")) {
+        if (!entrypoint.starts_with(native_package() ? "qvac_grid_call_" : "__tvm_ffi_")) {
           throw std::runtime_error(
-              "TVM-FFI record contains a non-safe-call symbol: " +
+              "Kernel module has an incompatible entrypoint: " +
               artifact.file);
         }
       }
@@ -430,7 +436,7 @@ void KernelManifest::validate_production_abi() const {
     }
     if (format_version_ >= 4) {
       if (artifact.threads_per_block < 0 || artifact.cluster_size <= 0 ||
-          (artifact.abi_kind != "tvm_ffi_safe_call" &&
+          (artifact.abi_kind != call_abi &&
            artifact.abi_kind != "c10_dispatcher" &&
            artifact.abi_kind != "native_runtime_dependency" &&
            (artifact.threads_per_block == 0 ||

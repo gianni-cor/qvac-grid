@@ -1,3 +1,4 @@
+#include "qvac_grid/kernels/kernel_abi.h"
 #include "qvac_grid/model_executor/model_adapter.h"
 #include "qvac_grid/model_loader/model_config.h"
 #include "qvac_grid/model_loader/model_registry.h"
@@ -28,9 +29,9 @@ int main(int argc, char** argv) {
       std::ostringstream text;
       text << file.rdbuf();
       auto invalid = text.str();
-      const auto at = invalid.find("tvm_ffi_safe_call");
-      if (at == std::string::npos) throw std::runtime_error("TVM-FFI fixture missing");
-      invalid.replace(at, std::string("tvm_ffi_safe_call").size(), "python_module");
+      const auto at = invalid.find(QVAC_GRID_CALL_ABI);
+      if (at == std::string::npos) throw std::runtime_error("kernel ABI fixture missing");
+      invalid.replace(at, std::string(QVAC_GRID_CALL_ABI).size(), "python_module");
       rejected = false;
       try {
         adapter->validate_aot_package(

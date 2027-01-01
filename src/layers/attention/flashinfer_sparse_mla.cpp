@@ -1,7 +1,7 @@
+#include "qvac_grid/kernels/kernel_entry.h"
 #include "qvac_grid/layers/attention/flashinfer_sparse_mla.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 #include <c10/cuda/CUDAGraphsC10Utils.h>
-#include <tvm/ffi/container/tuple.h>
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -28,8 +28,8 @@ FlashInferSparseMla::FlashInferSparseMla(const PackageKernels& kernels,
   if (heads <= 0 || heads > std::numeric_limits<int>::max() || width <= 0 ||
       width > std::numeric_limits<int>::max() / 2)
     throw std::invalid_argument("FlashInfer sparse MLA requires positive int32 head and top-k geometry");
-  plan_ = kernels.tvm_function(selected->operation, "plan");
-  run_ = kernels.tvm_function(selected->operation, "run");
+  plan_ = kernels.kernel_function(selected->operation, "plan");
+  run_ = kernels.kernel_function(selected->operation, "run");
   const auto sms = kernels.compile_device().multiprocessors;
   const auto cluster = heads > 64 ? 2 : 1;
   const auto clusters = sms / cluster;
@@ -51,7 +51,7 @@ namespace {
 // FlashInfer 0.7.4 MLAPlanInfo (planabi2). The planner picks the KV split
 // from the total work. Plan a full group, then remove the unused queries
 // before upload so a short group needs neither padded KV slots nor launches.
-void trim_queries(const tvm::ffi::Array<std::int64_t>& info, int* data,
+void trim_queries(const grid_kernel::Array<std::int64_t>& info, int* data,
                   std::int64_t rows, std::int64_t heads) {
   const auto field = [&](int index) { return data + info[index] / sizeof(int); };
   auto* work = field(15);
@@ -83,9 +83,9 @@ FlashInferSparseMla::Schedule FlashInferSparseMla::plan_chunk(
   auto kv = qo * width_;
   auto lengths = at::full({planned_rows}, width_, qo.options());
   auto host = at::empty(planning_workspace_.sizes(), at::TensorOptions().dtype(at::kByte).pinned_memory(true));
-  using PlanResult = tvm::ffi::Tuple<tvm::ffi::Array<std::int64_t>, std::int64_t>;
+  using PlanResult = grid_kernel::Tuple<grid_kernel::Array<std::int64_t>, std::int64_t>;
   const auto device = float_workspace_.device();
-  const auto result = tvm_ffi_call(plan_, device, float_workspace_, planning_workspace_, host,
+  const auto result = kernel_call(plan_, device, float_workspace_, planning_workspace_, host,
       qo, kv, lengths, heads_, dim_, false).cast<PlanResult>();
   const auto info = result.get<0>();
   const auto bytes = result.get<1>();
@@ -160,7 +160,7 @@ at::Tensor FlashInferSparseMla::forward(const Plan& plan, const at::Tensor& q, c
   std::int64_t row = 0;
   for (const auto& chunk : plan) {
     auto query = input.narrow(0, row, chunk.rows);
-    tvm_ffi_call(run_, q.device(), float_workspace_, chunk.workspace, chunk.info,
+    kernel_call(run_, q.device(), float_workspace_, chunk.workspace, chunk.info,
         query, query.narrow(2, 0, 0), cache, kpe, safe_slots.narrow(0, row, chunk.rows).view({-1}),
         output.narrow(0, row, chunk.rows), nullptr, std::int64_t{0}, heads_, std::int64_t{1},
         scale, false, kv_scale, 1.0, nullptr);

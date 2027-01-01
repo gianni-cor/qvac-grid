@@ -1,7 +1,7 @@
+#include "qvac_grid/kernels/kernel_entry.h"
 #include "qvac_grid/models/deepseek_v4/deepseek_v4_low_ratio_source_layer.h"
 #include "qvac_grid/model_executor/debug_tensor_dump.h"
-#include "qvac_grid/kernels/tvm_ffi_bridge.h"
-#include <tvm/ffi/function.h>
+#include "qvac_grid/kernels/tensor_bridge.h"
 #include <algorithm>
 namespace qvac_grid {
 DeepseekV41SourceLayer::DeepseekV41SourceLayer(DeepseekV41Parameters& p,const json::Value& raw,
@@ -105,21 +105,21 @@ void DeepseekV41SourceLayer::forward(const at::Tensor& x,const at::Tensor& req,c
   if(!fused_compress_.empty() && (ratio_==1 || decode || draft_len>1 || extend_start.defined())) {
     auto projected=ratio_==1?compressor_->project(x).first:compressor_->project_fused(x);
     auto latent=at::empty({x.size(0),compressor_->norm_weight().numel()},x.options());
-    tvm_bridge::DlView pv(projected),lv(latent),nv(compressor_->norm_weight()),fv(freqs_),
+    tensor_bridge::DlView pv(projected),lv(latent),nv(compressor_->norm_weight()),fv(freqs_),
         posv(pos),rv(raw),qv(req),cv(pool_->compressed_buffer(layer_));
-    tvm_bridge::StreamScope stream(x.device());
+    tensor_bridge::StreamScope stream(x.device());
     if(ratio_==1) {
-      tvm::ffi::Function::InvokeExternC(nullptr,kernels_->tvm_function(fused_compress_,"decode_fusion"),
+      grid_kernel::invoke(kernels_->kernel_function(fused_compress_,"decode_fusion"),
           pv.view(),lv.view(),nv.view(),fv.view(),posv.view(),rv.view(),cv.view(),compressor_->epsilon());
     } else {
-      tvm_bridge::DlView sv(pool_->pair_state(layer_));
+      tensor_bridge::DlView sv(pool_->pair_state(layer_));
       if(extend_start.defined()) {
-        tvm_bridge::DlView startv(extend_start),lengthv(extend_lengths);
-        tvm::ffi::Function::InvokeExternC(nullptr,kernels_->tvm_function(fused_compress_,"prefill_fusion"),
+        tensor_bridge::DlView startv(extend_start),lengthv(extend_lengths);
+        grid_kernel::invoke(kernels_->kernel_function(fused_compress_,"prefill_fusion"),
             pv.view(),sv.view(),lv.view(),nv.view(),posv.view(),qv.view(),rv.view(),compressor_->epsilon(),
             fv.view(),cv.view(),pool_->pair_ring_size(),startv.view(),lengthv.view());
       } else {
-        tvm::ffi::Function::InvokeExternC(nullptr,kernels_->tvm_function(fused_compress_,"decode_fusion"),
+        grid_kernel::invoke(kernels_->kernel_function(fused_compress_,"decode_fusion"),
             pv.view(),sv.view(),lv.view(),nv.view(),posv.view(),qv.view(),rv.view(),compressor_->epsilon(),
             fv.view(),cv.view(),pool_->pair_ring_size(),decode?std::int64_t{1}:draft_len);
       }

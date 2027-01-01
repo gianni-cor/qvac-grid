@@ -20,7 +20,7 @@ class TrtllmSparseMla final {
   const at::Tensor& workspace() const { return workspace_; }
  private:
   const PackageKernels& kernels_;
-  TVMFFISafeCallType function_;
+  grid_kernel::Entry function_;
   at::Tensor workspace_, counters_;
   std::int64_t max_queries_, heads_, rope_;
   int sms_ = 0;

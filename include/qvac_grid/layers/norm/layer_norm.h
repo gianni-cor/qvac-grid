@@ -14,6 +14,6 @@ class LayerNorm final {
  private:
   at::Tensor weight_, bias_;
   double eps_;
-  TVMFFISafeCallType function_ = nullptr;
+  grid_kernel::Entry function_ = nullptr;
 };
 }  // namespace qvac_grid

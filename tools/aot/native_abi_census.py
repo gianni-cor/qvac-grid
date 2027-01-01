@@ -87,6 +87,8 @@ def python_signatures(upstream, spec):
 
 def census(repo, upstream, specs, built=None, reference=None):
     import extract_python_kernels
+    native = bool(built and any(built.glob('libqvac_grid_common_ops_*.so')))
+    prefix = 'qvac_grid_call_' if native else '__tvm_ffi_'
     callers = {}
     dynamic = {}
     deep_gemm = {}
@@ -105,7 +107,7 @@ def census(repo, upstream, specs, built=None, reference=None):
         # cannot disappear from a literal-name-only census.
         calls = [dict(line=text.count('\n', 0, m.start())+1,
                       expression=' '.join(text[m.start():text.find(';', m.start())+1].split()))
-                 for m in re.finditer(r'\b(?:GetFunction|launch_triton|symbol|dlsym|tvm_function|'
+                 for m in re.finditer(r'\b(?:GetFunction|launch_triton|symbol|dlsym|kernel_function|'
                                       r'cute_dsl_function|tilelang_cubin|deep_gemm_cubin|compiled_cubin)\(', text)]
         if calls:
             callsites[str(source.relative_to(repo))] = calls
@@ -122,7 +124,7 @@ def census(repo, upstream, specs, built=None, reference=None):
             record['built'] = []
             for path in built.glob(entry['output'] + '_*.so'):
                 symbols = exports(path)
-                wanted = ['__tvm_ffi_' + x for x in
+                wanted = [prefix + x for x in
                           [w[0] for w in entry['wrappers']] + entry.get('source_exports', [])]
                 record['built'].append(dict(file=path.name, sha256=sha(path),
                                             exports=symbols, missing=sorted(set(wanted)-set(symbols))))
@@ -132,7 +134,7 @@ def census(repo, upstream, specs, built=None, reference=None):
     for entry in spec['modules']:
         extractor.request(entry['module'], entry['kernels'])
     closure = {str(m.path.relative_to(upstream)): sha(m.path) for m in extractor.modules.values()}
-    result = dict(dispatcher_callers=callers, dynamic_callers=dynamic, tvm_ffi=tvm, python_source_closure=closure,
+    result = dict(native_packages=native, dispatcher_callers=callers, dynamic_callers=dynamic, tvm_ffi=tvm, python_source_closure=closure,
                   native_callsites=callsites,
                   python_signatures=python_signatures(upstream, spec), deep_gemm_callers=deep_gemm,
                   specs={x.name: sha(x) for x in specs.glob('*.json')})
@@ -153,12 +155,14 @@ def census(repo, upstream, specs, built=None, reference=None):
         import torch
         c10 = []
         for path in sorted(built.glob('lib*.so')):
-            if path.name.startswith(('libsgl_kernel_common_ops_', 'libsgl_fa3_', 'libqvac_grid_flashmla_')):
+            if path.name.startswith(('libsgl_kernel_common_ops_', 'libsgl_fa3_', 'libqvac_grid_flashmla_',
+                                     'libqvac_grid_common_ops_', 'libqvac_grid_fa3_')):
                 torch.ops.load_library(str(path))
                 c10.append(dict(file=path.name, sha256=sha(path), exports=exports(path)))
         result['built_c10'] = c10
         result['schemas'] = {x.name: str(x) for x in torch._C._jit_get_all_schemas()
-                             if x.name.startswith(('sgl_kernel::', 'sgl_fa3::', 'flash_mla_legacy::'))}
+                             if x.name.startswith(('sgl_kernel::', 'sgl_fa3::', 'flash_mla_legacy::',
+                                                   'qvac_grid::', 'qvac_grid_fa3::'))}
     return result
 
 
@@ -180,6 +184,9 @@ if __name__ == '__main__':
             raise SystemExit('missing compiled exports: ' + ', '.join(missing))
         libraries = json.loads((a.specs/'c10_libraries.json').read_text())['libraries']
         wanted = {op for e in libraries if a.built.name in e['targets'] for op in e['entrypoints']}
+        if report['native_packages']:
+            from native_package import COMMON, FA3
+            wanted = {op.replace('sgl_kernel::', COMMON).replace('sgl_fa3::', FA3) for op in wanted}
         wanted.update(op for op in report['dispatcher_callers'] if op.startswith('flash_mla_legacy::'))
         if absent := wanted - report['schemas'].keys():
             raise SystemExit('missing compiled C10 schemas: ' + ', '.join(sorted(absent)))

@@ -4,7 +4,7 @@
 #include "qvac_grid/kernels/native_moe.h"
 #endif
 #include "qvac_grid/kernels/package_kernels.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 #include "qvac_grid/utils/host_tensor.h"
 #include <c10/cuda/CUDAStream.h>
 #include <algorithm>
@@ -154,8 +154,8 @@ at::Tensor KDAPrefillGraphMetadata::forward(const PackageKernels& kernels,
   if(plane && plane%8==0 && kernels.has_module("planar_causal_conv") && input.stride(1)==1 && input.stride(0)%8==0 &&
       input.scalar_type()==at::kBFloat16 && conv.scalar_type()==at::kBFloat16 && weight.is_contiguous() &&
       weight.size(1)==4 && conv.size(1)==3 && conv.stride(2)==1 && conv.stride(1)==conv.size(2)) {
-    (void)tvm_ffi_call(reinterpret_cast<TVMFFISafeCallType>(
-        kernels.tvm_function("planar_causal_conv","planar_causal_conv")),input.device(),
+    (void)kernel_call(reinterpret_cast<grid_kernel::Entry>(
+        kernels.kernel_function("planar_causal_conv","planar_causal_conv")),input.device(),
         input,weight,conv,batch.cache_indices,batch.has_initial_state,batch.query_start_loc,out);
   } else {
   TritonLaunchArgs args;

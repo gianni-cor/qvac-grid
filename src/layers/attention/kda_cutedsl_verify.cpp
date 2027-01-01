@@ -1,6 +1,6 @@
 #include "qvac_grid/layers/attention/kda_cutedsl_verify.h"
 #include "qvac_grid/kernels/package_kernels.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -166,7 +166,7 @@ at::Tensor kda_nv_cutedsl_verify(const PackageKernels& kernels, const KDACuteDsl
   std::array<at::Tensor, kArguments> args;
   std::copy(call.arguments.begin(), call.arguments.end(), args.begin());
   std::apply([&](const auto&... tensors) {
-    (void)tvm_ffi_call(function, in.mixed_qkv.device(), tensors...);
+    (void)kernel_call(function, in.mixed_qkv.device(), tensors...);
   }, args);
   return call.output;
 }

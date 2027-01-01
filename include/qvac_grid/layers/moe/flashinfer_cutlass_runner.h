@@ -1,10 +1,10 @@
 #pragma once
 
-#include <ATen/ATen.h>
-#include <tvm/ffi/container/array.h>
-#include <tvm/ffi/container/tensor.h>
+#include "qvac_grid/kernels/kernel_entry.h"
+#ifndef QVAC_GRID_NATIVE_PACKAGES
 #include <tvm/ffi/extra/module.h>
-#include <tvm/ffi/function.h>
+#endif
+#include <ATen/ATen.h>
 
 #include <cstdint>
 #include <memory>
@@ -104,10 +104,12 @@ class FlashinferCutlassRunner final {
   double w2_input_scale_{};
 
   void* module_handle_{nullptr};
+#ifndef QVAC_GRID_NATIVE_PACKAGES
   std::optional<tvm::ffi::Module> runner_;
   tvm::ffi::Function run_moe_;
   tvm::ffi::Function workspace_size_;
-  tvm::ffi::Array<tvm::ffi::Tensor> quant_scales_;
+#endif
+  grid_kernel::Array<grid_kernel::Tensor> quant_scales_;
   at::Tensor workspace_;
   std::int64_t workspace_rows_{0};
   bool reference_swap_gate_up_{false};

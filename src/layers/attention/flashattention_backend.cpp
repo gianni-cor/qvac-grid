@@ -5,7 +5,7 @@
 #include "qvac_grid/layers/attention/kv_indices.h"
 #include "qvac_grid/kernels/kv_cache_prefix.h"
 #include "qvac_grid/utils/confidential_compute.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 #include <ATen/cuda/CUDAContext.h>
 
 #include <algorithm>
@@ -89,7 +89,7 @@ FlashAttentionBackend::FlashAttentionBackend(PagedAttentionKvPool& pool,
     const bool pdl = at::cuda::getDeviceProperties(cache.get_device())->major >= 9;
     const auto operation = "kvcache_" + std::to_string(bytes) + "_" +
         std::to_string(bytes) + "_" + std::to_string(threads) + (pdl ? "_true" : "_false");
-    store_cache_ = kernels->tvm_function(operation, "store_cache");
+    store_cache_ = kernels->kernel_function(operation, "store_cache");
   }
   // Speculative page tables and lengths are built on device from req_to_token,
   // so no CPU copy of the committed lengths is needed.
@@ -367,7 +367,7 @@ at::Tensor FlashAttentionBackend::run(const at::Tensor& q, const at::Tensor& k,
     const auto width = kv_heads_ * pool_.head_dimension();
     auto stored_k = fp8 ? quantize_e4m3_cache_row(k, layer.k_scale) : k;
     auto stored_v = fp8 ? quantize_e4m3_cache_row(v, layer.v_scale) : v;
-    tvm_ffi_call(store_cache_, q.device(), stored_k.reshape({-1, width}).view(at::kByte),
+    kernel_call(store_cache_, q.device(), stored_k.reshape({-1, width}).view(at::kByte),
         stored_v.reshape({-1, width}).view(at::kByte),
         key.view(at::kByte).reshape({key.size(0), -1}),
         value.view(at::kByte).reshape({value.size(0), -1}),

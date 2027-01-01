@@ -1,8 +1,8 @@
+#include "qvac_grid/kernels/kernel_entry.h"
 #include "qvac_grid/layers/moe/topk_triton.h"
 #include "qvac_grid/kernels/package_kernels.h"
 #include "qvac_grid/kernels/triton_specialization.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
-#include <tvm/ffi/optional.h>
+#include "qvac_grid/kernels/kernel_call.h"
 #include <c10/cuda/CUDAGuard.h>
 #include <c10/cuda/CUDAStream.h>
 #include <algorithm>
@@ -45,7 +45,7 @@ TopKKernel make_triton_topk_kernel(const TopKConfig& config,
   struct WarpRoute {
     int64_t experts, k;
     std::string scoring;
-    std::map<std::string, TVMFFISafeCallType> functions;
+    std::map<std::string, grid_kernel::Entry> functions;
   };
   std::vector<WarpRoute> warp_routes;
   for (const auto& artifact : package.manifest().artifacts()) {
@@ -56,7 +56,7 @@ TopKKernel make_triton_topk_kernel(const TopKConfig& config,
       for (const auto& bias : {"none", "fp32_t", "bf16_t"}) {
         if (std::string_view(bias) == "none" && route.scoring != "softmax") continue;
         const auto name = std::string(dtype) + "_" + bias;
-        route.functions[name] = package.tvm_function(artifact.operation, name);
+        route.functions[name] = package.kernel_function(artifact.operation, name);
       }
     warp_routes.push_back(std::move(route));
   }
@@ -104,11 +104,11 @@ TopKKernel make_triton_topk_kernel(const TopKConfig& config,
         if (!selected || !*bias_dtype)
           throw std::invalid_argument("missing CUDA warp router package specialization for experts=" +
               std::to_string(experts) + " top-k=" + std::to_string(config.top_k) + " scoring=" + config.scoring_func);
-        const tvm::ffi::Optional<tvm::ffi::Tensor> none;
-        const auto bias_arg = bias.defined() ? tvm::ffi::Optional<tvm::ffi::Tensor>(tvm_bridge::owning_tensor(bias)) : none;
+        const grid_kernel::Optional<grid_kernel::Tensor> none;
+        const auto bias_arg = bias.defined() ? grid_kernel::Optional<grid_kernel::Tensor>(tensor_bridge::owning_tensor(bias)) : none;
         const auto live = non_padded ? at::full({}, *non_padded, indices.options()) : at::Tensor{};
-        const auto live_arg = live.defined() ? tvm::ffi::Optional<tvm::ffi::Tensor>(tvm_bridge::owning_tensor(live)) : none;
-        tvm_ffi_call(selected->functions.at(std::string(dtype) + "_" + bias_dtype), device,
+        const auto live_arg = live.defined() ? grid_kernel::Optional<grid_kernel::Tensor>(tensor_bridge::owning_tensor(live)) : none;
+        kernel_call(selected->functions.at(std::string(dtype) + "_" + bias_dtype), device,
             logits, bias_arg, weights, indices, none, live_arg, config.num_shared_topk_slots(),
             config.routed_scaling_factor.value_or(1.0), 0.0, config.renormalize,
             config.apply_routed_scaling_factor_on_output, 1.0, none, none, none, 0);
@@ -241,11 +241,11 @@ std::pair<at::Tensor, at::Tensor> sqrtsoftplus_topk(
     const auto entry = std::string("fp32_t_") +
         (correction_bias.scalar_type() == at::kFloat ? "fp32_t" : "bf16_t") +
         (token_bias ? "_token_bias" : "");
-    const tvm::ffi::Optional<tvm::ffi::Tensor> none;
+    const grid_kernel::Optional<grid_kernel::Tensor> none;
     const auto optional = [&none](const at::Tensor& value) {
-      return value.defined() ? tvm::ffi::Optional<tvm::ffi::Tensor>(tvm_bridge::owning_tensor(value)) : none;
+      return value.defined() ? grid_kernel::Optional<grid_kernel::Tensor>(tensor_bridge::owning_tensor(value)) : none;
     };
-    tvm_ffi_call(package.tvm_function(selected->operation, entry), router_logits.device(),
+    kernel_call(package.kernel_function(selected->operation, entry), router_logits.device(),
         router_logits, optional(correction_bias), weights, ids, none, none,
         0, routed_scaling_factor, renormalize_epsilon, true, apply_scale, 1.0, none,
         optional(input_ids), optional(correction_bias_alt), bias_alt_token_id.value_or(0));

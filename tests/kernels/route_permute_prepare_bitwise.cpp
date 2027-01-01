@@ -13,7 +13,7 @@
 #include "qvac_grid/kernels/aot_kernel_package.h"
 #include "qvac_grid/model_loader/kernel_manifest.h"
 #include "qvac_grid/kernels/package_kernels.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 
 #include <ATen/ATen.h>
 #include <c10/cuda/CUDAGuard.h>
@@ -43,10 +43,10 @@ int main(int argc, char** argv) {
       std::cout << "QVAC_GRID_TEST_SKIPPED: the package has no route_permute_prepare module\n";
       return 0;
     }
-    const auto fused = kernels.tvm_function("route_permute_prepare", "route_permute_prepare");
-    const auto mapped = kernels.tvm_function("route_permute_prepare", "route_permute_prepare_mapped");
-    const auto wide = kernels.tvm_function("route_permute_prepare", "route_permute_prepare_e256");
-    const auto prepare = kernels.tvm_function("moe_permute_prepare", "moe_permute_prepare");
+    const auto fused = kernels.kernel_function("route_permute_prepare", "route_permute_prepare");
+    const auto mapped = kernels.kernel_function("route_permute_prepare", "route_permute_prepare_mapped");
+    const auto wide = kernels.kernel_function("route_permute_prepare", "route_permute_prepare_e256");
+    const auto prepare = kernels.kernel_function("moe_permute_prepare", "moe_permute_prepare");
 
     // Slot counts above the 32-element bitonic sort, up to the kernel's limit.
     const std::int64_t slot_counts[] = {33, 48, 63, 64, 65, 96, 1000, 1152, 2304, 4095, 4096};
@@ -73,11 +73,11 @@ int main(int argc, char** argv) {
               auto [sorted, order] = at::sort(ids);
               at::Tensor expected_offsets = at::full({experts + 1}, 77, ints);
               at::Tensor expected_map = at::full({slots}, 77, ints);
-              qvac_grid::tvm_ffi_call(prepare, device, sorted, order, expected_offsets, expected_map,
+              qvac_grid::kernel_call(prepare, device, sorted, order, expected_offsets, expected_map,
                                       experts, false, true);
               at::Tensor offsets = at::full({experts + 1}, 99, ints);
               at::Tensor map = at::full({slots}, 99, ints);
-              qvac_grid::tvm_ffi_call(fused, device, ids, offsets, map, experts);
+              qvac_grid::kernel_call(fused, device, ids, offsets, map, experts);
               ++cases;
               const bool same_offsets = at::equal(offsets, expected_offsets);
               const bool same_map = at::equal(map, expected_map);
@@ -99,12 +99,12 @@ int main(int argc, char** argv) {
               auto [local_sorted, local_order] = at::sort(local_ids);
               at::Tensor mapped_expected_offsets = at::full({experts + 1}, 77, ints);
               at::Tensor mapped_expected_map = at::full({slots}, 77, ints);
-              qvac_grid::tvm_ffi_call(prepare, device, local_sorted, local_order, mapped_expected_offsets,
+              qvac_grid::kernel_call(prepare, device, local_sorted, local_order, mapped_expected_offsets,
                                       mapped_expected_map, experts, false, true);
               at::Tensor mapped_offsets = at::full({experts + 1}, 99, ints);
               at::Tensor mapped_map = at::full({slots}, 99, ints);
               at::Tensor scaled = at::full({slots}, 99.0, weights.options());
-              qvac_grid::tvm_ffi_call(mapped, device, global_ids, table, weights, scaled, mapped_offsets,
+              qvac_grid::kernel_call(mapped, device, global_ids, table, weights, scaled, mapped_offsets,
                                       mapped_map, experts, scale);
               ++cases;
               if (!at::equal(mapped_offsets, mapped_expected_offsets) || !at::equal(mapped_map, mapped_expected_map) ||
@@ -144,11 +144,11 @@ int main(int argc, char** argv) {
               auto [sorted, order] = at::sort(ids);
               at::Tensor expected_offsets = at::full({experts + 1}, 77, ints);
               at::Tensor expected_map = at::full({slots}, 77, ints);
-              qvac_grid::tvm_ffi_call(prepare, device, sorted, order, expected_offsets, expected_map,
+              qvac_grid::kernel_call(prepare, device, sorted, order, expected_offsets, expected_map,
                                       experts, false, true);
               at::Tensor offsets = at::full({experts + 1}, 99, ints);
               at::Tensor map = at::full({slots}, 99, ints);
-              qvac_grid::tvm_ffi_call(wide, device, ids, offsets, map, experts);
+              qvac_grid::kernel_call(wide, device, ids, offsets, map, experts);
               ++cases;
               if (!at::equal(offsets, expected_offsets) || !at::equal(map, expected_map)) {
                 ++failures;

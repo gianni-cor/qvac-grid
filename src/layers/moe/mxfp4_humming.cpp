@@ -7,7 +7,7 @@
 #include "qvac_grid/model_executor/breakable_cuda_graph.h"
 #include "qvac_grid/model_executor/forward_context.h"
 #include "qvac_grid/model_executor/multi_device_cuda_graph.h"
-#include "qvac_grid/kernels/tvm_ffi_bridge.h"
+#include "qvac_grid/kernels/tensor_bridge.h"
 #include "qvac_grid/layers/moe/mxfp4_humming.h"
 #include "qvac_grid/layers/moe/checkpoint_weights.h"
 #include "qvac_grid/layers/moe/humming_split_input.h"
@@ -296,14 +296,14 @@ void Mxfp4HummingMoEMethod::process_weights_after_loading(FusedMoE& layer) {
                                              std::to_string(c.top_k));
     routing_ = {policy->min_slots, policy->slots, policy->experts, policy->wide_slots, policy->wide_experts};
 #endif
-    (void)kernels_->tvm_function("moe_permute_prepare", "moe_permute_prepare");
+    (void)kernels_->kernel_function("moe_permute_prepare", "moe_permute_prepare");
     if (kernels_->has_module("route_permute_prepare")) {
       route_permute_prepare_ = reinterpret_cast<void*>(
-          kernels_->tvm_function("route_permute_prepare", "route_permute_prepare"));
+          kernels_->kernel_function("route_permute_prepare", "route_permute_prepare"));
       route_permute_mapped_ = reinterpret_cast<void*>(
-          kernels_->tvm_function("route_permute_prepare", "route_permute_prepare_mapped"));
+          kernels_->kernel_function("route_permute_prepare", "route_permute_prepare_mapped"));
       route_permute_wide_ = reinterpret_cast<void*>(
-          kernels_->tvm_function("route_permute_prepare", "route_permute_prepare_e256"));
+          kernels_->kernel_function("route_permute_prepare", "route_permute_prepare_e256"));
     }
   }
   // Checkpoint loading fills both halves before their scale layout is selected.
@@ -623,28 +623,25 @@ StandardCombineInput Mxfp4HummingMoEMethod::grouped_experts(const at::Tensor& hi
     const auto weights = topk_weights.contiguous().flatten();
     scaled = at::empty_like(topk_weights, at::MemoryFormat::Contiguous);
     auto scaled_flat = scaled.flatten();
-    tvm_bridge::DlView ids_view(flat), table_view(table), weights_view(weights), scaled_view(scaled_flat);
-    tvm_bridge::DlView offsets_view(offsets), map_view(output_map);
-    tvm_bridge::StreamScope scope(hidden.device());
-    tvm::ffi::Function::InvokeExternC(
-        nullptr, reinterpret_cast<TVMFFISafeCallType>(route_permute_mapped_),
+    tensor_bridge::DlView ids_view(flat), table_view(table), weights_view(weights), scaled_view(scaled_flat);
+    tensor_bridge::DlView offsets_view(offsets), map_view(output_map);
+    tensor_bridge::StreamScope scope(hidden.device());
+    grid_kernel::invoke(reinterpret_cast<grid_kernel::Entry>(route_permute_mapped_),
         ids_view.view(), table_view.view(), weights_view.view(), scaled_view.view(),
         offsets_view.view(), map_view.view(), experts, scale);
   } else if (void* fused = route == HummingRouting::Kernel::mapped ? route_permute_prepare_
                          : route == HummingRouting::Kernel::wide ? route_permute_wide_ : nullptr) {
     const auto flat = topk_ids.contiguous().flatten();
-    tvm_bridge::DlView ids_view(flat), offsets_view(offsets), map_view(output_map);
-    tvm_bridge::StreamScope scope(hidden.device());
-    tvm::ffi::Function::InvokeExternC(
-        nullptr, reinterpret_cast<TVMFFISafeCallType>(fused),
+    tensor_bridge::DlView ids_view(flat), offsets_view(offsets), map_view(output_map);
+    tensor_bridge::StreamScope scope(hidden.device());
+    grid_kernel::invoke(reinterpret_cast<grid_kernel::Entry>(fused),
         ids_view.view(), offsets_view.view(), map_view.view(), experts);
   } else {
     auto [sorted, order] = at::sort(topk_ids.flatten());
-    tvm_bridge::DlView ids_view(sorted), order_view(order);
-    tvm_bridge::DlView offsets_view(offsets), map_view(output_map);
-    tvm_bridge::StreamScope scope(hidden.device());
-    tvm::ffi::Function::InvokeExternC(
-        nullptr, kernels_->tvm_function("moe_permute_prepare", "moe_permute_prepare"),
+    tensor_bridge::DlView ids_view(sorted), order_view(order);
+    tensor_bridge::DlView offsets_view(offsets), map_view(output_map);
+    tensor_bridge::StreamScope scope(hidden.device());
+    grid_kernel::invoke(kernels_->kernel_function("moe_permute_prepare", "moe_permute_prepare"),
         ids_view.view(), order_view.view(), offsets_view.view(), map_view.view(),
         experts, false, experts < config_.num_experts);
   }

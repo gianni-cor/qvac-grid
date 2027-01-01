@@ -1,3 +1,7 @@
+#include "qvac_grid/kernels/kernel_entry.h"
+#ifndef QVAC_GRID_NATIVE_PACKAGES
+#include <tvm/ffi/reflection/accessor.h>
+#endif
 #include "qvac_grid/distributed/custom_all_reduce_v2.h"
 
 #include "qvac_grid/distributed/collective_topology.h"
@@ -11,10 +15,8 @@
 #include <cuda_runtime_api.h>
 #include <torch/csrc/distributed/c10d/symm_mem/SymmetricMemory.hpp>
 #if defined(QVAC_GRID_ENABLE_FLASHINFER_GDN_AOT)
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 
-#include <tvm/ffi/container/array.h>
-#include <tvm/ffi/reflection/accessor.h>
 #endif
 
 #include <cstring>
@@ -39,7 +41,7 @@ void check_cuda(cudaError_t status, const char* operation) {
 }
 
 #if defined(QVAC_GRID_ENABLE_FLASHINFER_GDN_AOT)
-using CommunicatorRef = tvm::ffi::ObjectRef;
+using CommunicatorRef = grid_kernel::ObjectRef;
 
 // Non-owning tensor allocator: the data already exists. Lets a peer's buffer
 // appear on the local device; peer access makes the address valid there.
@@ -49,9 +51,9 @@ struct ExistingData {
   void FreeData(DLTensor*) {}
 };
 
-tvm::ffi::Tensor bytes_view(void* data, std::vector<std::int64_t> shape, int device) {
-  return tvm::ffi::Tensor::FromNDAlloc(ExistingData{data},
-                                       tvm::ffi::ShapeView(shape.data(), shape.size()),
+grid_kernel::Tensor bytes_view(void* data, std::vector<std::int64_t> shape, int device) {
+  return grid_kernel::Tensor::FromNDAlloc(ExistingData{data},
+                                       grid_kernel::ShapeView(shape.data(), shape.size()),
                                        DLDataType{kDLUInt, 8, 1}, DLDevice{kDLCUDA, device});
 }
 #else
@@ -243,6 +245,12 @@ struct CustomAllReduceV2::Impl {
           cfg.num_push_blocks, cfg.num_pull_blocks, cfg.num_mc_blocks));
       return;
     }
+#ifdef QVAC_GRID_NATIVE_PACKAGES
+    const auto planes = grid_kernel::invoke(
+        reinterpret_cast<grid_kernel::Entry>(kernels.register_communicator)).cast<grid_kernel::Planes>();
+    const auto push_init = planes.push;
+    const auto pull_init = planes.pull;
+#else
     register_collective_communicator(kernels.register_communicator);
     const auto push_init =
         tvm::ffi::reflection::GetMethod("sgl.distributed.PushPlane", "__ffi_init__");
@@ -250,6 +258,7 @@ struct CustomAllReduceV2::Impl {
         tvm::ffi::reflection::GetMethod("sgl.distributed.PullPlane", "__ffi_init__");
     const auto communicator_init =
         tvm::ffi::reflection::GetMethod("sgl.distributed.Communicator", "__ffi_init__");
+#endif
     const std::int64_t push_slots = 2 * world_size;
     // mc_at: the multicast address of a workspace offset, 0 without one.
     const auto mc_at = [&](std::int64_t offset) {
@@ -262,24 +271,29 @@ struct CustomAllReduceV2::Impl {
       const std::int64_t rank = process ? process->rank : local;
       // slice_all: the same sub-range of every rank's slab, as addressed here.
       const auto slice_all = [&](std::int64_t offset, std::vector<std::int64_t> shape) {
-        tvm::ffi::Array<tvm::ffi::Tensor> views;
+        grid_kernel::Array<grid_kernel::Tensor> views;
         for (void* slab : slab_pointers)
           views.push_back(bytes_view(static_cast<std::uint8_t*>(slab) + offset, shape, device));
         return views;
       };
-      const tvm::ffi::Any push =
+      const auto push =
           push_init(rank, world_size, slice_all(0, {push_slots, layout.max_push_size}),
-                    tvm_bridge::owning_tensor(push_counters[local]), mc_at(0), cfg.num_push_blocks);
-      const tvm::ffi::Any pull =
+                    tensor_bridge::owning_tensor(push_counters[local]), mc_at(0), cfg.num_push_blocks);
+      const auto pull =
           pull_init(rank, world_size, slice_all(layout.pull_offset, {layout.max_pull_size}),
                     slice_all(layout.semaphore_offset,
                         {std::max(cfg.workspace_sm_count, cfg.num_pull_blocks), kSemaphoreBytes}),
                     mc_at(layout.pull_offset), mc_at(layout.semaphore_offset), cfg.num_pull_blocks);
-      communicators.push_back(communicator_init(push, pull).cast<tvm::ffi::ObjectRef>());
+#ifdef QVAC_GRID_NATIVE_PACKAGES
+      communicators.push_back(planes.create(push, pull));
+      if (cfg.num_mc_blocks) planes.multicast(communicators.back(), *cfg.num_mc_blocks);
+#else
+      communicators.push_back(communicator_init(push, pull).cast<grid_kernel::ObjectRef>());
       if (cfg.num_mc_blocks)
         tvm::ffi::reflection::GetMethod("sgl.distributed.Communicator",
                                         "set_pull_multicast_blocks")(communicators.back(),
                                                                      *cfg.num_mc_blocks);
+#endif
     }
     // Rank 0 logs it.
     if (!process || process->rank == 0)
@@ -372,7 +386,7 @@ CustomAllReduceV2::CustomAllReduceV2(std::vector<int> devices,
   // has_multicast is false: no multicast blocks.
   impl.layout.config.num_mc_blocks.reset();
 #if !defined(QVAC_GRID_ENABLE_FLASHINFER_GDN_AOT)
-  throw std::runtime_error("CustomAllReduceV2 requires the TVM-FFI-enabled native build");
+  throw std::runtime_error("CustomAllReduceV2 requires the kernel-enabled native build");
 #else
   enable_cuda_peer_access(impl.devices);
   impl.allocate_workspace();
@@ -407,7 +421,7 @@ CustomAllReduceV2::CustomAllReduceV2(CustomAllReduceV2ProcessRank process,
     impl.layout.config.num_mc_blocks.reset();
   }
 #if !defined(QVAC_GRID_ENABLE_FLASHINFER_GDN_AOT)
-  throw std::runtime_error("CustomAllReduceV2 requires the TVM-FFI-enabled native build");
+  throw std::runtime_error("CustomAllReduceV2 requires the kernel-enabled native build");
 #else
   const c10::cuda::CUDAGuard guard(impl.devices.front());
   if (impl.process->workspaces) {
@@ -498,19 +512,19 @@ std::vector<at::Tensor> CustomAllReduceV2::all_reduce(const std::vector<at::Tens
   std::vector<at::Tensor> outputs;
 #if defined(QVAC_GRID_ENABLE_FLASHINFER_GDN_AOT)
   const std::string algo(custom_all_reduce_v2_algo_name(choice->algo));
-  const auto kernel = reinterpret_cast<TVMFFISafeCallType>(impl.kernels.all_reduce);
+  const auto kernel = reinterpret_cast<grid_kernel::Entry>(impl.kernels.all_reduce);
   outputs.reserve(inputs.size());
   for (std::int64_t local = 0; local < impl.local_ranks(); ++local) {
     const at::Device device(at::kCUDA, impl.devices[local]);
-    tvm::ffi::Any result;
+    grid_kernel::Value result;
     if (row >= 0)
-      result = tvm_ffi_call(kernel, device, impl.communicators[local],
+      result = kernel_call(kernel, device, impl.communicators[local],
                             OwnedTensor{inputs[local]}, algo, impl.graph_params[local][row],
                             choice->use_multicast);
     else
-      result = tvm_ffi_call(kernel, device, impl.communicators[local],
+      result = kernel_call(kernel, device, impl.communicators[local],
                             OwnedTensor{inputs[local]}, algo, nullptr, choice->use_multicast);
-    outputs.push_back(at::fromDLPack(result.cast<tvm::ffi::Tensor>().ToDLPack()));
+    outputs.push_back(at::fromDLPack(result.cast<grid_kernel::Tensor>().ToDLPack()));
   }
 #endif
   ++impl.calls;
@@ -548,7 +562,7 @@ void CustomAllReduceV2::all_gather_push(void* kernel,const at::Tensor& input,at:
   if(!impl_->process || (impl_->world_size>=8 && !has_multicast()) || !kernel)
     throw std::invalid_argument("NVLink all-gather requires a process-rank communicator (multicast from 8 ranks) and packaged kernel");
 #if defined(QVAC_GRID_ENABLE_FLASHINFER_GDN_AOT)
-  (void)tvm_ffi_call(reinterpret_cast<TVMFFISafeCallType>(kernel),input.device(),impl_->communicators.front(),OwnedTensor{input},OwnedTensor{output},nullptr);
+  (void)kernel_call(reinterpret_cast<grid_kernel::Entry>(kernel),input.device(),impl_->communicators.front(),OwnedTensor{input},OwnedTensor{output},nullptr);
 #else
   throw std::runtime_error("NVLink all-gather needs TVM FFI support");
 #endif
@@ -563,7 +577,7 @@ void CustomAllReduceV2::moe_finalize_all_reduce_mhc_post(void* kernel, const at:
     throw std::invalid_argument("fused MoE all-reduce needs one local rank and a packaged kernel");
   impl_->init_communicators();
 #if defined(QVAC_GRID_ENABLE_FLASHINFER_GDN_AOT)
-  (void)tvm_ffi_call(reinterpret_cast<TVMFFISafeCallType>(kernel), out.device(),
+  (void)kernel_call(reinterpret_cast<grid_kernel::Entry>(kernel), out.device(),
                      impl_->communicators.front(), out, gemm2_out, permuted_idx, expert_weights,
                      shared_output, mhc_out, residual, post, comb);
 #else
@@ -580,7 +594,7 @@ void CustomAllReduceV2::all_reduce_mhc_post_combine_norm(void* kernel, const at:
     throw std::invalid_argument("fused attention all-reduce needs one local rank and a packaged kernel");
   impl_->init_communicators();
 #if defined(QVAC_GRID_ENABLE_FLASHINFER_GDN_AOT)
-  (void)tvm_ffi_call(reinterpret_cast<TVMFFISafeCallType>(kernel), out.device(),
+  (void)kernel_call(reinterpret_cast<grid_kernel::Entry>(kernel), out.device(),
                      impl_->communicators.front(), out, partial, permuted_idx, weights, nullptr,
                      mhc_out, residual, post, comb, pre, norm_weight, eps, normalized);
 #else
@@ -598,7 +612,7 @@ void CustomAllReduceV2::moe_finalize_all_reduce_mhc_post_combine_norm_quant(void
     throw std::invalid_argument("fused MoE all-reduce needs one local rank and a packaged kernel");
   impl_->init_communicators();
 #if defined(QVAC_GRID_ENABLE_FLASHINFER_GDN_AOT)
-  (void)tvm_ffi_call(reinterpret_cast<TVMFFISafeCallType>(kernel), out.device(),
+  (void)kernel_call(reinterpret_cast<grid_kernel::Entry>(kernel), out.device(),
                      impl_->communicators.front(), out, gemm2_out, permuted_idx, expert_weights,
                      shared_output, mhc_out, residual, post, comb, pre, norm_weight, eps, normalized,
                      quantized, scales);
@@ -622,7 +636,7 @@ void CustomAllReduceV2::all_gather_pull(void* kernel,const at::Tensor& input,at:
   if(!impl_->process || !has_multicast() || !has_pull_plane() || !kernel || !multicast_output)
     throw std::invalid_argument("NVLink pull all-gather requires a multicast communicator/output and packaged kernel");
 #if defined(QVAC_GRID_ENABLE_FLASHINFER_GDN_AOT)
-  (void)tvm_ffi_call(reinterpret_cast<TVMFFISafeCallType>(kernel),input.device(),impl_->communicators.front(),OwnedTensor{input},OwnedTensor{output},nullptr,multicast_output,std::int64_t{0});
+  (void)kernel_call(reinterpret_cast<grid_kernel::Entry>(kernel),input.device(),impl_->communicators.front(),OwnedTensor{input},OwnedTensor{output},nullptr,multicast_output,std::int64_t{0});
 #else
   throw std::runtime_error("NVLink all-gather needs TVM FFI support");
 #endif
@@ -634,7 +648,7 @@ void CustomAllReduceV2::all_gather_columns(void* kernel,const std::array<at::Ten
   if(!impl_->process || !has_multicast() || !has_pull_plane() || !kernel || !multicast_output)
     throw std::invalid_argument("NVLink column gather requires a multicast communicator/output and packaged kernel");
 #if defined(QVAC_GRID_ENABLE_FLASHINFER_GDN_AOT)
-  (void)tvm_ffi_call(reinterpret_cast<TVMFFISafeCallType>(kernel),columns[0].device(),impl_->communicators.front(),
+  (void)kernel_call(reinterpret_cast<grid_kernel::Entry>(kernel),columns[0].device(),impl_->communicators.front(),
                      OwnedTensor{columns[0]},OwnedTensor{columns[1]},OwnedTensor{columns[2]},OwnedTensor{columns[3]},
                      multicast_output,output_bytes,by_group);
 #else
@@ -660,7 +674,7 @@ void CustomAllReduceV2::reduce_scatter_two_shot(void* kernel, const at::Tensor& 
     throw std::logic_error("reduce-scatter must follow the all-reduce's 2shot_pull choice");
   impl_->init_communicators();
 #if defined(QVAC_GRID_ENABLE_FLASHINFER_GDN_AOT)
-  (void)tvm_ffi_call(reinterpret_cast<TVMFFISafeCallType>(kernel), input.device(),
+  (void)kernel_call(reinterpret_cast<grid_kernel::Entry>(kernel), input.device(),
                      impl_->communicators.front(), OwnedTensor{input}, OwnedTensor{output}, multicast);
 #else
   throw std::runtime_error("reduce-scatter needs TVM FFI support");
@@ -676,7 +690,7 @@ void CustomAllReduceV2::reduce_scatter_sparse(void* kernel, const at::Tensor& in
     throw std::invalid_argument("sparse reduce-scatter input exceeds the pull plane");
   impl_->init_communicators();
 #if defined(QVAC_GRID_ENABLE_FLASHINFER_GDN_AOT)
-  (void)tvm_ffi_call(reinterpret_cast<TVMFFISafeCallType>(kernel), input.device(),
+  (void)kernel_call(reinterpret_cast<grid_kernel::Entry>(kernel), input.device(),
                      impl_->communicators.front(), OwnedTensor{input}, OwnedTensor{output});
 #else
   throw std::runtime_error("reduce-scatter needs TVM FFI support");
@@ -693,7 +707,7 @@ void CustomAllReduceV2::reduce_scatter_sparse_by_ids(void* kernel, const at::Ten
     throw std::invalid_argument("sparse reduce-scatter input exceeds the pull plane");
   impl_->init_communicators();
 #if defined(QVAC_GRID_ENABLE_FLASHINFER_GDN_AOT)
-  (void)tvm_ffi_call(reinterpret_cast<TVMFFISafeCallType>(kernel), input.device(),
+  (void)kernel_call(reinterpret_cast<grid_kernel::Entry>(kernel), input.device(),
                      impl_->communicators.front(), OwnedTensor{input}, OwnedTensor{output}, OwnedTensor{ids},
                      experts_per_rank);
 #else
@@ -711,7 +725,7 @@ void CustomAllReduceV2::reduce_scatter_ring(void* kernel, const at::Tensor& inpu
     throw std::invalid_argument("ring reduce-scatter input exceeds the pull plane");
   impl_->init_communicators();
 #if defined(QVAC_GRID_ENABLE_FLASHINFER_GDN_AOT)
-  (void)tvm_ffi_call(reinterpret_cast<TVMFFISafeCallType>(kernel), input.device(),
+  (void)kernel_call(reinterpret_cast<grid_kernel::Entry>(kernel), input.device(),
                      impl_->communicators.front(), OwnedTensor{input}, OwnedTensor{output});
 #else
   throw std::runtime_error("reduce-scatter needs TVM FFI support");
@@ -728,7 +742,7 @@ void* CustomAllReduceV2::ring_stage(void* kernel, const at::Device& device, std:
   impl_->init_communicators();
 #if defined(QVAC_GRID_ENABLE_FLASHINFER_GDN_AOT)
   return reinterpret_cast<void*>(static_cast<std::intptr_t>(
-      tvm_ffi_call(reinterpret_cast<TVMFFISafeCallType>(kernel), device, impl_->communicators.front(), nbytes)
+      kernel_call(reinterpret_cast<grid_kernel::Entry>(kernel), device, impl_->communicators.front(), nbytes)
           .cast<std::int64_t>()));
 #else
   throw std::runtime_error("reduce-scatter needs TVM FFI support");

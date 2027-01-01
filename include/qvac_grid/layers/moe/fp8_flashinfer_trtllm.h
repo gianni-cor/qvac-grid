@@ -77,7 +77,7 @@ class Fp8BlockFlashinferTrtllmMoEMethod final : public FusedMoEMethodBase {
   const PackageKernels* kernels_ = nullptr;
   at::Device device_{at::kCPU};
   bool pdl_ = false;
-  TVMFFISafeCallType function_ = nullptr, quantize_ = nullptr;
+  grid_kernel::Entry function_ = nullptr, quantize_ = nullptr;
   at::Tensor gemm1_clamp_limit_;
   std::unique_ptr<AutotuneTable> tuning_;
   AutotuneTable::TrtllmMoeShape tuned_shape_{};

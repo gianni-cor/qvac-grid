@@ -19,7 +19,7 @@ class KDAFusedDecode final {
       const at::Tensor& indices, const at::Tensor& norm_gate,
       const at::Tensor& dt_bias, double eps) const;
  private:
-  TVMFFISafeCallType run_ = nullptr;
+  grid_kernel::Entry run_ = nullptr;
   std::int64_t heads_, dim_, max_blocks_ = 0;
   std::optional<double> lower_bound_;
   at::Tensor wq_, wk_, wv_, bias_, a_log_, norm_;

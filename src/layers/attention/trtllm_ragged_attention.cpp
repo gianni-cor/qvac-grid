@@ -1,5 +1,5 @@
 #include "qvac_grid/layers/attention/trtllm_ragged_attention.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 #include <cmath>
 #include <stdexcept>
 
@@ -11,7 +11,7 @@ TrtllmRaggedAttention::TrtllmRaggedAttention(const PackageKernels& kernels,
       !workspace_.is_contiguous() || workspace_.get_device() != kernels.device_index())
     throw std::invalid_argument("TRT-LLM ragged attention requires a contiguous CUDA byte workspace on the kernel device");
   C10_CUDA_CHECK(cudaDeviceGetAttribute(&sms_, cudaDevAttrMultiProcessorCount, kernels.device_index()));
-  function_ = kernels.tvm_function("trtllm_fmha", "trtllm_ragged_attention");
+  function_ = kernels.kernel_function("trtllm_fmha", "trtllm_ragged_attention");
 }
 at::Tensor TrtllmRaggedAttention::forward(const at::Tensor& q, const at::Tensor& k,
     const at::Tensor& v, const at::Tensor& lengths, const at::Tensor& cu_q,
@@ -38,7 +38,7 @@ at::Tensor TrtllmRaggedAttention::forward(const at::Tensor& q, const at::Tensor&
   const auto none = nullptr;
   // Scalar bmm1_scale stays in natural-log units; the FlashInfer wrapper
   // multiplies by log2(e) only for tensor-valued scales. Disable PDL as DSA does.
-  tvm_ffi_call(function_, device, output, q, k, v, workspace_, lengths,
+  kernel_call(function_, device, output, q, k, v, workspace_, lengths,
       max_q, max_k, scale, 1.0, 1.0, lengths.numel(), std::int64_t{-1},
       cu_q, cu_k, std::int64_t{sms_}, false, true, workspace_.numel(),
       none, none, none, none, none, none, none, none, none,

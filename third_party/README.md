@@ -1,4 +1,11 @@
-# SGLang source subset
+# Kernel source subsets
+
+The [native MoE build](../docs/BUILD.md#experimental-native-moe-build-for-h100)
+uses [native/](native/) directly. This directory contains the pinned C++ and
+CUDA subset derived from SGLang, the license, third-party notices and a
+hash inventory. It contains no Python modules. The legacy tree links its
+four corresponding source directories here so both builds use one copy.
+Native builds also work with the legacy tree absent.
 
 Legacy package builds and the compile sidecar use [sglang/](sglang/) from this
 checkout. The first line of [SHA256SUMS](sglang/SHA256SUMS) records the
@@ -8,10 +15,7 @@ verifies the selected files before use. The normal build does not download
 the SGLang archive. FlashMLA, sgl-flash-attn, FlashInfer, CUTLASS and the
 Python wheels still have separate installation or download steps.
 
-The [native MoE build](../docs/BUILD.md#experimental-native-moe-build-for-h100)
-can use a standalone export of the C++ and CUDA subset. The export includes
-the licenses, third-party notices and source inventory. It excludes Python
-modules. After updating the vendored inputs, review the exported files and
+After updating the vendored inputs, review the exported files and
 update `kernels/native/sources.sha256` with the SHA-256 of the resulting
 `sources.json`. Check the recorded collective dispatch table against the
 updated generator before changing its package record.
@@ -51,12 +55,15 @@ the patches, specs, templates and reference data together. From the Grid
 repository root, choose a new output directory and run
 
 ```sh
-python3 tools/aot/vendor_sglang.py /path/to/sglang --output build-review/sglang
+python3 tools/aot/vendor_sglang.py /path/to/sglang --output build-review/sglang --split-native
+diff -ru third_party/native build-review/native
 diff -ru third_party/sglang build-review/sglang
 ```
 
 Review the file list, local includes, modifications and upstream notices.
-Replace the entire `third_party/sglang` directory with the reviewed result.
+Replace `third_party/sglang` and `third_party/native` together with the reviewed
+directories. Preserve the relative links and refresh the source pin with
+`sha256sum third_party/native/sources.json | cut -d " " -f1 > kernels/native/sources.sha256`.
 Run `python3 tests/kernels/vendor_sglang_test.py` and the package template
 tests. Rebuild the release targets and run the [GPU and model validation
 steps](../docs/BUILD.md) before refreshing validated package hashes.

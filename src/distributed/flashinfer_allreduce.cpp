@@ -1,3 +1,4 @@
+#include "qvac_grid/kernels/kernel_entry.h"
 #include <type_traits>
 #include "qvac_grid/distributed/flashinfer_allreduce.h"
 #include "qvac_grid/distributed/flashinfer_allreduce_tuning.h"
@@ -5,11 +6,7 @@
 #include <c10/cuda/CUDAStream.h>
 #include <cuda.h>
 #include <cuda_runtime_api.h>
-#include <dlpack/dlpack.h>
 #include <dlfcn.h>
-#include <tvm/ffi/container/tensor.h>
-#include <tvm/ffi/extra/c_env_api.h>
-#include <tvm/ffi/function.h>
 
 #include <array>
 #include <cstddef>
@@ -103,8 +100,8 @@ struct DlView {
     tensor.byte_offset = 0;
   }
 
-  [[nodiscard]] tvm::ffi::TensorView view() const {
-    return tvm::ffi::TensorView(&tensor);
+  [[nodiscard]] grid_kernel::TensorView view() const {
+    return grid_kernel::TensorView(&tensor);
   }
 };
 
@@ -114,23 +111,23 @@ class TvmStreamScope final {
     check_cuda(cudaGetDevice(&previous_device_), "cudaGetDevice(FlashInfer AR)");
     check_cuda(cudaSetDevice(device_), "cudaSetDevice(FlashInfer AR)");
     const auto stream = c10::cuda::getCurrentCUDAStream(device_);
-    if (TVMFFIEnvSetStream(
+    if (grid_kernel::set_stream(
             kDLCUDA, device_, stream.stream(), &previous_stream_) != 0) {
       cudaSetDevice(previous_device_);
       throw std::runtime_error(
-          "TVMFFIEnvSetStream failed for FlashInfer all-reduce");
+          "grid_kernel::set_stream failed for FlashInfer all-reduce");
     }
   }
 
   ~TvmStreamScope() {
-    TVMFFIEnvSetStream(kDLCUDA, device_, previous_stream_, nullptr);
+    grid_kernel::set_stream(kDLCUDA, device_, previous_stream_, nullptr);
     cudaSetDevice(previous_device_);
   }
 
  private:
   std::int32_t device_;
   int previous_device_{};
-  TVMFFIStreamHandle previous_stream_{nullptr};
+  grid_kernel::Stream previous_stream_{nullptr};
 };
 
 void enable_peer_access(const std::vector<int>& devices) {
@@ -160,8 +157,8 @@ void enable_peer_access(const std::vector<int>& devices) {
 
 #ifdef QVAC_GRID_NATIVE_CUDA
 extern "C" {
-std::remove_pointer_t<TVMFFISafeCallType> __tvm_ffi_trtllm_lamport_initialize;
-std::remove_pointer_t<TVMFFISafeCallType> __tvm_ffi_trtllm_allreduce_fusion;
+std::remove_pointer_t<grid_kernel::Entry> QVAC_GRID_ENTRY(trtllm_lamport_initialize);
+std::remove_pointer_t<grid_kernel::Entry> QVAC_GRID_ENTRY(trtllm_allreduce_fusion);
 }
 #endif
 
@@ -180,8 +177,8 @@ struct FlashinferAllreduce::Impl {
   void load_module(const std::string& path) {
 #ifdef QVAC_GRID_NATIVE_CUDA
     if (path == "builtin:trtllm_comm") {
-      initialize = reinterpret_cast<void*>(&__tvm_ffi_trtllm_lamport_initialize);
-      allreduce = reinterpret_cast<void*>(&__tvm_ffi_trtllm_allreduce_fusion);
+      initialize = reinterpret_cast<void*>(&QVAC_GRID_ENTRY(trtllm_lamport_initialize));
+      allreduce = reinterpret_cast<void*>(&QVAC_GRID_ENTRY(trtllm_allreduce_fusion));
       return;
     }
 #endif
@@ -190,8 +187,8 @@ struct FlashinferAllreduce::Impl {
       throw std::runtime_error(
           std::string("failed to load FlashInfer TRT-LLM communication module: ") + dlerror());
     }
-    initialize = load_symbol(module, "__tvm_ffi_trtllm_lamport_initialize");
-    allreduce = load_symbol(module, "__tvm_ffi_trtllm_allreduce_fusion");
+    initialize = load_symbol(module, QVAC_GRID_SYMBOL "trtllm_lamport_initialize");
+    allreduce = load_symbol(module, QVAC_GRID_SYMBOL "trtllm_allreduce_fusion");
   }
 
   std::array<std::vector<at::Tensor>, 3> buffers;
@@ -422,9 +419,7 @@ FlashinferAllreduce::FlashinferAllreduce(
       {
         TvmStreamScope stream(impl_->devices.front());
         const DLDataType half_dtype{kDLFloat, 16, 1};
-        tvm::ffi::Function::InvokeExternC(
-            nullptr,
-            reinterpret_cast<TVMFFISafeCallType>(impl_->initialize),
+        grid_kernel::invoke(reinterpret_cast<grid_kernel::Entry>(impl_->initialize),
             reinterpret_cast<std::int64_t>(impl_->local_allocations[2]),
             lamport_buffer_size / 2, half_dtype);
       }
@@ -574,9 +569,7 @@ FlashinferAllreduce::FlashinferAllreduce(
     {
       TvmStreamScope stream(device);
       const DLDataType half_dtype{kDLFloat, 16, 1};
-      tvm::ffi::Function::InvokeExternC(
-          nullptr,
-          reinterpret_cast<TVMFFISafeCallType>(impl_->initialize),
+      grid_kernel::invoke(reinterpret_cast<grid_kernel::Entry>(impl_->initialize),
           reinterpret_cast<std::int64_t>(
               impl_->buffers[2][rank].data_ptr()),
           lamport_buffer_size / 2,
@@ -714,9 +707,7 @@ std::vector<at::Tensor> FlashinferAllreduce::all_reduce(
     DlView output_view(output_flat);
     DlView workspace_view(impl_->workspaces[rank]);
     TvmStreamScope stream(impl_->devices[rank]);
-    tvm::ffi::Function::InvokeExternC(
-        nullptr,
-        reinterpret_cast<TVMFFISafeCallType>(impl_->allreduce),
+    grid_kernel::invoke(reinterpret_cast<grid_kernel::Entry>(impl_->allreduce),
         input_view.view(),
         impl_->world_size,
         impl_->process_rank_mode ? impl_->rank
@@ -801,9 +792,7 @@ FlashinferAllreduce::all_reduce_residual_rmsnorm(
     // rms_eps, scale_factor, layout_code, block_quant_group_size,
     // weight_bias), with launch_with_pdl=True,
     // trigger_completion_at_end=False, fp32_acc=True, weight_bias=0.0.
-    tvm::ffi::Function::InvokeExternC(
-        nullptr,
-        reinterpret_cast<TVMFFISafeCallType>(impl_->allreduce),
+    grid_kernel::invoke(reinterpret_cast<grid_kernel::Entry>(impl_->allreduce),
         input_view.view(),
         impl_->world_size,
         impl_->process_rank_mode ? impl_->rank
@@ -1114,7 +1103,7 @@ FlashinferMnnvlAllreduce::FlashinferMnnvlAllreduce(
       if (!m.module)
         throw std::runtime_error(std::string("failed to load FlashInfer MNNVL module: ") +
                                  dlerror());
-      m.fusion = load_symbol(m.module, "__tvm_ffi_trtllm_mnnvl_allreduce_fusion");
+      m.fusion = load_symbol(m.module, QVAC_GRID_SYMBOL "trtllm_mnnvl_allreduce_fusion");
 
       // MNNVLAllReduceFusionWorkspace.__init__ sizing (no buffer override).
       const std::int64_t oneshot_tokens =
@@ -1302,8 +1291,7 @@ std::pair<at::Tensor, at::Tensor> FlashinferMnnvlAllreduce::residual_rmsnorm(
   // launch_with_pdl, use_oneshot, output, residual_out, residual_in, gamma,
   // epsilon, weight_bias, quant_type, quant_out, sf_out, output_scale,
   // layout_code), with launch_with_pdl=True and weight_bias=0.0.
-  tvm::ffi::Function::InvokeExternC(
-      nullptr, reinterpret_cast<TVMFFISafeCallType>(m.fusion), input_view.view(),
+  grid_kernel::invoke(reinterpret_cast<grid_kernel::Entry>(m.fusion), input_view.view(),
       static_cast<std::int64_t>(m.mc_ptr),
       reinterpret_cast<std::int64_t>(m.uc_ptrs_dev.data_ptr()),
       static_cast<std::int64_t>(m.uc_base + m.allocation_size * static_cast<std::size_t>(m.rank)),

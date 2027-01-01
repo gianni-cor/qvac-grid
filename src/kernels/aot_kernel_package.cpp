@@ -1,3 +1,4 @@
+#include "qvac_grid/kernels/kernel_abi.h"
 #include "qvac_grid/kernels/aot_kernel_package.h"
 
 #include <cuda_runtime.h>
@@ -107,10 +108,10 @@ void AotKernelPackage::preflight(
   manifest_.verify_all(artifact_directory_);
 }
 
-std::unique_ptr<AotLibrary> AotKernelPackage::load_tvm_ffi(
+std::unique_ptr<AotLibrary> AotKernelPackage::load_kernel_module(
     const KernelArtifactRecord& artifact) const {
-  if (artifact.abi_kind != "tvm_ffi_safe_call") {
-    throw std::runtime_error("AOT artifact is not a TVM-FFI safe-call library: " +
+  if (artifact.abi_kind != QVAC_GRID_CALL_ABI) {
+    throw std::runtime_error("AOT artifact is not a kernel module: " +
                              artifact.file);
   }
   auto library = std::make_unique<AotLibrary>(

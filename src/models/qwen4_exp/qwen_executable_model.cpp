@@ -539,7 +539,7 @@ void QwenExecutableModel::alloc_memory_pool() {
     model_->reserve_ple_verify_context(runner_.state_pools().front()->speculative_rows(),
                                        configured_verify_width_);
   if (draft_)
-    (void)qwen_package_kernels(runner_.device().index()).tvm_function(
+    (void)qwen_package_kernels(runner_.device().index()).kernel_function(
         "speculative_sampling_" + std::to_string(std::gcd(std::int64_t{4}, config_.vocab_size)) + "_True", "sample");
   decode_host_input_.assign(static_cast<std::size_t>(runner_.state_slots()), -1);
   mrope_deltas_.assign(static_cast<std::size_t>(runner_.state_slots()), 0);

@@ -10,7 +10,7 @@
 #include "qvac_grid/distributed/nccl_group.h"
 #include "qvac_grid/layers/layer_boundary/ops.h"
 #include "qvac_grid/kernels/package_kernels.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 #include "qvac_grid/layers/vocab_parallel_embedding.h"
 
 #include "qvac_grid/model_executor/breakable_cuda_graph.h"
@@ -90,7 +90,7 @@ at::Tensor GlmMoeDsaMlp::forward(const at::Tensor& x) const {
   // SiluAndMul (activation_bf16_t_true).
   auto activated = at::empty({gate_up.size(0), gate_up.size(1) / 2}, gate_up.options());
   if (gate_up.size(0))
-    tvm_ffi_call(kernels_.tvm_function("activation_bf16_t_true", "run_activation"),
+    kernel_call(kernels_.kernel_function("activation_bf16_t_true", "run_activation"),
                  gate_up.device(), gate_up, activated, std::string("silu"));
   return down_.forward(activated);
 }
@@ -639,7 +639,7 @@ GlmMoeDsaNextN::GlmMoeDsaNextN(std::shared_ptr<GlmMoeDsaParameters> loaded,
                                         context_.device.index()));
   // _jit_fused_eh_norm_module's specialization; its absence is a package
   // error, never a replacement normalization.
-  fused_eh_norm_ = context_.kernels->tvm_function("sgl_kernel_jit_fused_eh_norm_" +
+  fused_eh_norm_ = context_.kernels->kernel_function("sgl_kernel_jit_fused_eh_norm_" +
       std::to_string(c.hidden_size) + "_" + (major >= 9 ? "true" : "false") + "_bf16_t",
       "fused_eh_norm");
   shared_head_norm_ = loaded_norm(norm_storage_, *parameters_, "model.shared_head.norm.weight",
@@ -657,7 +657,7 @@ at::Tensor GlmMoeDsaNextN::forward(ForwardBatch& batch, const at::Tensor& previo
     throw std::invalid_argument("GlmMoeDsa NEXTN needs contiguous BF16 target hidden rows");
   auto fused = at::empty({embedding.size(0), 2 * c.hidden_size}, embedding.options());
   if (embedding.size(0))
-    tvm_ffi_call(fused_eh_norm_, embedding.device(), embedding, previous,
+    kernel_call(fused_eh_norm_, embedding.device(), embedding, previous,
                  parameters_->tensor("model.enorm.weight"), parameters_->tensor("model.hnorm.weight"),
                  fused, c.rms_norm_eps);
   // eh_proj: an unquantized nn.Linear (F.linear).

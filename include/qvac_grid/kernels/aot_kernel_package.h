@@ -34,7 +34,7 @@ class AotKernelPackage final {
   // The kernel target of compute capability major.minor.
   [[nodiscard]] static std::string compute_capability_target(int major, int minor);
 
-  [[nodiscard]] std::unique_ptr<AotLibrary> load_tvm_ffi(
+  [[nodiscard]] std::unique_ptr<AotLibrary> load_kernel_module(
       const KernelArtifactRecord& artifact) const;
   [[nodiscard]] std::unique_ptr<AotLibrary> load_c10_dispatcher(
       const KernelArtifactRecord& artifact) const;

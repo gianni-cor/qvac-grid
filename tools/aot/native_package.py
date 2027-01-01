@@ -10,7 +10,7 @@ from pathlib import Path
 
 from native_codegen import read_spec, write
 
-ABI = "qvac_grid.cuda.v1"
+ABI = "qvac_grid.cuda.v2"
 COMMON = "qvac_grid::"
 FA3 = "qvac_grid_fa3::"
 
@@ -84,8 +84,24 @@ def registry(source):
                 entries=[{k: row[k] for k in fields if k in row} for row in source["entries"]])
 
 
-def kernel(row):
+def native_call(row):
     row = row.copy()
+    if row["abi_kind"] == "tvm_ffi_safe_call":
+        row["abi_kind"] = "native_cpp"
+        if not all(name.startswith("__tvm_ffi_") for name in row["entrypoints"]):
+            raise ValueError(f"unrecognized module entrypoints: {row['entrypoints']}")
+        row["entrypoints"] = ["qvac_grid_call_" + name.removeprefix("__tvm_ffi_")
+                              for name in row["entrypoints"]]
+        if "symbol" in row:
+            row["symbol"] = row["entrypoints"][0]
+            row["argument_layout"] = ["Context", "const Value*", "size_t", "Value*"]
+            row["selectors"] = {k: ("native_cpp" if v == "tvm_ffi" else v)
+                                for k, v in row["selectors"].items()}
+    return row
+
+
+def kernel(row):
+    row = native_call(row)
     row["semantic_operation"] = row["semantic_operation"].removeprefix("sgl_kernel_jit_")
     if row["abi_kind"] != "c10_dispatcher":
         return row
@@ -119,6 +135,8 @@ def manifest(source):
                                     "triton_runtime_compile", "flashinfer_modules") if k in source}
     result.update(format_version=5, kernel_abi=ABI, data_revision=source["upstream_sglang_commit"],
                   kernels=[kernel(row) for row in source["kernels"]])
+    if "flashinfer_modules" in result:
+        result["flashinfer_modules"] = [native_call(row) for row in result["flashinfer_modules"]]
     return result
 
 

@@ -1,3 +1,7 @@
+#include "qvac_grid/kernels/kernel_entry.h"
+#ifndef QVAC_GRID_NATIVE_PACKAGES
+#include <tvm/ffi/reflection/accessor.h>
+#endif
 #include "qvac_grid/distributed/symm_workspace.h"
 #include "qvac_grid/distributed/symmetric_memory.h"
 #include "qvac_grid/common/sha256.h"
@@ -8,9 +12,7 @@
 #include <cuda_runtime_api.h>
 #include <torch/csrc/distributed/c10d/symm_mem/SymmetricMemory.hpp>
 #if defined(QVAC_GRID_ENABLE_FLASHINFER_GDN_AOT)
-#include "qvac_grid/kernels/tvm_ffi_call.h"
-#include <tvm/ffi/container/array.h>
-#include <tvm/ffi/reflection/accessor.h>
+#include "qvac_grid/kernels/kernel_call.h"
 #endif
 
 #include <limits>
@@ -51,7 +53,7 @@ void register_collective_communicator(void* kernel) {
   const std::lock_guard lock(mutex);
   if (!kernel) throw std::invalid_argument("missing communicator registration kernel");
   if (registered) return;
-  tvm::ffi::Function::InvokeExternC(nullptr, reinterpret_cast<TVMFFISafeCallType>(kernel));
+  grid_kernel::invoke(reinterpret_cast<grid_kernel::Entry>(kernel));
   registered = true;
 #else
   throw std::runtime_error("symmetric workspace requires TVM FFI support");
@@ -72,7 +74,7 @@ struct SymmetricWorkspace::Impl {
   std::int64_t pull_offset = 0, semaphore_offset = 0, multicast_ptr = 0;
 #if defined(QVAC_GRID_ENABLE_FLASHINFER_GDN_AOT)
   std::map<std::tuple<std::int64_t, std::int64_t, std::optional<std::int64_t>>,
-           tvm::ffi::ObjectRef> communicators;
+           grid_kernel::ObjectRef> communicators;
 #endif
 };
 
@@ -136,7 +138,7 @@ void SymmetricWorkspace::finalize() {
   ws.capacity = cap;
 }
 
-const tvm::ffi::ObjectRef& SymmetricWorkspace::communicator(
+const grid_kernel::ObjectRef& SymmetricWorkspace::communicator(
     void* register_kernel, std::int64_t push_blocks, std::int64_t pull_blocks,
     std::optional<std::int64_t> multicast_blocks) {
 #if defined(QVAC_GRID_ENABLE_FLASHINFER_GDN_AOT)
@@ -149,29 +151,43 @@ const tvm::ffi::ObjectRef& SymmetricWorkspace::communicator(
   if (const auto found = ws.communicators.find(key); found != ws.communicators.end())
     return found->second;
   outside_capture(ws.group->device());
+#ifdef QVAC_GRID_NATIVE_PACKAGES
+  const auto planes = grid_kernel::invoke(reinterpret_cast<grid_kernel::Entry>(register_kernel))
+                          .cast<grid_kernel::Planes>();
+  const auto push_init = planes.push;
+  const auto pull_init = planes.pull;
+#else
   register_collective_communicator(register_kernel);
+  const auto push_init = tvm::ffi::reflection::GetMethod("sgl.distributed.PushPlane", "__ffi_init__");
+  const auto pull_init = tvm::ffi::reflection::GetMethod("sgl.distributed.PullPlane", "__ffi_init__");
+#endif
   const auto& cap = *ws.capacity;
   const auto slice = [&](std::int64_t offset, std::vector<std::int64_t> shape) {
     std::int64_t size = 1;
     for (auto dim : shape) size *= dim;
-    tvm::ffi::Array<tvm::ffi::Tensor> views;
+    grid_kernel::Array<grid_kernel::Tensor> views;
     for (const auto& slab : ws.slabs)
-      views.push_back(tvm_bridge::owning_tensor(slab.narrow(0, offset, size).view(shape)));
+      views.push_back(tensor_bridge::owning_tensor(slab.narrow(0, offset, size).view(shape)));
     return views;
   };
   const auto mc_at = [&](std::int64_t offset) { return ws.multicast_ptr ? ws.multicast_ptr + offset : 0; };
-  const auto push = tvm::ffi::reflection::GetMethod("sgl.distributed.PushPlane", "__ffi_init__")(
+  const auto push = push_init(
       ws.group->rank(), ws.group->world_size(), slice(0, {2 * ws.group->world_size(), cap.push_slot_bytes}),
-      tvm_bridge::owning_tensor(ws.epoch), mc_at(0), push_blocks);
-  const auto pull = tvm::ffi::reflection::GetMethod("sgl.distributed.PullPlane", "__ffi_init__")(
+      tensor_bridge::owning_tensor(ws.epoch), mc_at(0), push_blocks);
+  const auto pull = pull_init(
       ws.group->rank(), ws.group->world_size(), slice(ws.pull_offset, {cap.pull_bytes}),
       slice(ws.semaphore_offset, {cap.semaphores, 128}), mc_at(ws.pull_offset),
       mc_at(ws.semaphore_offset), pull_blocks);
+#ifdef QVAC_GRID_NATIVE_PACKAGES
+  auto comm = planes.create(push, pull);
+  if (multicast_blocks) planes.multicast(comm, *multicast_blocks);
+#else
   auto comm = tvm::ffi::reflection::GetMethod("sgl.distributed.Communicator", "__ffi_init__")(
-      push, pull).cast<tvm::ffi::ObjectRef>();
+      push, pull).cast<grid_kernel::ObjectRef>();
   if (multicast_blocks)
     tvm::ffi::reflection::GetMethod("sgl.distributed.Communicator", "set_pull_multicast_blocks")(
         comm, *multicast_blocks);
+#endif
   return ws.communicators.emplace(key, std::move(comm)).first->second;
 #else
   throw std::runtime_error("symmetric workspace requires TVM FFI support");

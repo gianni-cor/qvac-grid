@@ -1,5 +1,5 @@
 #include "qvac_grid/layers/attention/kda_fused_decode.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 #include <cmath>
 
 namespace qvac_grid {
@@ -16,7 +16,7 @@ KDAFusedDecode::KDAFusedDecode(const PackageKernels& kernels, std::int64_t heads
     if (!supports_heads || std::stoll(s.at("head_dim")) != dim ||
         std::stoll(s.at("conv_width")) != width) continue;
     if (run_) throw std::runtime_error("KDA fused decode has ambiguous package coverage");
-    run_ = kernels.tvm_function(artifact.operation, "run");
+    run_ = kernels.kernel_function(artifact.operation, "run");
     max_blocks_ = std::stoll(s.at("max_blocks"));
   }
 }
@@ -60,7 +60,7 @@ at::Tensor KDAFusedDecode::forward(const at::Tensor& qkv, const at::Tensor& a,
   if (!covered(qkv, a, b, conv, state, indices, gate))
     throw std::invalid_argument("KDA fused decode inputs exceed package coverage");
   auto out = at::empty({qkv.size(0), heads_ * dim_}, qkv.options());
-  tvm_ffi_call(run_, qkv.device(), qkv, a, b, conv, wq_, wk_, wv_, bias_, a_log_,
+  kernel_call(run_, qkv.device(), qkv, a, b, conv, wq_, wk_, wv_, bias_, a_log_,
       dt, gate, norm_, state, indices, out, std::pow(double(dim_), -0.5), eps,
       lower_bound_.value_or(0.0), lower_bound_.has_value());
   return out.view({1, qkv.size(0), heads_, dim_});

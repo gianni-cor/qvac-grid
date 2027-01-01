@@ -2,7 +2,7 @@
 #include "qvac_grid/kernels/native_moe.h"
 #endif
 #include "qvac_grid/layers/norm/layer_norm.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 #include <c10/cuda/CUDAGuard.h>
 #include <cmath>
 
@@ -39,7 +39,7 @@ at::Tensor LayerNorm::forward(const at::Tensor& x) const {
 #ifdef QVAC_GRID_NATIVE_MOE_CUDA
   native_moe::norm(x, weight_, out, eps_, {}, bias_);
 #else
-  if (x.size(0)) tvm_ffi_call(function_, x.device(), out, x, weight_, bias_, x.size(0), eps_);
+  if (x.size(0)) kernel_call(function_, x.device(), out, x, weight_, bias_, x.size(0), eps_);
 #endif
   return out;
 }

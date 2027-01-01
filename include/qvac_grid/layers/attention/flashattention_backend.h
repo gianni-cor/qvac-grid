@@ -51,7 +51,7 @@ class FlashAttentionBackend final : public AttentionBackend {
   std::shared_ptr<FlashAttentionOps> ops_;
   std::int64_t heads_, kv_heads_, num_splits_;
   bool has_softcap_;
-  TVMFFISafeCallType store_cache_ = nullptr;
+  grid_kernel::Entry store_cache_ = nullptr;
   const PackageKernels* kernels_;
   std::int64_t graph_max_bs_ = 0;
   std::map<std::int64_t, std::shared_ptr<FlashAttentionMetadata>> graph_metadata_;

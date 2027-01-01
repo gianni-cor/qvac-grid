@@ -3,7 +3,7 @@
 #include "qvac_grid/kernels/kernel_backend_defaults.h"
 #include "qvac_grid/kernels/package_kernels.h"
 #include "qvac_grid/model_executor/runtime_options.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 
 #ifdef QVAC_GRID_NATIVE_MOE_CUDA
 #include "native_shapes.h"
@@ -33,7 +33,7 @@ at::Tensor ordered_bf16_input(const at::Tensor& input, [[maybe_unused]] std::int
 struct Bf16GemmDispatcher::Impl {
   const PackageKernels& kernels;
   using Key = std::tuple<std::int64_t, std::int64_t, std::int64_t, bool>;
-  struct Plan { TVMFFISafeCallType function = nullptr; bool direct = false; bool warp_splitk = false; };
+  struct Plan { grid_kernel::Entry function = nullptr; bool direct = false; bool warp_splitk = false; };
   // A null function records an explicit cuBLAS selection.
   mutable std::map<Key, Plan> plans;
   mutable std::mutex mutex;
@@ -103,7 +103,7 @@ at::Tensor Bf16GemmDispatcher::apply(const at::Tensor& x, const at::Tensor& weig
   if (plan.warp_splitk) {
     // The unused bias argument aliases the first output row when no bias is
     // present; M stays dynamic.
-    tvm_ffi_call(plan.function, x.device(), weight, input,
+    kernel_call(plan.function, x.device(), weight, input,
         bias ? *bias : output[0], output);
     auto shape = x.sizes().vec();
     shape.back() = n;
@@ -111,7 +111,7 @@ at::Tensor Bf16GemmDispatcher::apply(const at::Tensor& x, const at::Tensor& weig
   }
   if (plan.direct) {
     TORCH_CHECK(!bias, "BF16 direct GEMM does not accept bias");
-    tvm_ffi_call(plan.function, x.device(), input, weight, output);
+    kernel_call(plan.function, x.device(), input, weight, output);
     auto shape = x.sizes().vec();
     shape.back() = n;
     return output.view(shape);
@@ -123,8 +123,8 @@ at::Tensor Bf16GemmDispatcher::apply(const at::Tensor& x, const at::Tensor& weig
   const auto c = output.transpose(0, 1).unsqueeze(0);
   if (bias) {
     const auto add = bias->as_strided({1, n, m}, {0, 1, 0});
-    tvm_ffi_call(plan.function, x.device(), a, b, c, add);
-  } else tvm_ffi_call(plan.function, x.device(), a, b, c);
+    kernel_call(plan.function, x.device(), a, b, c, add);
+  } else kernel_call(plan.function, x.device(), a, b, c);
   auto shape = x.sizes().vec();
   shape.back() = n;
   return output.view(shape);

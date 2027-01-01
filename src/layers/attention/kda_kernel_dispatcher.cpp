@@ -6,7 +6,7 @@
 #include "qvac_grid/kernels/autotune_table.h"
 #include "qvac_grid/kernels/package_kernels.h"
 #include "qvac_grid/kernels/cuda_kernel_capabilities.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/kernel_call.h"
 #include "qvac_grid/kernels/triton_call_abi.h"
 #include <c10/cuda/CUDAException.h>
 #include <c10/cuda/CUDAStream.h>
@@ -270,7 +270,7 @@ at::Tensor KDAKernelDispatcher::packed_decode(const at::Tensor& qkv,
       indices.scalar_type()==at::kInt && indices.is_contiguous() &&
       gate.stride(-1)==1 && beta.stride(-1)==1) {
     const auto operation=std::string("kda_packed_decode_8_")+(pdl_?"true":"false");
-    tvm_ffi_call(kernels_.tvm_function(operation,"run"),qkv.device(),
+    kernel_call(kernels_.kernel_function(operation,"run"),qkv.device(),
         qkv,gate,beta,al.reshape({-1}),dt.reshape({-1}),out.view({B,H,V}),state,indices,
         std::pow(static_cast<double>(K),-0.5),0.0,false,H);
     return out.transpose(0,1);

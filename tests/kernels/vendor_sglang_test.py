@@ -2,8 +2,10 @@
 import ast
 import hashlib
 import json
+import os
 from pathlib import Path
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -17,12 +19,26 @@ from vendor_sglang import AOT, VENDOR, spec
 
 
 class VendorTests(unittest.TestCase):
+    def test_split_sources(self):
+        with tempfile.TemporaryDirectory() as temp:
+            stage = Path(temp)
+            selected = stage / "selected"
+            shutil.copytree(VENDOR, selected)
+            vendor.split_sources(stage, selected)
+            legacy = selected.rename(stage / "sglang")
+            self.assertEqual((stage / "native/sources.json").read_bytes(),
+                             (ROOT / "third_party/native/sources.json").read_bytes())
+            for line in (legacy / "SHA256SUMS").read_text().splitlines()[1:]:
+                digest, name = line.split("  ", 1)
+                self.assertEqual(vendor.sha(legacy / name), digest)
+
     def test_inventory(self):
         manifest = VENDOR / "SHA256SUMS"
         pin, *lines = manifest.read_text().splitlines()
         self.assertEqual(pin, "# sgl-project/sglang " + vendor.SGLANG_COMMIT)
         files = {path.relative_to(VENDOR).as_posix(): vendor.sha(path)
-                 for path in VENDOR.rglob("*") if path.is_file()
+                 for base, _, names in os.walk(VENDOR, followlinks=True)
+                 for name in names for path in [Path(base) / name] if path.is_file()
                  and path != manifest and "__pycache__" not in path.parts}
         self.assertEqual(lines, [f"{files[name]}  {name}" for name in sorted(files)])
         self.assertFalse(any(path.endswith((".mu", ".so", ".cubin")) or "/diffusion/" in path

@@ -27,7 +27,7 @@ class Glm5NextAttention final {
   const PackageKernels& kernels_;
   std::int64_t heads_, q_rank_, kv_rank_, q_dim_, v_dim_, layer_;
   bool use_gdc_ = false, is_nextn_ = false;
-  TVMFFISafeCallType fused_a_gemm_ = nullptr, q_b_gemm_ = nullptr;
+  grid_kernel::Entry fused_a_gemm_ = nullptr, q_b_gemm_ = nullptr;
   std::unique_ptr<ReplicatedLinear> fused_a_;
   std::unique_ptr<ColumnParallelLinear> q_b_, kv_b_;
   std::unique_ptr<RowParallelLinear> out_;

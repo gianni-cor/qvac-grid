@@ -20,8 +20,8 @@ class RMSNorm final {
   double eps_;
   const PackageKernels* deterministic_kernels_ = nullptr;
   bool with_residual_;
-  TVMFFISafeCallType contiguous_ = nullptr, strided_ = nullptr;
-  TVMFFISafeCallType residual_ = nullptr;
+  grid_kernel::Entry contiguous_ = nullptr, strided_ = nullptr;
+  grid_kernel::Entry residual_ = nullptr;
 };
 // RMSNorm for a norm weight held by another module (fused boundaries reading a
 // layer's norm parameter): the same FlashInfer CuTe DSL kernels as RMSNorm,

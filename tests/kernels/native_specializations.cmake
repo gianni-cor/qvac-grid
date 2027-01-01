@@ -36,3 +36,23 @@ add_test(NAME qvac_grid_native_package
   COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tests/kernels/native_package_test.py"
           $<TARGET_FILE:qvac_grid_native_package_probe>)
 set_tests_properties(qvac_grid_native_package PROPERTIES LABELS "cpu;kernels;ci_cpu" TIMEOUT 60)
+
+add_test(NAME qvac_grid_kernel_inventory
+  COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tests/kernels/kernel_inventory_test.py")
+set_tests_properties(qvac_grid_kernel_inventory PROPERTIES LABELS "cpu;kernels;ci_cpu" TIMEOUT 30)
+
+if(QVAC_GRID_NATIVE_PACKAGES AND NOT QVAC_GRID_CPU_TESTS_ONLY)
+  add_executable(qvac_grid_native_entry "${PROJECT_SOURCE_DIR}/tests/kernels/native_entry.cpp")
+  target_include_directories(qvac_grid_native_entry PRIVATE "${PROJECT_SOURCE_DIR}/include"
+    ${TORCH_INCLUDE_DIRS} ${CUDAToolkit_INCLUDE_DIRS})
+  add_test(NAME qvac_grid_native_entry COMMAND qvac_grid_native_entry)
+  set_tests_properties(qvac_grid_native_entry PROPERTIES LABELS "cpu;kernels" TIMEOUT 30)
+endif()
+
+if(QVAC_GRID_NATIVE_PACKAGES AND TARGET qvac_grid_server AND TARGET qvac_grid_rank_worker)
+  add_test(NAME qvac_grid_native_linkage
+    COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tests/kernels/native_linkage_test.py"
+            "${QVAC_GRID_PACKAGE_OUTPUT_DIR}"
+            "$<TARGET_FILE:qvac_grid_server>" "$<TARGET_FILE:qvac_grid_rank_worker>")
+  set_tests_properties(qvac_grid_native_linkage PROPERTIES LABELS "cpu;kernels" TIMEOUT 90 SKIP_RETURN_CODE 77)
+endif()

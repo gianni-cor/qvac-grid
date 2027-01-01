@@ -26,7 +26,7 @@ int main() {
     for (const std::string name : {QVAC_GRID_COMMON_NAMESPACE, QVAC_GRID_FA3_NAMESPACE}) {
 #ifdef QVAC_GRID_NATIVE_PACKAGES
       const std::string record = R"({"format_version":5,"manifest_id":"abi-test","target":"sm90",
-        "architectures":["Test"],"kernel_abi":"qvac_grid.cuda.v1","data_revision":"test",
+        "architectures":["Test"],"kernel_abi":"qvac_grid.cuda.v2","data_revision":"test",
         "triton_runtime_compile":true,"kernels":[{
         "instantiation_arguments":[],"threads_per_block":0,"cluster_size":1,)"
 #else

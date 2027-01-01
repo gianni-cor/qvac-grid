@@ -12,7 +12,7 @@ std::shared_ptr<DpPackedRowGather> DpPackedRowGather::make(std::shared_ptr<NcclG
     const auto family = record.selectors.find("operation_family");
     if (family == record.selectors.end() || family->second != "dp_column_gather") continue;
     if (result->gather_) throw std::runtime_error("ambiguous DP column gather kernels");
-    result->gather_ = reinterpret_cast<void*>(kernels.tvm_function(record.operation, "column_gather"));
+    result->gather_ = reinterpret_cast<void*>(kernels.kernel_function(record.operation, "column_gather"));
   }
   if (!result->gather_) return nullptr;
   result->row_bytes_ = row_bytes;

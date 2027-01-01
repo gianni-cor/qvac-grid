@@ -1,3 +1,4 @@
+#include "qvac_grid/kernels/kernel_entry.h"
 #include "qvac_grid/models/deepseek_v41/deepseek_v41_deep_gemm_indexer.h"
 
 #include "qvac_grid/kernels/deep_gemm_aot.h"
@@ -7,11 +8,10 @@
 #include "qvac_grid/models/deepseek_v4/deepseek_v4_stream_pool.h"
 #include "qvac_grid/model_executor/multi_device_cuda_graph.h"
 #include "qvac_grid/models/deepseek_v41/deepseek_v41_cache_ops.h"
-#include "qvac_grid/kernels/tvm_ffi_bridge.h"
+#include "qvac_grid/kernels/tensor_bridge.h"
 #include "qvac_grid/utils/host_tensor.h"
 
 #include <c10/cuda/CUDAGuard.h>
-#include <tvm/ffi/function.h>
 
 #include <algorithm>
 #include <limits>
@@ -42,12 +42,12 @@ std::string module_name(const PackageKernels& kernels, const std::string& id) {
 }
 
 // AnyView points into view; both must outlive the call.
-tvm::ffi::AnyView optional_view(std::optional<tvm_bridge::DlView>& holder,
-                                std::optional<tvm::ffi::TensorView>& view, const at::Tensor& t) {
-  if (!t.defined()) return tvm::ffi::AnyView();
+grid_kernel::View optional_view(std::optional<tensor_bridge::DlView>& holder,
+                                std::optional<grid_kernel::TensorView>& view, const at::Tensor& t) {
+  if (!t.defined()) return grid_kernel::View();
   holder.emplace(t);
   view.emplace(holder->view());
-  return tvm::ffi::AnyView(*view);
+  return grid_kernel::View(*view);
 }
 
 // expand_index_page_table expands KV pages into index-K pages per row.
@@ -107,11 +107,11 @@ DeepseekV41DeepGemmIndexer::DeepseekV41DeepGemmIndexer(
   if (topk_blocks_ > 0 && index_heads != 32)
     throw std::invalid_argument("DeepGEMM's paged sparse MQA logits score 32 index heads only");
   // DeepSelect cluster tiers from the occupancy probe.
-  const auto probe = kernels.tvm_function(module_name(kernels, "occupancy_cluster_probe"),
+  const auto probe = kernels.kernel_function(module_name(kernels, "occupancy_cluster_probe"),
                                           "get_max_active_clusters");
   c10::cuda::CUDAGuard guard(static_cast<c10::DeviceIndex>(kernels.device_index()));
   for (const std::int64_t cluster : {16, 8, 4, 3, 2}) {
-    const tvm::ffi::Any rows = tvm::ffi::Function::InvokeExternC(nullptr, probe, cluster, std::int64_t{1});
+    const grid_kernel::Value rows = grid_kernel::invoke(probe, cluster, std::int64_t{1});
     const auto max_rows = rows.cast<std::int64_t>();
     if (max_rows <= 0) continue;
     if (cluster_tiers_.empty() || max_rows > cluster_tiers_.back().first)
@@ -154,18 +154,18 @@ void DeepseekV41DeepGemmIndexer::deep_select(
       }
   const auto name = "deep_select_topk_bf16_t_int32_t_false_false_false_" + std::to_string(bucket) + "_" +
                     std::to_string(cluster) + (page ? "_true" : "_false");
-  const auto fn = kernels_->tvm_function(module_name(*kernels_, name), "topk");
+  const auto fn = kernels_->kernel_function(module_name(*kernels_, name), "topk");
   const std::int64_t storage_bytes =
       static_cast<std::int64_t>(logits.storage().nbytes()) - logits.storage_offset() * 2;
-  std::optional<tvm_bridge::DlView> end_view, offset_view, table_view;
-  std::optional<tvm::ffi::TensorView> end_tv, offset_tv, table_tv;
-  tvm_bridge::DlView in(logits), idx(out);
+  std::optional<tensor_bridge::DlView> end_view, offset_view, table_view;
+  std::optional<grid_kernel::TensorView> end_tv, offset_tv, table_tv;
+  tensor_bridge::DlView in(logits), idx(out);
   const auto end_arg = optional_view(end_view, end_tv, end);
   const auto offset_arg = optional_view(offset_view, offset_tv, offsets);
   const auto table_arg = optional_view(table_view, table_tv, page_table);
-  tvm_bridge::StreamScope stream(logits.device());
-  tvm::ffi::Function::InvokeExternC(nullptr, fn, in.view(), tvm::ffi::AnyView(), idx.view(),
-      tvm::ffi::AnyView(), end_arg, offset_arg, table_arg,
+  tensor_bridge::StreamScope stream(logits.device());
+  grid_kernel::invoke(fn, in.view(), grid_kernel::View(), idx.view(),
+      grid_kernel::View(), end_arg, offset_arg, table_arg,
       static_cast<std::uint32_t>(page ? page_size : 0), static_cast<std::uint32_t>(k), storage_bytes,
       std::int32_t{-1}, page ? 0.0f : -std::numeric_limits<float>::infinity(), false);
 }
@@ -173,22 +173,22 @@ void DeepseekV41DeepGemmIndexer::deep_select(
 void DeepseekV41DeepGemmIndexer::amax8(const at::Tensor& logits, const at::Tensor& lens,
                                        at::Tensor keys) const {
   // A zero top-k bound scores every candidate block.
-  const auto fn = kernels_->tvm_function(module_name(*kernels_, "dpsk_v4_block_amax_true_bf16_t_fp32_t"),
+  const auto fn = kernels_->kernel_function(module_name(*kernels_, "dpsk_v4_block_amax_true_bf16_t_fp32_t"),
                                          "amax8_varlen");
-  tvm_bridge::DlView sv(logits), lv(lens), kv(keys);
-  tvm_bridge::StreamScope stream(logits.device());
-  tvm::ffi::Function::InvokeExternC(nullptr, fn, sv.view(), lv.view(), kv.view(), std::uint32_t{0});
+  tensor_bridge::DlView sv(logits), lv(lens), kv(keys);
+  tensor_bridge::StreamScope stream(logits.device());
+  grid_kernel::invoke(fn, sv.view(), lv.view(), kv.view(), std::uint32_t{0});
 }
 
 at::Tensor DeepseekV41DeepGemmIndexer::sort_candidate_blocks(
     at::Tensor blocks, const at::Tensor& lens, const at::Tensor& page_table,
     std::int64_t page_size) const {
   auto pages = at::empty_like(blocks);
-  const auto fn = kernels_->tvm_function(module_name(*kernels_, "dpsk_v4_candidate_block_table_true"),
+  const auto fn = kernels_->kernel_function(module_name(*kernels_, "dpsk_v4_candidate_block_table_true"),
                                          "transform");
-  tvm_bridge::DlView bv(blocks), lv(lens), tv(page_table), pv(pages);
-  tvm_bridge::StreamScope stream(blocks.device());
-  tvm::ffi::Function::InvokeExternC(nullptr, fn, bv.view(), lv.view(), tv.view(), pv.view(),
+  tensor_bridge::DlView bv(blocks), lv(lens), tv(page_table), pv(pages);
+  tensor_bridge::StreamScope stream(blocks.device());
+  grid_kernel::invoke(fn, bv.view(), lv.view(), tv.view(), pv.view(),
                                     static_cast<std::uint32_t>(page_size));
   return pages;
 }
@@ -196,11 +196,11 @@ at::Tensor DeepseekV41DeepGemmIndexer::sort_candidate_blocks(
 void DeepseekV41DeepGemmIndexer::topk_bf16_small(const at::Tensor& logits, const at::Tensor& lens,
                                                  const at::Tensor& page_table, at::Tensor out,
                                                  std::int64_t page_size) const {
-  const auto fn = kernels_->tvm_function(module_name(*kernels_, "dpsk_v4_topk_bf16_small_true"),
+  const auto fn = kernels_->kernel_function(module_name(*kernels_, "dpsk_v4_topk_bf16_small_true"),
                                          "topk_transform");
-  tvm_bridge::DlView sv(logits), lv(lens), tv(page_table), ov(out);
-  tvm_bridge::StreamScope stream(logits.device());
-  tvm::ffi::Function::InvokeExternC(nullptr, fn, sv.view(), lv.view(), tv.view(), ov.view(),
+  tensor_bridge::DlView sv(logits), lv(lens), tv(page_table), ov(out);
+  tensor_bridge::StreamScope stream(logits.device());
+  grid_kernel::invoke(fn, sv.view(), lv.view(), tv.view(), ov.view(),
                                     static_cast<std::uint32_t>(page_size));
 }
 
@@ -231,11 +231,11 @@ DeepseekV41DeepGemmIndexer::PackedQuery DeepseekV41DeepGemmIndexer::pack_query(
   if (rows) {
     const auto name = "dpsk_v4_index_q_rope_pack_" + std::to_string(dim) + "_" +
                       std::to_string(indexer.rope_dim()) + "_true";
-    const auto fn = kernels_->tvm_function(module_name(*kernels_, name), "index_q_weights");
+    const auto fn = kernels_->kernel_function(module_name(*kernels_, name), "index_q_weights");
     auto freqs = freqs_real.contiguous();
-    tvm_bridge::DlView iv(raw), fv(freqs), pv(positions), yv(payload), sv(scale), hv(head_weights), wv(weights);
-    tvm_bridge::StreamScope stream(raw.device());
-    tvm::ffi::Function::InvokeExternC(nullptr, fn, iv.view(), fv.view(), pv.view(), yv.view(), sv.view(),
+    tensor_bridge::DlView iv(raw), fv(freqs), pv(positions), yv(payload), sv(scale), hv(head_weights), wv(weights);
+    tensor_bridge::StreamScope stream(raw.device());
+    grid_kernel::invoke(fn, iv.view(), fv.view(), pv.view(), yv.view(), sv.view(),
                                       hv.view(), wv.view(), indexer.head_weight_scale());
   }
   // The FP4 scorer takes BF16 head weights.

@@ -1,4 +1,8 @@
 #ifdef QVAC_GRID_NATIVE_MOE_CUDA
+#include "qvac_grid/kernels/kernel_entry.h"
+#ifndef QVAC_GRID_NATIVE_PACKAGES
+#include <tvm/ffi/extra/module.h>
+#endif
 #include "qvac_grid/kernels/native_moe.h"
 #include "native_shapes.h"
 #endif
@@ -15,16 +19,13 @@
 #include <ATen/cuda/CachingHostAllocator.h>
 #include <cublas_v2.h>
 #include <cuda_runtime_api.h>
-#include "qvac_grid/kernels/tvm_ffi_bridge.h"
-#include "qvac_grid/kernels/tvm_ffi_call.h"
+#include "qvac_grid/kernels/tensor_bridge.h"
+#include "qvac_grid/kernels/kernel_call.h"
 
 #include <dlfcn.h>
 
 #include <c10/cuda/CUDAGuard.h>
 #include <c10/cuda/CUDAStream.h>
-#include <tvm/ffi/function.h>
-#include <tvm/ffi/container/tuple.h>
-#include <tvm/ffi/extra/module.h>
 
 #include <algorithm>
 #include <bit>
@@ -40,11 +41,12 @@
 #include <vector>
 
 #ifdef QVAC_GRID_NATIVE_MOE_CUDA
-extern "C" std::remove_pointer_t<TVMFFISafeCallType> __tvm_ffi_grid_ordered_paged;
+extern "C" std::remove_pointer_t<grid_kernel::Entry> QVAC_GRID_ENTRY(grid_ordered_paged);
 #endif
 
 namespace qvac_grid {
 
+#ifndef QVAC_GRID_NATIVE_PACKAGES
 struct TilelangLoadedModule {
   tvm::ffi::Module module;
   tvm::ffi::Function function;
@@ -55,6 +57,7 @@ struct TilelangLoadedModule {
       : module(tvm::ffi::Module::LoadFromFile(library_path.string())),
         function(module->GetFunction(function_name, true).value()) {}
 };
+#endif
 
 namespace {
 
@@ -123,6 +126,7 @@ void DeepseekAotOps::launch_triton(std::string_view kernel, TritonLaunchArgs& ar
                               c10::cuda::getCurrentCUDAStream(device_index_).stream()));
 }
 
+#ifndef QVAC_GRID_NATIVE_PACKAGES
 std::shared_ptr<TilelangLoadedModule> DeepseekAotOps::load_tilelang(
     const std::string& entry_json, const char* function) {
   // Built at run time by the sidecar. Its module resolves the TVM runtime's
@@ -133,6 +137,7 @@ std::shared_ptr<TilelangLoadedModule> DeepseekAotOps::load_tilelang(
   (void)load_tilelang_tvm_runtime(compiled.tvm_runtime);
   return std::make_shared<TilelangLoadedModule>(compiled.library, function);
 }
+#endif
 
 std::shared_ptr<const MhcKernels> DeepseekAotOps::mhc_kernels() const {
   std::call_once(mhc_kernels_once_, [this] { mhc_kernels_ = make_package_mhc_kernels(*kernels_); });
@@ -896,19 +901,17 @@ at::Tensor DeepseekAotOps::silu_and_mul_clamp(
   }
   const auto& artifact = unique_artifact(
       "sgl_kernel_jit_dpsk_v4_silu_and_mul_clamp_bf16_t_true",
-      "tvm_ffi_safe_call");
+      QVAC_GRID_CALL_ABI);
   if (!silu_and_mul_clamp_library_) {
-    silu_and_mul_clamp_library_ = package_->load_tvm_ffi(artifact);
+    silu_and_mul_clamp_library_ = package_->load_kernel_module(artifact);
   }
   at::Tensor output = at::empty(
       {gate_up.size(0), gate_up.size(1) / 2}, gate_up.options());
-  tvm_bridge::DlView input_view(gate_up);
-  tvm_bridge::DlView output_view(output);
-  tvm_bridge::StreamScope stream(gate_up.device());
-  tvm::ffi::Function::InvokeExternC(
-      nullptr,
-      reinterpret_cast<TVMFFISafeCallType>(
-          silu_and_mul_clamp_library_->symbol("__tvm_ffi_run")),
+  tensor_bridge::DlView input_view(gate_up);
+  tensor_bridge::DlView output_view(output);
+  tensor_bridge::StreamScope stream(gate_up.device());
+  grid_kernel::invoke(reinterpret_cast<grid_kernel::Entry>(
+          silu_and_mul_clamp_library_->symbol(QVAC_GRID_SYMBOL "run")),
       input_view.view(), output_view.view(), static_cast<float>(swiglu_limit));
   return output;
 }
@@ -943,19 +946,17 @@ void DeepseekAotOps::q_norm_rope_out(
   }
   const auto& artifact = unique_artifact(
       "sgl_kernel_jit_dpsk_v4_main_q_norm_rope_bf16_t_512_64_true_true",
-      "tvm_ffi_safe_call");
+      QVAC_GRID_CALL_ABI);
   if (!q_norm_rope_library_) {
-    q_norm_rope_library_ = package_->load_tvm_ffi(artifact);
+    q_norm_rope_library_ = package_->load_kernel_module(artifact);
   }
-  tvm_bridge::DlView q_view(q);
-  tvm_bridge::DlView output_view(output);
-  tvm_bridge::DlView freqs_view(freqs_real);
-  tvm_bridge::DlView positions_view(positions);
-  tvm_bridge::StreamScope stream(q.device());
-  tvm::ffi::Function::InvokeExternC(
-      nullptr,
-      reinterpret_cast<TVMFFISafeCallType>(
-          q_norm_rope_library_->symbol("__tvm_ffi_forward")),
+  tensor_bridge::DlView q_view(q);
+  tensor_bridge::DlView output_view(output);
+  tensor_bridge::DlView freqs_view(freqs_real);
+  tensor_bridge::DlView positions_view(positions);
+  tensor_bridge::StreamScope stream(q.device());
+  grid_kernel::invoke(reinterpret_cast<grid_kernel::Entry>(
+          q_norm_rope_library_->symbol(QVAC_GRID_SYMBOL "forward")),
       q_view.view(), output_view.view(), freqs_view.view(),
       positions_view.view(), static_cast<float>(eps));
 }
@@ -976,19 +977,17 @@ void DeepseekAotOps::rope_inplace(
     throw std::invalid_argument("invalid DSV4 inverse RoPE input");
   }
   const auto& artifact = unique_artifact(
-      "sgl_kernel_jit_dpsk_v4_fused_rope_true", "tvm_ffi_safe_call");
+      "sgl_kernel_jit_dpsk_v4_fused_rope_true", QVAC_GRID_CALL_ABI);
   if (!rope_library_) {
-    rope_library_ = package_->load_tvm_ffi(artifact);
+    rope_library_ = package_->load_kernel_module(artifact);
   }
-  tvm_bridge::DlView q_view(q_rope);
-  tvm_bridge::DlView freqs_view(freqs_real);
-  tvm_bridge::DlView positions_view(positions);
-  tvm_bridge::StreamScope stream(q_rope.device());
-  const tvm::ffi::AnyView no_k;
-  tvm::ffi::Function::InvokeExternC(
-      nullptr,
-      reinterpret_cast<TVMFFISafeCallType>(
-          rope_library_->symbol("__tvm_ffi_forward")),
+  tensor_bridge::DlView q_view(q_rope);
+  tensor_bridge::DlView freqs_view(freqs_real);
+  tensor_bridge::DlView positions_view(positions);
+  tensor_bridge::StreamScope stream(q_rope.device());
+  const grid_kernel::View no_k;
+  grid_kernel::invoke(reinterpret_cast<grid_kernel::Entry>(
+          rope_library_->symbol(QVAC_GRID_SYMBOL "forward")),
       q_view.view(), no_k, freqs_view.view(),
       positions_view.view(), inverse);
 }
@@ -1025,20 +1024,18 @@ void DeepseekAotOps::kv_norm_rope_store(
   const auto& artifact = unique_artifact(
       "sgl_kernel_jit_dpsk_v4_main_k_norm_rope_flashmla_bf16_t_512_64_"
       "256_V4_true",
-      "tvm_ffi_safe_call");
+      QVAC_GRID_CALL_ABI);
   if (!kv_norm_rope_store_library_)
-    kv_norm_rope_store_library_ = package_->load_tvm_ffi(artifact);
-  tvm_bridge::DlView kv_view(kv);
-  tvm_bridge::DlView weight_view(kv_weight);
-  tvm_bridge::DlView freqs_view(freqs_real);
-  tvm_bridge::DlView positions_view(positions);
-  tvm_bridge::DlView locations_view(out_locations);
-  tvm_bridge::DlView cache_view(cache);
-  tvm_bridge::StreamScope stream(kv.device());
-  tvm::ffi::Function::InvokeExternC(
-      nullptr,
-      reinterpret_cast<TVMFFISafeCallType>(
-          kv_norm_rope_store_library_->symbol("__tvm_ffi_forward")),
+    kv_norm_rope_store_library_ = package_->load_kernel_module(artifact);
+  tensor_bridge::DlView kv_view(kv);
+  tensor_bridge::DlView weight_view(kv_weight);
+  tensor_bridge::DlView freqs_view(freqs_real);
+  tensor_bridge::DlView positions_view(positions);
+  tensor_bridge::DlView locations_view(out_locations);
+  tensor_bridge::DlView cache_view(cache);
+  tensor_bridge::StreamScope stream(kv.device());
+  grid_kernel::invoke(reinterpret_cast<grid_kernel::Entry>(
+          kv_norm_rope_store_library_->symbol(QVAC_GRID_SYMBOL "forward")),
       kv_view.view(), weight_view.view(), freqs_view.view(),
       positions_view.view(), locations_view.view(), cache_view.view(),
       static_cast<float>(eps));
@@ -1122,19 +1119,17 @@ DeepseekAotOps::compress_prefill_contiguous(
       : (compress_ratio == 4 ? compress_c4_512_library_
                              : compress_c128_512_library_);
   if (!library)
-    library = package_->load_tvm_ffi(
-        unique_artifact(operation, "tvm_ffi_safe_call"));
-  tvm_bridge::DlView state_view(state);
-  tvm_bridge::DlView input_view(kv_score_input);
-  tvm_bridge::DlView output_view(output);
-  tvm_bridge::DlView ape_view(ape);
-  tvm_bridge::DlView plan_view(plan);
-  tvm_bridge::DlView write_view(write_plan);
-  tvm_bridge::StreamScope stream(kv_score_input.device());
-  tvm::ffi::Function::InvokeExternC(
-      nullptr,
-      reinterpret_cast<TVMFFISafeCallType>(
-          library->symbol("__tvm_ffi_prefill")),
+    library = package_->load_kernel_module(
+        unique_artifact(operation, QVAC_GRID_CALL_ABI));
+  tensor_bridge::DlView state_view(state);
+  tensor_bridge::DlView input_view(kv_score_input);
+  tensor_bridge::DlView output_view(output);
+  tensor_bridge::DlView ape_view(ape);
+  tensor_bridge::DlView plan_view(plan);
+  tensor_bridge::DlView write_view(write_plan);
+  tensor_bridge::StreamScope stream(kv_score_input.device());
+  grid_kernel::invoke(reinterpret_cast<grid_kernel::Entry>(
+          library->symbol(QVAC_GRID_SYMBOL "prefill")),
       state_view.view(), input_view.view(), output_view.view(),
       ape_view.view(), plan_view.view(), write_view.view());
   return {std::move(output), std::move(plan), std::move(state)};
@@ -1205,8 +1200,8 @@ DeepseekAotOps::prepare_compress_prefill_paged(
         "invalid DSV4 paged prefill compressor metadata input");
   }
   if (!compress_plan_library_) {
-    compress_plan_library_ = package_->load_tvm_ffi(unique_artifact(
-        "sgl_kernel_jit_dpsk_v4_compress_plan", "tvm_ffi_safe_call"));
+    compress_plan_library_ = package_->load_kernel_module(unique_artifact(
+        "sgl_kernel_jit_dpsk_v4_compress_plan", QVAC_GRID_CALL_ABI));
   }
   // Host lengths need a pinned scratch of num_q_tokens * kPrefillPlanBytes for
   // the plans the planner uploads.
@@ -1215,17 +1210,15 @@ DeepseekAotOps::prepare_compress_prefill_paged(
   at::Tensor pin_buffer = at::empty(
       {host_lengths ? num_query_tokens * kPrefillPlanBytes : 0},
       at::TensorOptions().device(at::kCPU).dtype(at::kByte).pinned_memory(host_lengths));
-  tvm_bridge::DlView request_view(request_indices);
-  tvm_bridge::DlView mapping_view(request_to_token);
-  tvm_bridge::DlView full_to_state_view(full_to_state);
-  tvm_bridge::DlView sequence_view(sequence_lengths);
-  tvm_bridge::DlView extend_view(extend_lengths);
-  tvm_bridge::DlView pin_view(pin_buffer);
-  tvm_bridge::StreamScope stream(request_indices.device());
-  tvm::ffi::Any plan_any = tvm::ffi::Function::InvokeExternC(
-      nullptr,
-      reinterpret_cast<TVMFFISafeCallType>(
-          compress_plan_library_->symbol("__tvm_ffi_plan_prefill")),
+  tensor_bridge::DlView request_view(request_indices);
+  tensor_bridge::DlView mapping_view(request_to_token);
+  tensor_bridge::DlView full_to_state_view(full_to_state);
+  tensor_bridge::DlView sequence_view(sequence_lengths);
+  tensor_bridge::DlView extend_view(extend_lengths);
+  tensor_bridge::DlView pin_view(pin_buffer);
+  tensor_bridge::StreamScope stream(request_indices.device());
+  grid_kernel::Value plan_any = grid_kernel::invoke(reinterpret_cast<grid_kernel::Entry>(
+          compress_plan_library_->symbol(QVAC_GRID_SYMBOL "plan_prefill")),
       request_view.view(), mapping_view.view(), full_to_state_view.view(),
       sequence_view.view(), extend_view.view(), pin_view.view(),
       static_cast<std::uint32_t>(num_query_tokens),
@@ -1234,7 +1227,7 @@ DeepseekAotOps::prepare_compress_prefill_paged(
       static_cast<std::int32_t>(ring_size), use_req_ring,
       use_cuda_graph);
   auto plans = plan_any.cast<
-      tvm::ffi::Tuple<tvm::ffi::Tensor, tvm::ffi::Tensor>>();
+      grid_kernel::Tuple<grid_kernel::Tensor, grid_kernel::Tensor>>();
   if (host_lengths) {
     // The planner's uploads read the scratch asynchronously: keep the
     // caching host allocator from reusing it before they ran.
@@ -1292,19 +1285,17 @@ DeepseekCompressPrefillResult DeepseekAotOps::compress_prefill_paged(
       : (compress_ratio == 4 ? compress_c4_512_library_
                              : compress_c128_512_library_);
   if (!library)
-    library = package_->load_tvm_ffi(
-        unique_artifact(operation, "tvm_ffi_safe_call"));
-  tvm_bridge::DlView state_view(state);
-  tvm_bridge::DlView input_view(kv_score_input);
-  tvm_bridge::DlView output_view(output);
-  tvm_bridge::DlView ape_view(ape);
-  tvm_bridge::DlView plan_view(metadata.plan);
-  tvm_bridge::DlView write_view(metadata.write_plan);
-  tvm_bridge::StreamScope stream(kv_score_input.device());
-  tvm::ffi::Function::InvokeExternC(
-      nullptr,
-      reinterpret_cast<TVMFFISafeCallType>(
-          library->symbol("__tvm_ffi_prefill")),
+    library = package_->load_kernel_module(
+        unique_artifact(operation, QVAC_GRID_CALL_ABI));
+  tensor_bridge::DlView state_view(state);
+  tensor_bridge::DlView input_view(kv_score_input);
+  tensor_bridge::DlView output_view(output);
+  tensor_bridge::DlView ape_view(ape);
+  tensor_bridge::DlView plan_view(metadata.plan);
+  tensor_bridge::DlView write_view(metadata.write_plan);
+  tensor_bridge::StreamScope stream(kv_score_input.device());
+  grid_kernel::invoke(reinterpret_cast<grid_kernel::Entry>(
+          library->symbol(QVAC_GRID_SYMBOL "prefill")),
       state_view.view(), input_view.view(), output_view.view(),
       ape_view.view(), plan_view.view(), write_view.view());
   return {std::move(output), metadata.plan, std::move(state)};
@@ -1343,21 +1334,19 @@ DeepseekAotOps::compress_decode_contiguous(
     throw std::invalid_argument("invalid DSV4 contiguous compressor decode input");
   }
   if (!compress_plan_library_) {
-    compress_plan_library_ = package_->load_tvm_ffi(unique_artifact(
-        "sgl_kernel_jit_dpsk_v4_compress_plan", "tvm_ffi_safe_call"));
+    compress_plan_library_ = package_->load_kernel_module(unique_artifact(
+        "sgl_kernel_jit_dpsk_v4_compress_plan", QVAC_GRID_CALL_ABI));
   }
   at::Tensor request_indices = at::zeros_like(sequence_lengths);
-  tvm_bridge::DlView request_view(request_indices);
-  tvm_bridge::DlView lengths_view(sequence_lengths);
-  tvm_bridge::StreamScope stream(kv_score_input.device());
-  tvm::ffi::Any plan_any = tvm::ffi::Function::InvokeExternC(
-      nullptr,
-      reinterpret_cast<TVMFFISafeCallType>(
-          compress_plan_library_->symbol("__tvm_ffi_plan_decode_legacy")),
+  tensor_bridge::DlView request_view(request_indices);
+  tensor_bridge::DlView lengths_view(sequence_lengths);
+  tensor_bridge::StreamScope stream(kv_score_input.device());
+  grid_kernel::Value plan_any = grid_kernel::invoke(reinterpret_cast<grid_kernel::Entry>(
+          compress_plan_library_->symbol(QVAC_GRID_SYMBOL "plan_decode_legacy")),
       request_view.view(), lengths_view.view(),
       static_cast<std::int32_t>(compress_ratio));
   at::Tensor plan = at::fromDLPack(
-      plan_any.cast<tvm::ffi::Tensor>().ToDLPack());
+      plan_any.cast<grid_kernel::Tensor>().ToDLPack());
 
   at::Tensor output = at::empty(
       {kv_score_input.size(0), head_dim}, kv_score_input.options());
@@ -1371,17 +1360,15 @@ DeepseekAotOps::compress_decode_contiguous(
       : (compress_ratio == 4 ? compress_c4_512_library_
                              : compress_c128_512_library_);
   if (!library)
-    library = package_->load_tvm_ffi(
-        unique_artifact(operation, "tvm_ffi_safe_call"));
-  tvm_bridge::DlView state_view(state);
-  tvm_bridge::DlView input_view(kv_score_input);
-  tvm_bridge::DlView output_view(output);
-  tvm_bridge::DlView ape_view(ape);
-  tvm_bridge::DlView plan_view(plan);
-  tvm::ffi::Function::InvokeExternC(
-      nullptr,
-      reinterpret_cast<TVMFFISafeCallType>(
-          library->symbol("__tvm_ffi_decode")),
+    library = package_->load_kernel_module(
+        unique_artifact(operation, QVAC_GRID_CALL_ABI));
+  tensor_bridge::DlView state_view(state);
+  tensor_bridge::DlView input_view(kv_score_input);
+  tensor_bridge::DlView output_view(output);
+  tensor_bridge::DlView ape_view(ape);
+  tensor_bridge::DlView plan_view(plan);
+  grid_kernel::invoke(reinterpret_cast<grid_kernel::Entry>(
+          library->symbol(QVAC_GRID_SYMBOL "decode")),
       state_view.view(), input_view.view(), output_view.view(),
       ape_view.view(), plan_view.view());
   return {std::move(output), std::move(plan)};
@@ -1432,24 +1419,22 @@ DeepseekCompressDecodeMetadata DeepseekAotOps::prepare_compress_decode_paged(
     throw std::invalid_argument("invalid DSV4 paged decode compressor metadata input");
   }
   if (!compress_plan_library_) {
-    compress_plan_library_ = package_->load_tvm_ffi(unique_artifact(
-        "sgl_kernel_jit_dpsk_v4_compress_plan", "tvm_ffi_safe_call"));
+    compress_plan_library_ = package_->load_kernel_module(unique_artifact(
+        "sgl_kernel_jit_dpsk_v4_compress_plan", QVAC_GRID_CALL_ABI));
   }
-  tvm_bridge::DlView request_view(request_indices);
-  tvm_bridge::DlView mapping_view(request_to_token);
-  tvm_bridge::DlView full_view(full_to_state);
-  tvm_bridge::DlView sequence_view(sequence_lengths);
-  tvm_bridge::StreamScope stream(request_indices.device());
-  tvm::ffi::Any plan_any = tvm::ffi::Function::InvokeExternC(
-      nullptr,
-      reinterpret_cast<TVMFFISafeCallType>(
-          compress_plan_library_->symbol("__tvm_ffi_plan_decode")),
+  tensor_bridge::DlView request_view(request_indices);
+  tensor_bridge::DlView mapping_view(request_to_token);
+  tensor_bridge::DlView full_view(full_to_state);
+  tensor_bridge::DlView sequence_view(sequence_lengths);
+  tensor_bridge::StreamScope stream(request_indices.device());
+  grid_kernel::Value plan_any = grid_kernel::invoke(reinterpret_cast<grid_kernel::Entry>(
+          compress_plan_library_->symbol(QVAC_GRID_SYMBOL "plan_decode")),
       request_view.view(), mapping_view.view(), full_view.view(),
       sequence_view.view(), static_cast<std::int32_t>(compress_ratio),
       static_cast<std::int32_t>(swa_page_size),
       static_cast<std::int32_t>(ring_size), use_req_ring);
   at::Tensor plan = at::fromDLPack(
-      plan_any.cast<tvm::ffi::Tensor>().ToDLPack());
+      plan_any.cast<grid_kernel::Tensor>().ToDLPack());
   return {compress_ratio, std::move(plan)};
 }
 
@@ -1483,7 +1468,7 @@ DeepseekCompressDecodeResult DeepseekAotOps::compress_decode_paged(
       metadata.plan.sizes() != at::IntArrayRef({kv_score_input.size(0), 16})) {
     throw std::invalid_argument("invalid DSV4 paged compressor decode input or metadata");
   }
-  tvm_bridge::StreamScope stream(kv_score_input.device());
+  tensor_bridge::StreamScope stream(kv_score_input.device());
   at::Tensor output = at::empty(
       {kv_score_input.size(0), head_dim}, kv_score_input.options());
   const char* operation = head_dim == 128
@@ -1496,16 +1481,14 @@ DeepseekCompressDecodeResult DeepseekAotOps::compress_decode_paged(
       : (compress_ratio == 4 ? compress_c4_512_library_
                              : compress_c128_512_library_);
   if (!library)
-    library = package_->load_tvm_ffi(
-        unique_artifact(operation, "tvm_ffi_safe_call"));
-  tvm_bridge::DlView state_view(state);
-  tvm_bridge::DlView input_view(kv_score_input);
-  tvm_bridge::DlView output_view(output);
-  tvm_bridge::DlView ape_view(ape);
-  tvm_bridge::DlView plan_view(metadata.plan);
-  tvm::ffi::Function::InvokeExternC(
-      nullptr,
-      reinterpret_cast<TVMFFISafeCallType>(library->symbol("__tvm_ffi_decode")),
+    library = package_->load_kernel_module(
+        unique_artifact(operation, QVAC_GRID_CALL_ABI));
+  tensor_bridge::DlView state_view(state);
+  tensor_bridge::DlView input_view(kv_score_input);
+  tensor_bridge::DlView output_view(output);
+  tensor_bridge::DlView ape_view(ape);
+  tensor_bridge::DlView plan_view(metadata.plan);
+  grid_kernel::invoke(reinterpret_cast<grid_kernel::Entry>(library->symbol(QVAC_GRID_SYMBOL "decode")),
       state_view.view(), input_view.view(), output_view.view(),
       ape_view.view(), plan_view.view());
   return {std::move(output), metadata.plan};
@@ -1553,19 +1536,17 @@ void DeepseekAotOps::compress_norm_rope_store(
       : (compress_ratio == 4 ? compress_norm_c4_512_library_
                              : compress_norm_c128_512_library_);
   if (!library)
-    library = package_->load_tvm_ffi(
-        unique_artifact(operation, "tvm_ffi_safe_call"));
-  tvm_bridge::DlView input_view(compressed);
-  tvm_bridge::DlView plan_view(plan);
-  tvm_bridge::DlView weight_view(norm_weight);
-  tvm_bridge::DlView freqs_view(freqs_real);
-  tvm_bridge::DlView locations_view(out_locations);
-  tvm_bridge::DlView cache_view(cache);
-  tvm_bridge::StreamScope stream(compressed.device());
-  tvm::ffi::Function::InvokeExternC(
-      nullptr,
-      reinterpret_cast<TVMFFISafeCallType>(
-          library->symbol("__tvm_ffi_forward")),
+    library = package_->load_kernel_module(
+        unique_artifact(operation, QVAC_GRID_CALL_ABI));
+  tensor_bridge::DlView input_view(compressed);
+  tensor_bridge::DlView plan_view(plan);
+  tensor_bridge::DlView weight_view(norm_weight);
+  tensor_bridge::DlView freqs_view(freqs_real);
+  tensor_bridge::DlView locations_view(out_locations);
+  tensor_bridge::DlView cache_view(cache);
+  tensor_bridge::StreamScope stream(compressed.device());
+  grid_kernel::invoke(reinterpret_cast<grid_kernel::Entry>(
+          library->symbol(QVAC_GRID_SYMBOL "forward")),
       input_view.view(), plan_view.view(), weight_view.view(),
       static_cast<float>(eps), freqs_view.view(), locations_view.view(),
       cache_view.view(), decode, static_cast<std::uint32_t>(compress_ratio));
@@ -1704,26 +1685,24 @@ DeepseekIndexerQuery DeepseekAotOps::q_indexer_rope_hadamard_quant(
     throw std::invalid_argument("invalid DSV4 indexer query input");
   }
   if (!q_indexer_library_) {
-    q_indexer_library_ = package_->load_tvm_ffi(unique_artifact(
+    q_indexer_library_ = package_->load_kernel_module(unique_artifact(
         "sgl_kernel_jit_dpsk_v4_main_q_indexer_rope_hadamard_quant_bf16_t_true",
-        "tvm_ffi_safe_call"));
+        QVAC_GRID_CALL_ABI));
   }
   at::Tensor query_fp8 = at::empty(
       query.sizes(), query.options().dtype(at::kFloat8_e4m3fn));
   at::Tensor scaled_weights = at::empty(
       {query.size(0), query.size(1), 1},
       weights.options().dtype(at::kFloat));
-  tvm_bridge::DlView query_view(query);
-  tvm_bridge::DlView query_fp8_view(query_fp8);
-  tvm_bridge::DlView weights_view(weights);
-  tvm_bridge::DlView scaled_weights_view(scaled_weights);
-  tvm_bridge::DlView freqs_view(freqs_real);
-  tvm_bridge::DlView positions_view(positions);
-  tvm_bridge::StreamScope stream(query.device());
-  tvm::ffi::Function::InvokeExternC(
-      nullptr,
-      reinterpret_cast<TVMFFISafeCallType>(
-          q_indexer_library_->symbol("__tvm_ffi_forward")),
+  tensor_bridge::DlView query_view(query);
+  tensor_bridge::DlView query_fp8_view(query_fp8);
+  tensor_bridge::DlView weights_view(weights);
+  tensor_bridge::DlView scaled_weights_view(scaled_weights);
+  tensor_bridge::DlView freqs_view(freqs_real);
+  tensor_bridge::DlView positions_view(positions);
+  tensor_bridge::StreamScope stream(query.device());
+  grid_kernel::invoke(reinterpret_cast<grid_kernel::Entry>(
+          q_indexer_library_->symbol(QVAC_GRID_SYMBOL "forward")),
       query_view.view(), query_fp8_view.view(), weights_view.view(),
       scaled_weights_view.view(), static_cast<float>(weight_scale),
       freqs_view.view(), positions_view.view());
@@ -1749,22 +1728,20 @@ at::Tensor DeepseekAotOps::topk_transform_c4(
     throw std::invalid_argument("invalid DSV4 C4 Top-K input");
   }
   if (!topk_v1_library_) {
-    topk_v1_library_ = package_->load_tvm_ffi(unique_artifact(
-        "sgl_kernel_jit_dpsk_v4_topk_v1_true", "tvm_ffi_safe_call"));
+    topk_v1_library_ = package_->load_kernel_module(unique_artifact(
+        "sgl_kernel_jit_dpsk_v4_topk_v1_true", QVAC_GRID_CALL_ABI));
   }
   at::Tensor page_indices = at::empty(
       {scores.size(0), kTopK}, seq_lens.options());
   at::Tensor raw_indices = at::empty_like(page_indices);
-  tvm_bridge::DlView scores_view(scores);
-  tvm_bridge::DlView seq_lens_view(seq_lens);
-  tvm_bridge::DlView page_table_view(page_table);
-  tvm_bridge::DlView page_indices_view(page_indices);
-  tvm_bridge::DlView raw_indices_view(raw_indices);
-  tvm_bridge::StreamScope stream(scores.device());
-  tvm::ffi::Function::InvokeExternC(
-      nullptr,
-      reinterpret_cast<TVMFFISafeCallType>(
-          topk_v1_library_->symbol("__tvm_ffi_topk_transform")),
+  tensor_bridge::DlView scores_view(scores);
+  tensor_bridge::DlView seq_lens_view(seq_lens);
+  tensor_bridge::DlView page_table_view(page_table);
+  tensor_bridge::DlView page_indices_view(page_indices);
+  tensor_bridge::DlView raw_indices_view(raw_indices);
+  tensor_bridge::StreamScope stream(scores.device());
+  grid_kernel::invoke(reinterpret_cast<grid_kernel::Entry>(
+          topk_v1_library_->symbol(QVAC_GRID_SYMBOL "topk_transform")),
       scores_view.view(), seq_lens_view.view(), page_table_view.view(),
       page_indices_view.view(), page_size, raw_indices_view.view());
   return raw_indices;
@@ -1786,13 +1763,11 @@ void DeepseekAotOps::plan_topk_v2(
     throw std::invalid_argument("invalid DSV4 Top-K v2 plan input");
   }
   if (!topk_v2_library_) load_topk_v2();
-  tvm_bridge::DlView lengths_view(seq_lens);
-  tvm_bridge::DlView metadata_view(metadata);
-  tvm_bridge::StreamScope stream(seq_lens.device());
-  tvm::ffi::Function::InvokeExternC(
-      nullptr,
-      reinterpret_cast<TVMFFISafeCallType>(
-          topk_v2_library_->symbol("__tvm_ffi_topk_plan")),
+  tensor_bridge::DlView lengths_view(seq_lens);
+  tensor_bridge::DlView metadata_view(metadata);
+  tensor_bridge::StreamScope stream(seq_lens.device());
+  grid_kernel::invoke(reinterpret_cast<grid_kernel::Entry>(
+          topk_v2_library_->symbol(QVAC_GRID_SYMBOL "topk_plan")),
       // plan_topk_v2(seq_lens): static_threshold -1 selects the kernel's
       // own routing heuristic.
       lengths_view.view(), metadata_view.view(), std::int32_t{-1});
@@ -1812,16 +1787,16 @@ at::Tensor DeepseekAotOps::topk_raw_v2(
 #ifdef QVAC_GRID_NATIVE_MOE_CUDA
   // Sorting logical IDs after selection cannot resolve ties at the cutoff.
   // Use the pinned selector's deterministic mode for the selected set too.
-  const auto select = __tvm_ffi_grid_ordered_paged;
+  const auto select = QVAC_GRID_ENTRY(grid_ordered_paged);
 #else
   if (!topk_v2_library_) load_topk_v2();
-  const auto select = reinterpret_cast<TVMFFISafeCallType>(
-      topk_v2_library_->symbol("__tvm_ffi_topk_transform_paged"));
+  const auto select = reinterpret_cast<grid_kernel::Entry>(
+      topk_v2_library_->symbol(QVAC_GRID_SYMBOL "topk_transform_paged"));
 #endif
   auto out=at::empty({scores.size(0),topk},lengths.options());
-  tvm_bridge::DlView sv(scores),lv(lengths),mv(metadata),ov(out);
-  tvm_bridge::StreamScope stream(scores.device());
-  tvm::ffi::Function::InvokeExternC(nullptr, select,
+  tensor_bridge::DlView sv(scores),lv(lengths),mv(metadata),ov(out);
+  tensor_bridge::StreamScope stream(scores.device());
+  grid_kernel::invoke(select,
       sv.view(),lv.view(),nullptr,ov.view(),std::uint32_t{1},mv.view(),nullptr);
   return out;
 }
@@ -1840,10 +1815,9 @@ void DeepseekAotOps::topk_ragged_v2(
       out.size(0)!=scores.size(0) || out.stride(1)!=1)
     throw std::invalid_argument("invalid ragged Top-K v2 input");
   if (!topk_v2_library_) load_topk_v2();
-  tvm_bridge::DlView sv(scores),lv(lengths),fv(offsets),ov(out);
-  tvm_bridge::StreamScope stream(scores.device());
-  tvm::ffi::Function::InvokeExternC(nullptr,
-      reinterpret_cast<TVMFFISafeCallType>(topk_v2_library_->symbol("__tvm_ffi_topk_transform_ragged")),
+  tensor_bridge::DlView sv(scores),lv(lengths),fv(offsets),ov(out);
+  tensor_bridge::StreamScope stream(scores.device());
+  grid_kernel::invoke(reinterpret_cast<grid_kernel::Entry>(topk_v2_library_->symbol(QVAC_GRID_SYMBOL "topk_transform_ragged")),
       sv.view(),lv.view(),nullptr,fv.view(),ov.view());
 }
 
@@ -1872,16 +1846,14 @@ at::Tensor DeepseekAotOps::topk_transform_c4_v2(
   if (!topk_v2_library_) load_topk_v2();
   at::Tensor page_indices = at::empty(
       {scores.size(0), kTopK}, seq_lens.options());
-  tvm_bridge::DlView scores_view(scores);
-  tvm_bridge::DlView lengths_view(seq_lens);
-  tvm_bridge::DlView page_table_view(page_table);
-  tvm_bridge::DlView output_view(page_indices);
-  tvm_bridge::DlView metadata_view(metadata);
-  tvm_bridge::StreamScope stream(scores.device());
-  tvm::ffi::Function::InvokeExternC(
-      nullptr,
-      reinterpret_cast<TVMFFISafeCallType>(
-          topk_v2_library_->symbol("__tvm_ffi_topk_transform_paged")),
+  tensor_bridge::DlView scores_view(scores);
+  tensor_bridge::DlView lengths_view(seq_lens);
+  tensor_bridge::DlView page_table_view(page_table);
+  tensor_bridge::DlView output_view(page_indices);
+  tensor_bridge::DlView metadata_view(metadata);
+  tensor_bridge::StreamScope stream(scores.device());
+  grid_kernel::invoke(reinterpret_cast<grid_kernel::Entry>(
+          topk_v2_library_->symbol(QVAC_GRID_SYMBOL "topk_transform_paged")),
       scores_view.view(), lengths_view.view(), page_table_view.view(),
       output_view.view(),
       static_cast<std::uint32_t>(page_size), metadata_view.view(),
@@ -1917,17 +1889,15 @@ std::pair<at::Tensor, at::Tensor> DeepseekAotOps::topk_transform_c4_v2_dual(
   at::Tensor page_indices = at::empty(
       {scores.size(0), kTopK}, seq_lens.options());
   at::Tensor raw_indices = at::empty_like(page_indices);
-  tvm_bridge::DlView scores_view(scores);
-  tvm_bridge::DlView lengths_view(seq_lens);
-  tvm_bridge::DlView page_table_view(page_table);
-  tvm_bridge::DlView output_view(page_indices);
-  tvm_bridge::DlView metadata_view(metadata);
-  tvm_bridge::DlView raw_view(raw_indices);
-  tvm_bridge::StreamScope stream(scores.device());
-  tvm::ffi::Function::InvokeExternC(
-      nullptr,
-      reinterpret_cast<TVMFFISafeCallType>(
-          topk_v2_library_->symbol("__tvm_ffi_topk_transform_paged")),
+  tensor_bridge::DlView scores_view(scores);
+  tensor_bridge::DlView lengths_view(seq_lens);
+  tensor_bridge::DlView page_table_view(page_table);
+  tensor_bridge::DlView output_view(page_indices);
+  tensor_bridge::DlView metadata_view(metadata);
+  tensor_bridge::DlView raw_view(raw_indices);
+  tensor_bridge::StreamScope stream(scores.device());
+  grid_kernel::invoke(reinterpret_cast<grid_kernel::Entry>(
+          topk_v2_library_->symbol(QVAC_GRID_SYMBOL "topk_transform_paged")),
       scores_view.view(), lengths_view.view(), page_table_view.view(),
       output_view.view(),
       static_cast<std::uint32_t>(page_size), metadata_view.view(),
@@ -1945,8 +1915,8 @@ at::Tensor DeepseekAotOps::paged_mqa_metadata(
     throw std::invalid_argument("invalid paged-MQA metadata input");
   }
   if (!paged_mqa_metadata_library_) {
-    paged_mqa_metadata_library_ = package_->load_tvm_ffi(unique_artifact(
-        "sgl_kernel_jit_dpsk_v4_metadata", "tvm_ffi_safe_call"));
+    paged_mqa_metadata_library_ = package_->load_kernel_module(unique_artifact(
+        "sgl_kernel_jit_dpsk_v4_metadata", QVAC_GRID_CALL_ABI));
   }
   // The kernel reads the SM count from the schedule's rows.
   at::Tensor metadata = at::empty({num_sms_ + 1, 2}, context_lengths.options());
@@ -1964,14 +1934,12 @@ at::Tensor DeepseekAotOps::paged_mqa_metadata(
   // Flatten the DeepGEMM (N, 1) context-length ABI before invoking the CUDA
   // metadata kernel.
   at::Tensor flat_lengths = context_lengths.view({-1});
-  tvm_bridge::DlView lengths_view(flat_lengths);
-  tvm_bridge::DlView metadata_view(metadata);
-  tvm_bridge::DlView workspace_view(workspace);
-  tvm_bridge::StreamScope stream(context_lengths.device());
-  tvm::ffi::Function::InvokeExternC(
-      nullptr,
-      reinterpret_cast<TVMFFISafeCallType>(
-          paged_mqa_metadata_library_->symbol("__tvm_ffi_run")),
+  tensor_bridge::DlView lengths_view(flat_lengths);
+  tensor_bridge::DlView metadata_view(metadata);
+  tensor_bridge::DlView workspace_view(workspace);
+  tensor_bridge::StreamScope stream(context_lengths.device());
+  grid_kernel::invoke(reinterpret_cast<grid_kernel::Entry>(
+          paged_mqa_metadata_library_->symbol(QVAC_GRID_SYMBOL "run")),
       lengths_view.view(), metadata_view.view(), workspace_view.view());
   return metadata;
 }
@@ -2315,16 +2283,14 @@ at::Tensor DeepseekAotOps::tiny_router_gemm(
   if(!selected) throw std::runtime_error("missing AOT tiny router GEMM specialization N="+
       std::to_string(n)+" K="+std::to_string(k)+" split="+std::to_string(split));
   auto& library=tiny_router_gemm_libraries_[selected->artifact_id];
-  if(!library) library=package_->load_tvm_ffi(*selected);
+  if(!library) library=package_->load_kernel_module(*selected);
   at::Tensor output=at::empty({input.size(0),n},input.options().dtype(at::kFloat));
-  tvm_bridge::DlView input_view(input);
-  tvm_bridge::DlView weight_view(weight);
-  tvm_bridge::DlView output_view(output);
-  tvm_bridge::StreamScope stream(input.device());
-  tvm::ffi::Function::InvokeExternC(
-      nullptr,
-      reinterpret_cast<TVMFFISafeCallType>(
-          library->symbol("__tvm_ffi_run")),
+  tensor_bridge::DlView input_view(input);
+  tensor_bridge::DlView weight_view(weight);
+  tensor_bridge::DlView output_view(output);
+  tensor_bridge::StreamScope stream(input.device());
+  grid_kernel::invoke(reinterpret_cast<grid_kernel::Entry>(
+          library->symbol(QVAC_GRID_SYMBOL "run")),
       input_view.view(), weight_view.view(), output_view.view());
   return output;
 }
@@ -2392,8 +2358,8 @@ DeepseekMhcPreAotOutput DeepseekAotOps::hc_split_sinkhorn(
         python_float_repr(params.hc_eps) + "],\"kwargs\":{}}";
     auto& library = hc_split_libraries_[entry];
     if (!library) library = load_tilelang(entry, "hc_split_sinkhorn_kernel_");
-    tvm_bridge::DlView m(mixes), s(scale), b(base), p(pre), q(post), c(comb);
-    tvm_bridge::StreamScope stream(mixes.device());
+    tensor_bridge::DlView m(mixes), s(scale), b(base), p(pre), q(post), c(comb);
+    tensor_bridge::StreamScope stream(mixes.device());
     library->function(m.view(), s.view(), b.view(), p.view(), q.view(), c.view());
 #endif
   }
@@ -2584,23 +2550,21 @@ std::pair<at::Tensor, at::Tensor> DeepseekAotOps::hash_topk(
   }
   const auto& artifact = unique_artifact(
       "sgl_kernel_jit_dpsk_v4_hash_topk_act_sqrt_softplus_true",
-      "tvm_ffi_safe_call");
+      QVAC_GRID_CALL_ABI);
   if (!hash_topk_library_)
-    hash_topk_library_ = package_->load_tvm_ffi(artifact);
+    hash_topk_library_ = package_->load_kernel_module(artifact);
   at::Tensor weights = at::empty(
       {router_logits.size(0), 6}, router_logits.options());
   at::Tensor ids = at::empty(
       {router_logits.size(0), 6}, input_ids.options().dtype(at::kInt));
-  tvm_bridge::DlView logits_view(router_logits);
-  tvm_bridge::DlView input_ids_view(input_ids);
-  tvm_bridge::DlView mapping_view(token_to_expert);
-  tvm_bridge::DlView weights_view(weights);
-  tvm_bridge::DlView ids_view(ids);
-  tvm_bridge::StreamScope stream(router_logits.device());
-  tvm::ffi::Function::InvokeExternC(
-      nullptr,
-      reinterpret_cast<TVMFFISafeCallType>(
-          hash_topk_library_->symbol("__tvm_ffi_hash_topk")),
+  tensor_bridge::DlView logits_view(router_logits);
+  tensor_bridge::DlView input_ids_view(input_ids);
+  tensor_bridge::DlView mapping_view(token_to_expert);
+  tensor_bridge::DlView weights_view(weights);
+  tensor_bridge::DlView ids_view(ids);
+  tensor_bridge::StreamScope stream(router_logits.device());
+  grid_kernel::invoke(reinterpret_cast<grid_kernel::Entry>(
+          hash_topk_library_->symbol(QVAC_GRID_SYMBOL "hash_topk")),
       logits_view.view(), input_ids_view.view(), mapping_view.view(),
       weights_view.view(), ids_view.view(),
       static_cast<float>(routed_scaling_factor));
