@@ -434,7 +434,8 @@ at::Tensor DeepseekV4AttnBackend::project_low_ratio_output(std::int64_t l,const 
   }
   const auto output=start==0 && rows==core.size(0) ? core : core.narrow(0,start,rows);
   const auto positions=start==0 && rows==core.size(0) ? metadata->positions : metadata->positions.narrow(0,start,rows);
-  return low_->projections_.at(l)->project_output(output,positions);
+  return low_->projections_.at(l)->project_output(output, positions,
+      metadata->speculative ? metadata->compress_draft_len : 0);
 }
 at::Tensor DeepseekV4AttnBackend::forward_low_ratio_layer_core(std::int64_t l,const at::Tensor& x,ForwardBatch& batch) {
   if(!low_)throw std::logic_error("DeepSeek low-ratio backend is not configured");
@@ -512,7 +513,8 @@ at::Tensor DeepseekV4AttnBackend::attend_low_ratio(std::int64_t l,const at::Tens
   else output=deepseek_v41_sparse_decode(*s.flash_,q.q,proj.sink(),s.pool_->swa_buffer(l),m.swa_indices,m.swa_lengths,s.page_,
       ratio?s.pool_->compressed_buffer(l):at::Tensor{},ratio?m.selected[ratio]:at::Tensor{},
       ratio?m.attention_lengths[ratio]:at::Tensor{},ratio,m.schedules[ratio],layer,batch,
-      &m.query_padding,proj.padded_sink(),s.swapab_.get(),m.prompt_rows);
+      &m.query_padding,proj.padded_sink(),s.swapab_.get(),m.prompt_rows,
+      m.speculative ? m.compress_draft_len : 0);
   return output;
 }
 void DeepseekV4AttnBackend::set_low_ratio_stream_policy(

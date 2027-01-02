@@ -254,7 +254,7 @@ class CustomAllReduceV2 final {
   // sum of every rank's `input`, bit-identical to all_reduce's result there.
   // `multicast` is two_shot_pull_multicast(input bytes). With `exact`
   // false the size may lie outside that range (any size the pull plane
-  // holds, multicast): the sum is the same set of rows in another order.
+  // holds). Without multicast, load peers in rank order and sum in FP32.
   void reduce_scatter_two_shot(void* kernel, const at::Tensor& input, at::Tensor& output,
                                bool multicast, bool exact = true);
   // A packaged DpSparseReduceScatter kernel: this rank's equal slot of the

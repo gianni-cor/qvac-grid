@@ -131,6 +131,18 @@ DeepseekV41TpModelWorker::DeepseekV41TpModelWorker(Config args) {
     dispatch_custom_allreduce(*attention,*package_,*kernels_,collective_group_devices(*attention),
         args.disable_custom_all_reduce,"DeepSeek attention collective");
   if(args.enable_torch_symm_mem)group_->enable_torch_symm_mem();
+  // Reserve a balanced prefill child's rows before the first collective.
+  // Uneven splits and smaller workspaces retain the chunked TP sum.
+  if (dp_config && topology.attn_tp_size() == 1 && args.tbo_threshold && args.chunked_prefill_size > 0 &&
+      args.moe_runner_backend == "humming_adaptive" &&
+      DpRowTransport::packaged(*kernels_, args.world_size)) {
+    if (auto* comm = group_->custom_all_reduce()) {
+      const auto rows = (args.chunked_prefill_size + 1) / 2 * args.world_size;
+      constexpr std::int64_t max_bytes = std::int64_t{1} << 30;
+      comm->reserve_pull_bytes(std::min<std::int64_t>(
+          max_bytes, rows * n("hidden_size") * c10::elementSize(at::kBFloat16)));
+    }
+  }
   memory_trace_phase(args.device,"custom_all_reduce");
   logits_gatherer_=make_logits_gatherer(group_,*kernels_,args.max_requests,reserve,0);
   memory_trace_phase(args.device,"logits_gatherer");
@@ -196,7 +208,9 @@ DeepseekV41TpModelWorker::DeepseekV41TpModelWorker(Config args) {
     serial.front() = topology.attn_tp_size();
     const bool padded = args.cuda_graph ||
         get_dp_padding_mode(false, serial, *dp_config) == DpPaddingMode::MAX_LEN;
-    const auto reference_rows = args.dspark ? 0 : (padded ? topology.tp_size() : serial.front());
+    // DSpark pads target verification to one complete window per shard.
+    const auto reference_rows = args.dspark ? reserve * topology.tp_size()
+                                            : (padded ? topology.tp_size() : serial.front());
     executable_->set_dp_attention({*dp_config,group_,runner_->attention_tp_group(),kernels_.get(),
                                    dp_row_transport_,reference_rows},args.enable_dp_lm_head);
     executable_->agree_prequant_input_scales(*group_,topology.attn_tp_size());
@@ -404,7 +418,7 @@ DeepseekV41TpModelWorker::DeepseekV41TpModelWorker(Config args) {
   const bool trtllm_moe=package_->manifest().find_flashinfer_module("trtllm_fused_moe")!=nullptr;
   info_.moe_runner_backend=(args.moe_runner_backend.empty() || args.moe_runner_backend=="auto") &&
       trtllm_moe ? "flashinfer_mxfp4" : args.moe_runner_backend;
-  if (dp_attention_ && !args.dspark && topology.attn_tp_size() == 1 &&
+  if (dp_attention_ && topology.attn_tp_size() == 1 &&
       args.ep_size == args.world_size && info_.moe_runner_backend == "humming_adaptive" &&
       args.decoder_swa_bounded_replay) {
     info_.preserve_prefill_chunks = true;

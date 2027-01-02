@@ -1,5 +1,6 @@
 #include "qvac_grid/kernels/native_moe.h"
 #include "qvac_grid/models/deepseek_v41/deepseek_v41_sparse_attention.h"
+#include <ATen/cuda/CUDAContext.h>
 #include <c10/cuda/CUDAStream.h>
 #include <algorithm>
 #include <cmath>
@@ -33,6 +34,53 @@ at::Tensor i32(const std::vector<std::int64_t>& v,const at::Device& device) {
 void metadata(const at::Tensor& t,const at::Device& d,std::int64_t dim,at::ScalarType type) {
   if(t.device()!=d || t.dim()!=dim || t.scalar_type()!=type || !t.is_contiguous())
     throw std::invalid_argument("invalid V4.1 sparse attention metadata");
+}
+
+// The window_decode ABI uses FlashMLA's legacy sparse scheduler. With
+// one query per row its partition budget is ceil(total_cost / parts)
+// plus the fixed overhead. If the entire window fits, each partition
+// gets one KV block. Construct those same splits for all windows at
+// once, without launching a scheduler and attention per request.
+bool plan_single_block_splits(DeepseekV41DecodeSchedule& schedule,
+    const DSV4AttentionArgs& args, std::int64_t window, std::int64_t heads) {
+  constexpr std::int64_t block = 64, overhead = 5, heads_per_group = 64;
+  const auto rows = args.lengths.numel();
+  if (!rows || !heads) return false;
+  const auto sms = at::cuda::getDeviceProperties(args.lengths.get_device())->multiProcessorCount;
+  const auto parts = sms / (heads / heads_per_group);
+  const auto extra = args.extra_indices.defined() ? args.extra_indices.size(-1) : 0;
+  const auto blocks = (args.indices.size(-1) + extra) / block;
+  if (blocks == 0 || window * (blocks + overhead) > parts) return false;
+
+  // Use the smallest grid covering the worst-case split count. Query
+  // indices are absolute, so a group need not start at a window boundary.
+  // The launcher requires a divisor of rows and uses grid.z for parts.
+  auto groups = cdiv(rows * blocks, parts);
+  while (rows % groups) ++groups;
+  if (groups > 65535 / parts) return false;
+
+  const auto options = args.lengths.options();
+  // FlashMLA always visits at least one main-cache block. The extra
+  // cache starts on its own block boundary, even for short prefixes.
+  auto live = (args.lengths.clamp_min(1) + block - 1).floor_divide(block);
+  if (extra) live.add_((args.extra_lengths + block - 1).floor_divide(block));
+  schedule.splits = at::cat({at::zeros({1}, options), live.cumsum(0, at::kInt)});
+
+  // DecodingSchedMeta stores inclusive query bounds, a half-open KV
+  // range, the split index, two split flags and a padding word.
+  auto plan = at::zeros({groups * parts, 8}, options);
+  plan.select(1, 0).fill_(rows);  // Idle partitions exit before reading KV.
+  auto dst = plan.narrow(0, 0, rows * blocks).view({rows, blocks, 8});
+  const auto row = at::arange(rows, options).view({rows, 1});
+  const auto index = at::arange(blocks, options).view({1, blocks});
+  dst.select(2, 0).copy_(at::where(index < live.unsqueeze(1), row, rows));
+  dst.select(2, 1).copy_(row);
+  dst.select(2, 2).copy_(index);
+  dst.select(2, 3).copy_(index + 1);
+  dst.select(2, 4).copy_(index);
+  dst.narrow(2, 5, 2).copy_(live.gt(1).view({rows, 1, 1}));
+  schedule.metadata = plan.view({groups, parts, 8});
+  return true;
 }
 }
 DeepseekV41SparsePrefill::DeepseekV41SparsePrefill(const PackageKernels& kernels,
@@ -260,7 +308,8 @@ at::Tensor deepseek_v41_sparse_decode(FlashMlaAot& flash,const at::Tensor& q,
     const at::Tensor& extra_indices,const at::Tensor& extra_lengths,std::int64_t ratio,
     DeepseekV41DecodeSchedule& schedule,const RadixAttention& layer,ForwardBatch& batch,
     AttentionHeadPadding* query_padding,const at::Tensor& padded_sink,
-    const DeepseekV41SwapabAttention* swapab, std::int64_t prompt_rows) {
+    const DeepseekV41SwapabAttention* swapab, std::int64_t prompt_rows,
+    std::int64_t verify_rows) {
   if(q.dim()!=3 || q.size(2)!=512 || q.scalar_type()!=at::kBFloat16 ||
      sink.dim()!=1 || sink.numel()!=q.size(1) || page<=0 ||
      (ratio!=0 && ratio!=1 && ratio!=2) || (ratio && page%ratio))
@@ -303,16 +352,28 @@ at::Tensor deepseek_v41_sparse_decode(FlashMlaAot& flash,const at::Tensor& q,
   args.lengths=swa_lengths;args.sink=sinks;
   args.scheduler=&schedule.metadata;args.splits=&schedule.splits;
   args.extra_cache=ec;args.extra_indices=ei;args.extra_lengths=el;
-  if (prompt_rows > 0) {
-    // FlashMLA assigns KV splits across the query rows. Reuse the standalone
-    // schedule for equal-length prompts, keeping query padding batched.
-    if (query.size(0) % prompt_rows)
-      throw std::invalid_argument("V4.1 paged attention requires complete prompt groups");
+  const auto group = verify_rows ? verify_rows : prompt_rows;
+  if (group > 0 && group != query.size(0) && (!verify_rows || !schedule.metadata.defined())) {
+    // FlashMLA assigns KV splits across the query rows. Preserve the
+    // standalone split boundaries even when more requests join a graph.
+    if (query.size(0) % group)
+      throw std::invalid_argument("V4.1 paged attention requires complete request groups");
+    const auto count = query.size(0) / group;
+    if (verify_rows && flash.has_window_decode() &&
+        plan_single_block_splits(schedule, args, group, padded))
+      return layer.forward(query.unsqueeze(1), {}, {}, batch, true, &args)
+          .squeeze(1).narrow(1, 0, heads);
+    if (verify_rows) schedule.windows.resize(count);
     std::vector<at::Tensor> outputs;
-    outputs.reserve(query.size(0) / prompt_rows);
-    for (std::int64_t offset = 0; offset < query.size(0); offset += prompt_rows) {
-      auto slice = [&](const at::Tensor& t) { return t.narrow(0, offset, prompt_rows); };
+    outputs.reserve(count);
+    for (std::int64_t offset = 0; offset < query.size(0); offset += group) {
+      auto slice = [&](const at::Tensor& t) { return t.narrow(0, offset, group); };
       auto part = args;
+      if (verify_rows) {
+        auto& window = schedule.windows[offset / group];
+        part.scheduler = &window.metadata;
+        part.splits = &window.splits;
+      }
       part.indices = slice(args.indices);
       part.lengths = slice(args.lengths);
       if (ratio) {
@@ -321,6 +382,29 @@ at::Tensor deepseek_v41_sparse_decode(FlashMlaAot& flash,const at::Tensor& q,
       }
       outputs.push_back(layer.forward(slice(query).unsqueeze(1), {}, {}, batch, true, &part)
                             .squeeze(1).narrow(1, 0, heads));
+    }
+    // After planning the first layer, share one launch across the
+    // independent schedules of all windows with this compression ratio.
+    if (verify_rows && flash.has_window_decode() && schedule.windows.front().metadata.defined() &&
+        count <= 65535 / schedule.windows.front().metadata.size(0)) {
+      std::vector<at::Tensor> plans, splits;
+      for (const auto& w : schedule.windows) {
+        plans.push_back(w.metadata);
+        splits.push_back(w.splits);
+      }
+      // DecodingSchedMeta starts with the inclusive first/last query.
+      // Idle partitions must still point past the entire batch.
+      auto meta = at::stack(plans);
+      const auto offsets = (at::arange(count, meta.options()) * group).view({count, 1, 1});
+      const auto idle = meta.select(2, 0).ge(group);
+      meta.narrow(2, 0, 2).add_(offsets);
+      meta.select(2, 0).masked_fill_(idle, query.size(0));
+      // Convert per-window prefixes to one prefix into the split buffers.
+      const auto ends = at::stack(splits);
+      auto counts = ends.slice(1, 1) - ends.slice(1, 0, group);
+      schedule.splits = at::cat({at::zeros({1}, meta.options()), counts.flatten().cumsum(0, at::kInt)});
+      schedule.metadata = std::move(meta);
+      schedule.windows.clear();
     }
     return at::cat(outputs);
   }

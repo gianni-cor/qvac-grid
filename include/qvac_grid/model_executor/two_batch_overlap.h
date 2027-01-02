@@ -9,6 +9,7 @@
 
 namespace qvac_grid {
 class NcclGroup;
+class DpRowTransport;
 
 // Prefer a sequence boundary; split a sequence at half the tokens when that
 // boundary is too imbalanced.
@@ -19,7 +20,7 @@ std::int64_t tbo_split_tokens(std::span<const std::int32_t> lengths, double thre
 class TwoBatchOverlap {
  public:
   TwoBatchOverlap(NcclGroup&, const std::vector<std::int64_t>& counts,
-                  const std::vector<std::int64_t>& first, int device);
+                  const std::vector<std::int64_t>& first, int device, DpRowTransport* transport = nullptr);
   // Child inputs occupy adjacent slices of one buffer. Shared experts run
   // per child; the grouped routed experts consume both slices in one launch.
   using Transform = std::function<at::Tensor(const at::Tensor&)>;
@@ -46,6 +47,7 @@ class TwoBatchOverlap {
 
  private:
   NcclGroup& group_;
+  DpRowTransport* transport_;
   c10::cuda::CUDAStream comm_;
   std::array<std::vector<std::int64_t>, 2> sizes_;
   std::array<std::int64_t, 2> totals_{};

@@ -20,6 +20,7 @@
 #include "qvac_grid/kernels/package_kernels.h"
 #include "qvac_grid/kernels/deep_gemm_aot.h"
 #include "qvac_grid/model_loader/kernel_manifest.h"
+#include "qvac_grid/models/deepseek_v4/deepseek_aot_ops.h"
 namespace {
 using namespace qvac_grid::native_moe;
 void check_chain_penalties(const qvac_grid::PackageKernels& kernels) {
@@ -920,6 +921,20 @@ int main(int argc, char** argv) try {
             }
           }
         }
+      }
+      // DSpark reserves draft slots beyond the logical context. Equal
+      // maxima on both sides of the old index boundary must not alias.
+      {
+        constexpr int boundary = 1 << 20;
+        constexpr int columns = boundary + 1024;
+        auto scores = at::zeros({2, columns}, f);
+        scores.slice(1, boundary - 256, boundary + 512).fill_(1);
+        auto lengths = at::full({2}, columns, opts);
+        qvac_grid::DeepseekAotOps ops(*package, 0);
+        auto out = ops.topk_raw_v2(scores, lengths, selector.plan(lengths), 512);
+        auto expected = at::arange(boundary - 256, boundary + 256, opts);
+        TORCH_CHECK(std::get<0>(out.sort(1)).equal(expected.repeat({2, 1})),
+                    "wide deterministic top-k lost high indices");
       }
       // Selected IDs need not be adjacent or in score order. Check
       // bitmap boundaries, sparse words and the comparison-sort fallback.

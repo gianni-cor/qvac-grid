@@ -64,6 +64,7 @@ FlashMlaAot::FlashMlaAot(
           "flash_mla_legacy::sparse_decode_fwd", "")) {
   if (device_index < 0)
     throw std::invalid_argument("FlashMLA device index must be nonnegative");
+  window_decode_ = c10::Dispatcher::singleton().findSchema({"qvac_grid_flashmla::window_decode", ""});
   mega_prefill_ = c10::Dispatcher::singleton().findSchema(
       {"flash_mla_legacy::fused_norm_rope_attn_rope_cast_fwd", ""});
 }
@@ -129,8 +130,10 @@ FlashMlaSparseDecodeResult FlashMlaAot::sparse_decode(
   stack.emplace_back(c10::IValue());
   // FlashMLA's schema adds heads_per_group=0. Boxed dispatch does not insert
   // schema defaults, so append declared defaults (P has no trailing field).
-  append_boxed_defaults(sparse_decode_, stack);
-  sparse_decode_.callBoxed(&stack);
+  const auto& op = scheduler_metadata.defined() && scheduler_metadata.dim() == 3
+      ? window_decode_.value() : sparse_decode_;
+  append_boxed_defaults(op, stack);
+  op.callBoxed(&stack);
   if (stack.size() != 4 || !stack[0].isTensor() || !stack[1].isTensor())
     throw std::runtime_error("FlashMLA sparse decode returned an unexpected boxed value");
   const auto take_optional = [&](std::size_t index) {

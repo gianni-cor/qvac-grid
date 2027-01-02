@@ -74,7 +74,7 @@ class DeepseekV41MqaProjections {
       const at::Tensor& standard_attention,const at::Tensor& positions) const;
   [[nodiscard]] std::int64_t heads() const { return heads_; }
   [[nodiscard]] at::Tensor project_output(at::Tensor attention,
-      const at::Tensor& positions) const;
+      const at::Tensor& positions, std::int64_t verify_rows = 0) const;
   [[nodiscard]] const at::Tensor& kv_norm_weight() const { return kv_norm_; }
   [[nodiscard]] const at::Tensor& sink() const { return sink_; }
   [[nodiscard]] const at::Tensor& padded_sink() const { return padded_sink_; }

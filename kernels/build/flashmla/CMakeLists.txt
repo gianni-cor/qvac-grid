@@ -63,6 +63,53 @@ foreach(source IN LISTS FLASHMLA_SOURCES)
   endif()
 endforeach()
 
+# A group of independent windows needs one grid partition per window,
+# while the maximum number of splits for a single query is unchanged.
+# Adapt only the host launcher. Keep the fetched sources and CUDA kernels
+# intact, and expose the extra capability through a separate operator.
+if(QVAC_GRID_CUDA_ARCH STREQUAL "90a")
+  set(original "${L}/api/sparse_decode.cpp")
+  set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${original}")
+  file(SHA256 "${original}" api_sha)
+  if(NOT api_sha STREQUAL "601bc3b41e11198d973c7973b771c5286bcc145ea268614c3bc57a48e01b82de")
+    message(FATAL_ERROR "FlashMLA sparse decode API changed, check the window schedule layout")
+  endif()
+  file(READ "${original}" api)
+  string(REPLACE "KU_CHECK_SHAPE(tile_scheduler_metadata, impl_meta.num_sm_parts, sizeof(DecodingSchedMeta)/4);" [=[
+        int groups = 1;
+        if (tile_scheduler_metadata->dim() == 3) {
+            groups = tile_scheduler_metadata->size(0);
+            STD_TORCH_CHECK(groups > 0 && b % groups == 0 && groups <= 65535 / impl_meta.num_sm_parts,
+                            "Invalid FlashMLA schedule group count");
+            KU_CHECK_SHAPE(tile_scheduler_metadata, groups, impl_meta.num_sm_parts, sizeof(DecodingSchedMeta)/4);
+        } else {
+            KU_CHECK_SHAPE(tile_scheduler_metadata, impl_meta.num_sm_parts, sizeof(DecodingSchedMeta)/4);
+        }]=] api "${api}")
+  string(REPLACE "params.num_sm_parts = impl_meta.num_sm_parts;"
+    "params.num_sm_parts = impl_meta.num_sm_parts * groups;" api "${api}")
+  string(REPLACE "            params.num_sm_parts,"
+    "            impl_meta.num_sm_parts," api "${api}")
+  string(APPEND api [=[
+STABLE_TORCH_LIBRARY(qvac_grid_flashmla, m) {
+    m.def("window_decode(Tensor q, Tensor kv, Tensor indices, Tensor? topk_length, "
+          "Tensor? attn_sink, Tensor(a!)? tile_scheduler_metadata, Tensor(b!)? num_splits, "
+          "Tensor? extra_kv, Tensor? extra_indices, Tensor? extra_topk_length, int d_v, "
+          "float sm_scale, str? kv_format=None, int heads_per_group=0) "
+          "-> (Tensor, Tensor, Tensor(a)?, Tensor(b)?)");
+}
+STABLE_TORCH_LIBRARY_IMPL(qvac_grid_flashmla, CUDA, m) {
+    m.impl("window_decode", TORCH_BOX(&sparse_attn_decode_interface));
+}
+]=])
+  set(adapter "${CMAKE_CURRENT_BINARY_DIR}/window_decode.cpp")
+  file(CONFIGURE OUTPUT "${adapter}" CONTENT "// Modified by QVAC Grid for grouped window schedules.\n${api}" @ONLY)
+  file(SHA256 "${adapter}" adapter_sha)
+  set_source_files_properties("${adapter}" PROPERTIES INCLUDE_DIRECTORIES "${L}/api"
+    COMPILE_OPTIONS "-ffile-prefix-map=${CMAKE_CURRENT_BINARY_DIR}=flashmla/grid")
+  list(REMOVE_ITEM FLASHMLA_SOURCES "${original}")
+  list(APPEND FLASHMLA_SOURCES "${adapter}")
+endif()
+
 set(QVAC_GRID_PREFIX_MAP
   "-ffile-prefix-map=${F}=flashmla"
   "-ffile-prefix-map=${FLASHMLA_CUTLASS_ROOT}=cutlass")
@@ -86,7 +133,7 @@ set(FLASHMLA_CXX_FLAGS
 add_library(qvac_grid_flashmla_aot SHARED ${FLASHMLA_SOURCES})
 qvac_grid_check_nvcc_random_seed("${CMAKE_CUDA_COMPILER}")
 qvac_grid_seed_sources(SOURCES ${FLASHMLA_SOURCES}
-  PREFIXES "${F}=flashmla")
+  PREFIXES "${F}=flashmla" "${CMAKE_CURRENT_BINARY_DIR}=flashmla/grid")
 set_target_properties(qvac_grid_flashmla_aot PROPERTIES
   CUDA_STANDARD 17
   CUDA_STANDARD_REQUIRED ON)
@@ -135,6 +182,9 @@ set_target_properties(qvac_grid_flashmla_aot PROPERTIES
 
 # Provenance sidecar consumed by tools/aot/refresh_package.py.
 qvac_grid_tree_digest(sources_sha256 "${F}" "${L}" "${F}/csrc/3rdparty/kerutils")
+if(adapter_sha)
+  string(SHA256 sources_sha256 "${sources_sha256}:${adapter_sha}")
+endif()
 list(JOIN FLASHMLA_CUDA_FLAGS " " flags_text)
 if(QVAC_GRID_NVCC_RANDOM_SEED)
   string(APPEND flags_text " --frandom-seed=<source path>")

@@ -91,7 +91,8 @@ class DeepseekV4Hyperconnection final {
   // the batch. `out` (combine, post): write into this contiguous tensor.
   [[nodiscard]] DeepseekHcTriplet mix_stats(const at::Tensor& residual,
       std::optional<c10::cuda::CUDAStream> stats_stream = {},
-      std::int64_t parent_rows = 0, bool single_row_sinkhorn = false) const;
+      std::int64_t parent_rows = 0, bool single_row_sinkhorn = false,
+      std::int64_t verify_rows = 0) const;
   [[nodiscard]] at::Tensor combine(const DeepseekHcState& state,
       std::int64_t parent_rows = 0, const at::Tensor& out = {},
       std::int64_t prompt_rows = 0) const;

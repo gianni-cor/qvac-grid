@@ -1648,6 +1648,10 @@ rows, including each child of [two-batch overlap](#two-batch-overlap).
 A rooted BF16 reduction can round differently when a request moves
 to another rank.
 Equal-sized slots can use the reduce-scatter half of the same TP sum.
+For two-batch overlap, the worker reserves pull workspace for one balanced
+child. Each rank reads just its own rows from every peer in rank order,
+accumulates in FP32 and rounds once to BF16. Unequal children and returns
+that exceed the workspace keep the chunked sum.
 When each attention shard owns a TP rank, large packed prefills split
 aligned rows into chunks that fit the rank-ordered all-reduce workspace.
 Every rank reduces each chunk and keeps only its own rows. Idle ranks
@@ -1659,6 +1663,27 @@ For DSpark, eager draft and verify phases pad to the largest shard's
 request count. Like graph replay, an idle shard stages complete windows
 using the request sink. The live-row mask excludes those slots from
 routing. Regular prefill keeps its own padding policy.
+
+DSpark target verification treats one request's draft window as the
+reference for the router, hyperconnection reductions, compressed key
+projection and fused inverse RoPE projection. The router includes the
+padding on the other attention shards in its reference shape.
+For captured multi-request verification with the adaptive Humming
+runner and equal NVLink slots, each shard routes its own rows in tiles
+of that shape. It pads the final tile, discards the extra routes and
+gathers only the selected expert IDs and FP32 weight bits before
+gathering hidden states. Both gathers reuse the same symmetric buffer.
+The replicated router handles layouts without this transport.
+
+FlashMLA assigns KV splits separately for each window. Layers with the
+same compression ratio reuse those schedules within the forward. When
+the package exports `qvac_grid_flashmla::window_decode` and the
+standalone scheduler assigns one KV block per partition even at the
+maximum window length, the first layer builds all windows' plans in
+parallel. Otherwise it plans each window independently and groups the
+plans for later layers. Both paths preserve the split order within each
+query. Packages without that operator launch each plan separately. Each replay computes fresh splits from the
+live lengths.
 
 An EP step of that runner takes the router's global expert IDs and returns
 its rows unfinalized. For a decode-sized batch (33 to 4,096 routed slots)
@@ -1677,9 +1702,10 @@ package): there the index cache keeps FP4 keys and 128-slot pages,
 written by the package's fused index-K store and scored by DeepGEMM's FP4
 paged MQA logits. For raw block and token IDs, the native CUDA indexer
 uses the pinned selector's deterministic mode to resolve equal scores
-at the top-k cutoff. Its 20-bit tie keys allow up to 1,048,576 scores per
-row. The indexer orders selected token IDs before mapping them to
-physical pages.
+at the top-k cutoff. The 21-bit index in the tie key accommodates up to
+2,097,152 scores per row, including draft slots and page padding beyond
+a 1,048,576-token context. The indexer orders selected token IDs before
+mapping them to physical pages.
 
 During target verification the paged MQA
 indexer can score consecutive queries of one request as a group: the WGMMA
@@ -1709,10 +1735,10 @@ Each request advances once. Uniform prefill and decode steps still use one
 forward.
 
 With attention DP enabled and speculation off, DeepSeek V4.1 normally
-admits one prompt per shard per prefill step. When attention DP, expert
-parallelism and tensor parallelism have the same size, the
-`humming_adaptive` backend with bounded replay can also group complete
-prompts of equal length. Each prompt must fit the sliding window, and
+admits one prompt per shard per prefill step. With or without DSpark,
+when attention DP, expert parallelism and tensor parallelism have the
+same size, the `humming_adaptive` backend with bounded replay can also
+group complete prompts of equal length. Each prompt must fit the sliding window, and
 the combined rows must stay in the same BF16x3 hyperconnection projection
 range as a single prompt. Prefix hits and partial chunks stay separate.
 `--prefill-max-requests` caps the number of prompts admitted per shard.

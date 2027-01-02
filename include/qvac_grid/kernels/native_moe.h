@@ -19,10 +19,12 @@ void hc_project(const Tensor& x, const Tensor& hi, const Tensor& mid, const Tens
                 const Tensor& dot, const Tensor& sq);
 void mhc_post_project(const Tensor& x, const Tensor& r, const Tensor& post, const Tensor& combine,
                       const Tensor& fn, const Tensor& out, const Tensor& partial, const Tensor& square);
-void mhc_dot(const Tensor& current, const Tensor& fn, const Tensor& partial, const Tensor& square);
+void mhc_dot(const Tensor& current, const Tensor& fn, const Tensor& partial, const Tensor& square,
+             std::int64_t reference_rows = 0);
 void mhc_stats(const Tensor& dot, const Tensor& square, const Tensor& scale, const Tensor& base,
                const Tensor& pre, const Tensor& post, const Tensor& combine, int hidden,
-               float rms_eps, float eps, int steps, bool split_sinkhorn = false);
+               float rms_eps, float eps, int steps, bool split_sinkhorn = false,
+               std::int64_t reference_rows = 0);
 void mhc_mix(const Tensor& dot, const Tensor& square, const Tensor& residual, const Tensor& scale,
              const Tensor& base, const Tensor& weight, const Tensor& input, const Tensor& post,
              const Tensor& combine, float rms_eps, float eps, float post_factor, int steps);

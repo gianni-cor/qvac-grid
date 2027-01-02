@@ -41,6 +41,8 @@ class FlashMlaAot final {
       std::int64_t value_head_dimension, const at::Tensor& attention_sink,
       const at::Tensor& topk_length, bool log2_statistics = true) const;
 
+  [[nodiscard]] bool has_window_decode() const noexcept { return window_decode_.has_value(); }
+
   // The FlashMLA scheduler-object ABI used by DSV4 decode. Optional scheduler
   // tensors may be undefined on the first call; the returned tensors are
   // retained by the caller and fed back on later steps.
@@ -71,7 +73,7 @@ class FlashMlaAot final {
   c10::OperatorHandle metadata_;
   c10::OperatorHandle sparse_prefill_;
   c10::OperatorHandle sparse_decode_;
-  std::optional<c10::OperatorHandle> mega_prefill_;
+  std::optional<c10::OperatorHandle> mega_prefill_, window_decode_;
 };
 
 }  // namespace qvac_grid

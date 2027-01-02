@@ -45,7 +45,7 @@ sizes and SHA-256 digests for integrity checks. An SGLang checkout is optional f
 | `kernels/specs/sm90` | Generated model profiles, shape dispatch, device tuning, DeepGEMM and Humming instantiations |
 | `kernels/specs/kernel_modules.json` | Native shared libraries exporting `qvac_grid_call_*` |
 | `kernels/build/common_ops` and `kernels/build/flash_ops` | LibTorch dispatchers under `qvac_grid::` and `qvac_grid_fa3::` |
-| `kernels/build/flashmla` | FlashMLA implementation for the selected target |
+| `kernels/build/flashmla` | FlashMLA implementation for the selected target. The SM90 build generates a host adapter for grouped verification schedules, includes its digest in provenance and compiles the original CUDA kernels. |
 
 [Binding generation](../tools/aot/native_bindings.py) translates the
 upstream source annotations to native C++ in the build tree. No TVM-FFI

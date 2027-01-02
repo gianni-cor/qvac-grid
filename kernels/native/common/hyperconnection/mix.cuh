@@ -218,7 +218,7 @@ __global__ void mix4(const float* dot, const float* sq, const BF* r, const float
 // partitions and normalize in the same warp that runs Sinkhorn.
 void mhc_stats(const Tensor& dot, const Tensor& sq, const Tensor& scale, const Tensor& base,
                const Tensor& pre, const Tensor& post, const Tensor& combine, int hidden,
-               float rms_eps, float eps, int steps, bool split_sinkhorn) {
+               float rms_eps, float eps, int steps, bool split_sinkhorn, std::int64_t reference_rows) {
   const c10::cuda::CUDAGuard guard(dot.device());
   same_device(dot, {&dot, &sq, &scale, &base, &pre, &post, &combine});
   const auto n = post.size(0), splits = sq.size(0);
@@ -228,7 +228,7 @@ void mhc_stats(const Tensor& dot, const Tensor& sq, const Tensor& scale, const T
   bool decode = false;
   auto kernel = mix4<false>;
   native_shapes::tensor(hidden, [&]<int H>(const auto& policy, bool) {
-    decode = splits == policy.decode_splits() && n <= policy.decode_rows;
+    decode = splits == policy.decode_splits() && (reference_rows ? reference_rows : n) <= policy.decode_rows;
     if (decode) kernel = mix4<4 * H / 256>;
   });
   kernel<<<n, decode ? 256 : 32, 0, stream(dot)>>>(

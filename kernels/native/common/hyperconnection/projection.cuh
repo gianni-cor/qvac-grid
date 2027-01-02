@@ -288,7 +288,8 @@ void mhc_post_project(const Tensor& x, const Tensor& r, const Tensor& post, cons
   }
 }
 
-void mhc_dot(const Tensor& r, const Tensor& fn, const Tensor& partial, const Tensor& square) {
+void mhc_dot(const Tensor& r, const Tensor& fn, const Tensor& partial, const Tensor& square,
+             std::int64_t reference_rows) {
   const c10::cuda::CUDAGuard guard(r.device());
   same_device(r, {&r, &fn, &partial, &square});
   const auto n = r.size(0), width = 4 * r.size(-1), splits = square.size(0);
@@ -296,7 +297,9 @@ void mhc_dot(const Tensor& r, const Tensor& fn, const Tensor& partial, const Ten
               fn.numel() == width * 24 && partial.numel() == n * 24 * splits && square.numel() == n * splits);
   bool launched = false;
   native_shapes::tensor(r.size(-1), [&]<int H>(const auto& policy, bool) {
-    if (splits != policy.decode_splits() || n > policy.decode_rows) return;
+    // Each CTA owns 16 rows. The number of independent tiles can grow
+    // without changing the K reduction of an individual request.
+    if (splits != policy.decode_splits() || (reference_rows ? reference_rows : n) > policy.decode_rows) return;
     const int warps = 4 + (std::min<int64_t>(n, 16) + 2) / 3;
     auto project = aligned8(r) && aligned8(fn) ? hc_small<4 * H, true> : hc_small<4 * H, false>;
     project<<<dim3((n + 15) / 16, splits, 3), warps * 32, 0, stream(r)>>>(

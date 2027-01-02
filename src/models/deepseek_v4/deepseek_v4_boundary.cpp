@@ -184,7 +184,8 @@ DeepseekV4LayerCall make_deepseek_v4_dp_layer_call(
   rows->attn_tp = dp.attn_tp.get();
   rows->kernels = dp.kernels;
   rows->local_rows = batch.input_ids.size(0);
-  if (!batch.is_extend_in_batch && is_decode_or_idle(batch.forward_mode))
+  if (batch.forward_mode == ForwardMode::TARGET_VERIFY ||
+      (!batch.is_extend_in_batch && is_decode_or_idle(batch.forward_mode)))
     rows->router_reference_rows = dp.decode_router_reference_rows;
   // Equal MAX_LEN slots, one TP rank per shard: the gather and the return
   // ride the custom all-reduce planes (DpRowTransport).
@@ -210,7 +211,7 @@ DeepseekV4LayerCall make_deepseek_v4_dp_layer_call(
   }
   if (batch.tbo_first_tokens && batch.dp_padding_mode == DpPaddingMode::SUM_LEN) {
     rows->two_batch = std::make_shared<TwoBatchOverlap>(*dp.tp, *batch.global_num_tokens_cpu,
-        *batch.tbo_first_tokens, batch.input_ids.get_device());
+        *batch.tbo_first_tokens, batch.input_ids.get_device(), dp.row_transport.get());
   }
   auto attn_tp = dp.attn_tp;
   return DeepseekV4LayerCall(std::move(tp_all_reduce),

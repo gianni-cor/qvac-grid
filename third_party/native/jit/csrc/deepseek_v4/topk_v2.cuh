@@ -1,3 +1,4 @@
+// Modified by QVAC Grid to support wider deterministic top-k indices.
 /**
  * \file topk_v2.cuh
  * \brief TopK kernel for DeepSeek v4.
@@ -777,7 +778,7 @@ topk_candidates_cluster_kernel(const __grid_constant__ TopKCandidatesParams para
   const auto bx = blockIdx.x;
   const auto seq_len = static_cast<uint32_t>(params.seq_lens[bx]);
   const auto topk = params.topk;
-  // Mode 2's cluster tie keys hold a 20-bit row index, so longer rows take one block.
+  // Mode 2's cluster tie keys hold a bounded row index, so longer rows take one block.
   constexpr uint32_t kMaxClusterLen = impl::kDeterministic ? 1u << impl::kDeterministicIdxBits : UINT32_MAX;
   if (seq_len <= cluster_floor || seq_len <= topk || seq_len > kMaxClusterLen) {
     if (blockIdx.y != bx % kClusterSize) return;
@@ -1483,10 +1484,10 @@ struct TopKKernel {
         .with_dtype<score_t>()
         .with_device(device_)
         .verify(scores);
-    // Mode 2: the cluster paths' tie keys hold a 20-bit row index.
+    // Mode 2: the cluster paths' tie keys hold a bounded row index.
     if constexpr (impl::kDeterministic) {
       RuntimeCheck(
-          L.unwrap() <= (1u << impl::kDeterministicIdxBits), "deterministic top-k: rows of at most 2^20 scores");
+          L.unwrap() <= (1u << impl::kDeterministicIdxBits), "deterministic top-k: row exceeds the tie key index capacity");
     }
     TensorMatcher({B})  // seq_lens
         .with_dtype<int32_t>()
@@ -1618,10 +1619,10 @@ struct TopKKernel {
         .with_device(device_)
         .ensure_alignment(16)
         .verify(scores);
-    // Mode 2: the cluster paths' tie keys hold a 20-bit row index.
+    // Mode 2: the cluster paths' tie keys hold a bounded row index.
     if constexpr (impl::kDeterministic) {
       RuntimeCheck(
-          L.unwrap() <= (1u << impl::kDeterministicIdxBits), "deterministic top-k: rows of at most 2^20 scores");
+          L.unwrap() <= (1u << impl::kDeterministicIdxBits), "deterministic top-k: row exceeds the tie key index capacity");
     }
     TensorMatcher({B})  // pool_lens
         .with_dtype<int32_t>()

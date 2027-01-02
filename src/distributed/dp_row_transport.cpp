@@ -42,6 +42,22 @@ class NVLinkDpRowTransport final : public DpRowTransport {
     ++gathers_;
     return output;
   }
+  std::optional<at::Tensor> all_gather_metadata(const at::Tensor& local) override {
+    if (local.dim() != 2 || local.size(0) == 0 || local.size(1) == 0 ||
+        local.device() != allocation_.tensor.device() || local.scalar_type() != at::kInt ||
+        !local.is_contiguous() || local.size(1) % 4 ||
+        reinterpret_cast<std::uintptr_t>(local.data_ptr()) % 16)
+      return std::nullopt;
+    // The pull kernel copies 16-byte words. Reinterpret the payload for
+    // the packaged gather without converting any IDs or FP32 weight bits.
+    auto source = local.view(dtype_);
+    const auto elements = source.numel() * group_->world_size();
+    if (elements > allocation_.tensor.numel()) return std::nullopt;
+    auto output = allocation_.tensor.flatten().narrow(0, 0, elements).view({-1, source.size(1)});
+    comm_->all_gather_pull(gather_, source, output, multicast_);
+    ++gathers_;
+    return output.view(local.scalar_type());
+  }
   std::optional<std::array<at::Tensor, 4>> all_gather(void* kernel,
                                                       const std::array<at::Tensor, 4>& columns,
                                                       std::int64_t by_group) override {
@@ -118,6 +134,17 @@ class NVLinkDpRowTransport final : public DpRowTransport {
       return true;
     }
     comm_->reduce_scatter_two_shot(reduce_scatter_, global, local, *multicast);
+    ++reduce_scatters_;
+    return true;
+  }
+  bool reduce_scatter_ordered(at::Tensor& local, const at::Tensor& global) override {
+    if (!accepts(local) || !accepts(global) || local.size(0) == 0 ||
+        global.size(0) != group_->world_size() * local.size(0) ||
+        static_cast<std::int64_t>(global.nbytes()) > comm_->max_pull_size())
+      return false;
+    // LoadStoreImpl reads each peer once in rank order. Multicast can
+    // change the rounding order, as can a destination-rooted BF16 ring.
+    comm_->reduce_scatter_two_shot(reduce_scatter_, global, local, false, false);
     ++reduce_scatters_;
     return true;
   }

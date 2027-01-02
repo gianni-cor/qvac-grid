@@ -6,6 +6,7 @@
 #include "qvac_grid/model_executor/forward_mode.h"
 #include <map>
 #include <memory>
+#include <vector>
 namespace qvac_grid {
 class RadixAttention;
 struct ForwardBatch;
@@ -59,7 +60,13 @@ class DeepseekV41SparsePrefill {
   std::int64_t head_rows_{};
 };
 // The schedule belongs to this forward and ratio.
-struct DeepseekV41DecodeSchedule { at::Tensor metadata, splits; };
+struct DeepseekV41DecodeSchedule {
+  at::Tensor metadata, splits;
+  // Verification windows may cover different prefix lengths. Each one
+  // reuses its own plan across layers with the same compression ratio.
+  struct Window { at::Tensor metadata, splits; };
+  std::vector<Window> windows;
+};
 // SM100 swap-AB sparse attention: a Gluon partial kernel followed by a
 // Triton combine. DeepseekV4AttnBackend uses it for decode,
 // target verify and draft extend with at most MAX_ROWS rows, 16 or 32 local
@@ -100,5 +107,5 @@ at::Tensor deepseek_v41_sparse_decode(FlashMlaAot& flash,
     AttentionHeadPadding* query_padding = nullptr,
     const at::Tensor& padded_sink = {},
     const DeepseekV41SwapabAttention* swapab = nullptr,
-    std::int64_t prompt_rows = 0);
+    std::int64_t prompt_rows = 0, std::int64_t verify_rows = 0);
 }  // namespace qvac_grid

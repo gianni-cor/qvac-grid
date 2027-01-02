@@ -46,6 +46,9 @@ class DpRowTransport {
   // transport's symmetric buffer, valid until its next all_gather; nullopt
   // (caller gathers with NCCL) when `local` exceeds the buffer.
   virtual std::optional<at::Tensor> all_gather(const at::Tensor& local) = 0;
+  // Gather compact int32 metadata in the same workspace. Rows must be
+  // 16-byte aligned. Consume the view before the next gather.
+  virtual std::optional<at::Tensor> all_gather_metadata(const at::Tensor& local) = 0;
   // The same for rows held as four columns that together are one row of this
   // transport, with the package's dp_column_gather `kernel`: every rank's rows
   // of each column, as views of the symmetric buffer under the same lifetime.
@@ -68,6 +71,9 @@ class DpRowTransport {
   // the pull order instead of the push all-reduce's. A model opts in, since
   // the order changes the last bits.
   virtual bool reduce_scatter(at::Tensor& local, const at::Tensor& global) = 0;
+  // Equal prefill slots, accumulated in FP32 in ascending rank order.
+  // Decline without touching either tensor if the pull plane is too small.
+  virtual bool reduce_scatter_ordered(at::Tensor&, const at::Tensor&) { return false; }
   // This rank's staging memory for a decode-sized reduce_scatter of `rows`
   // rows per rank, as a [world * rows, width] tensor: partials written there
   // and passed as `global` skip the staging copy. Valid until the group's next

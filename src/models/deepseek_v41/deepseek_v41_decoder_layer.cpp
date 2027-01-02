@@ -14,6 +14,7 @@
 #include "qvac_grid/layers/quantization/mxfp8_quantize.h"
 #include "qvac_grid/layers/moe/fused_moe.h"
 #include "qvac_grid/distributed/nccl_group.h"
+#include "qvac_grid/distributed/dp_row_transport.h"
 #include "qvac_grid/kernels/kernel_call.h"
 namespace qvac_grid {
 std::shared_ptr<const DeepseekV41FusedMoePost> DeepseekV41FusedMoePost::make(
@@ -225,9 +226,11 @@ DeepseekHcState DeepseekV41DecoderLayer::forward(
   // The split Sinkhorn reduction rounds differently from a standalone
   // decode. Keep each row on that same schedule as other shards join.
   const bool independent_decode = rows && mode == ForwardMode::DECODE && !rows->config->speculative;
+  const auto verify_rows = rows && mode == ForwardMode::TARGET_VERIFY && rows->batch->batch_size > 0
+      ? input_ids.numel() / rows->batch->batch_size : 0;
   const auto mix_stats=[&](const DeepseekV4Hyperconnection& hc,const at::Tensor& residual) {
-    if(!overlap_stats)return hc.mix_stats(residual, {}, 0, independent_decode);
-    auto stats=hc.mix_stats(residual,stats_stream_,0,independent_decode);
+    if(!overlap_stats)return hc.mix_stats(residual, {}, 0, independent_decode, verify_rows);
+    auto stats=hc.mix_stats(residual,stats_stream_,0,independent_decode,verify_rows);
     stats_done_.record(*stats_stream_);
     return stats;
   };
@@ -580,7 +583,13 @@ std::optional<DeepseekV41DecoderLayer::GatheredMoe> DeepseekV41DecoderLayer::gat
     const AllReduce& call, const at::Tensor& local, const at::Tensor& input_ids,
     std::int64_t prompt_rows) const {
   const auto* rows = call.dp_rows();
-  if (!rows || !call.moe_parts_eligible()) return std::nullopt;
+  if (!rows) return std::nullopt;
+  const auto reference = rows->router_reference_rows;
+  const bool local_verify = rows->row_transport && get_is_capture_mode() &&
+      rows->batch->forward_mode == ForwardMode::TARGET_VERIFY && reference > 0 &&
+      rows->batch->global_dp_buffer_len > reference &&
+      moe_config_.moe_runner_backend == "humming_adaptive" && !debug_tensor_dump_enabled();
+  if (!local_verify && !call.moe_parts_eligible()) return std::nullopt;
   // A replicated router must see the local row count. Changing the GEMM
   // shape with other ranks' prompts can change the FP32 accumulation order,
   // even when both calls select the same expert IDs.
@@ -596,11 +605,29 @@ std::optional<DeepseekV41DecoderLayer::GatheredMoe> DeepseekV41DecoderLayer::gat
   if (local.size(0) > 0) {
     // Same routing as the gathered path, image tokens included (vision
     // correction bias, 1e-20 renormalization epsilon).
-    const auto routing = moe_->route(local, input_ids, vision_correction_bias_, image_token_id_,
-                                     image_token_id_ ? 1e-20 : 0.0, prompt_rows);
+    // Each verification shard routes its own rows once. Pad the final
+    // tile to the standalone router GEMM shape to preserve its FP32 sum.
+    const auto pad = local_verify ? (reference - local.size(0) % reference) % reference : 0;
+    auto hidden = pad ? at::constant_pad_nd(local, {0, 0, 0, pad}) : local;
+    auto ids = pad ? at::constant_pad_nd(input_ids, {0, pad}) : input_ids;
+    const auto routing = moe_->route(hidden, ids, vision_correction_bias_, image_token_id_,
+                                     image_token_id_ ? 1e-20 : 0.0, local_verify ? reference : prompt_rows);
     packed = at::cat({routing.ids.to(at::kInt), routing.weights.to(at::kFloat).view(at::kInt)}, 1);
+    if (pad) packed = packed.narrow(0, 0, local.size(0));
   } else {
     packed = at::empty({0, 2 * k}, local.options().dtype(at::kInt));
+  }
+  if (local_verify) {
+    if (local.size(0) != rows->local_rows)
+      throw std::logic_error("verification routing requires equal padded slots");
+    auto routes = rows->row_transport->all_gather_metadata(packed);
+    if (!routes) return std::nullopt;
+    // bind_moe reuses the symmetric workspace for hidden states.
+    GatheredMoe out;
+    out.routing.ids = routes->narrow(1, 0, k).contiguous();
+    out.routing.weights = routes->narrow(1, k, k).contiguous().view(at::kFloat);
+    out.transport = call.bind_moe(local, input_ids);
+    return out;
   }
   if (bf16) {
     parts = {local};

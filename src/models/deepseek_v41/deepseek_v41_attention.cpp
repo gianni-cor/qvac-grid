@@ -338,16 +338,24 @@ at::Tensor DeepseekV41MqaProjections::project_output_mega(const at::Tensor& out_
   if(tokens)ops_->kernels().deep_gemm().fp8_bmm_bhr_hdr_fp8out(out_fp8,out_sf,wo_a_fp8_,wo_a_sfb_,z,sfd);
   return wo_mxfp8_->forward(Mxfp8Activation{z.view({tokens,groups_*rank_}),sfd});
 }
-at::Tensor DeepseekV41MqaProjections::project_output(at::Tensor output,const at::Tensor& positions) const {
+at::Tensor DeepseekV41MqaProjections::project_output(at::Tensor output,const at::Tensor& positions,
+    std::int64_t verify_rows) const {
   if(output.dim()!=3 || output.size(1)!=heads_ || output.size(2)!=dim_ ||
      output.scalar_type()!=at::kBFloat16 || output.device()!=wo_a_.device())
     throw std::invalid_argument("invalid V4.1 attention output");
   at::Tensor absorbed;
-  if(fused_wo_a_ && output.size(0)>0 && output.size(0)<=DeepseekV41FusedKernels::kWoAMaxTokens) {
-    // The fused WO-A kernel folds the inverse RoPE in.
-    const auto width=heads_*dim_/groups_;
-    absorbed=fused_->rope_wo_a(output.reshape({output.size(0),groups_,width}),
-        wo_a_.view({groups_,rank_,width}),freqs_,positions);
+  constexpr auto limit = DeepseekV41FusedKernels::kWoAMaxTokens;
+  if (fused_wo_a_ && output.size(0) > 0 && (verify_rows ? verify_rows : output.size(0)) <= limit) {
+    // Keep inverse RoPE and WO-A fused for the entire verification batch.
+    const auto width = heads_ * dim_ / groups_;
+    const auto weight = wo_a_.view({groups_, rank_, width});
+    std::vector<at::Tensor> tiles;
+    for (std::int64_t start = 0; start < output.size(0); start += limit) {
+      const auto count = std::min(limit, output.size(0) - start);
+      auto tile = output.narrow(0, start, count).reshape({count, groups_, width});
+      tiles.push_back(fused_->rope_wo_a(tile, weight, freqs_, positions.narrow(0, start, count)));
+    }
+    absorbed = tiles.size() == 1 ? tiles.front() : at::cat(tiles);
   } else {
     if(triton_inv_rope_ && output.stride(2)==1 && output.stride(1)==dim_ &&
        output.stride(0)==heads_*dim_ && positions.is_contiguous())

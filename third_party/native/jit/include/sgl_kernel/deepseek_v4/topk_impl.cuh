@@ -1,3 +1,4 @@
+// Modified by QVAC Grid to support wider deterministic top-k indices.
 /// \file topk_impl.cuh
 /// \brief DeepSeek-V4 (DSA indexer) top-k implementation classes.
 ///
@@ -79,8 +80,10 @@ enum class Exactness : uint32_t { FAST = 0, EXACT = 1, DETERMINISTIC = 2 };
 inline constexpr Exactness kExactness = static_cast<Exactness>(SGL_TOPK_MODE);
 inline constexpr bool kExact = kExactness != Exactness::FAST;
 inline constexpr bool kDeterministic = kExactness == Exactness::DETERMINISTIC;
-/// Mode 2's cluster tie keys order equal values by a 20-bit row index; longer rows are rejected.
-inline constexpr uint32_t kDeterministicIdxBits = 20;
+/// Grid uses an extra index bit for the physical draft slots and page
+/// padding beyond a 1M-token context. The ordered score and index still
+/// fit in the 64-bit key and equal scores still prefer lower indices.
+inline constexpr uint32_t kDeterministicIdxBits = 21;
 
 #ifdef SGL_TOPK_SCORE_BF16
 using score_t = bf16_t;
@@ -2257,7 +2260,7 @@ struct TopKCluster : TopKRadixBase<11> {
     const uint32_t span = extract_exact_bin(v_hi) - key_lo;  // in-bin keys are < key_lo + span
     const uint32_t num_bits = 32 - __clz(span - 1);
     // Mode 2 radixes (key, smallest index first) so the final bucket is one element
-    // and the selected set is deterministic (idx < 2^20: scores are at most 1M long).
+    // and the selected set is deterministic.
     using Key = std::conditional_t<kDeterministic, uint64_t, uint32_t>;
     constexpr uint32_t kIdxBits = kDeterministic ? kDeterministicIdxBits : 0;
     const auto comp = [=](float val, uint32_t idx) -> Key {

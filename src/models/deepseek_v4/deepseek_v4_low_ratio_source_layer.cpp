@@ -3,6 +3,7 @@
 #include "qvac_grid/model_executor/debug_tensor_dump.h"
 #include "qvac_grid/kernels/tensor_bridge.h"
 #include <algorithm>
+#include <vector>
 namespace qvac_grid {
 DeepseekV41SourceLayer::DeepseekV41SourceLayer(DeepseekV41Parameters& p,const json::Value& raw,
     const PackageKernels& kernels,DeepseekV41KvPool& pool,std::int64_t layer,
@@ -103,7 +104,19 @@ void DeepseekV41SourceLayer::forward(const at::Tensor& x,const at::Tensor& req,c
   // The projection layout is fixed together with fused-write support at load
   // time. Static verify is request-major; ragged/extend uses request offsets.
   if(!fused_compress_.empty() && (ratio_==1 || decode || draft_len>1 || extend_start.defined())) {
-    auto projected=ratio_==1?compressor_->project(x).first:compressor_->project_fused(x);
+    // Keep the standalone GEMM shape during target verification. A wider
+    // projection can round a cached key differently for the same token.
+    auto project = [&](const at::Tensor& rows) {
+      return ratio_ == 1 ? compressor_->project(rows).first : compressor_->project_fused(rows);
+    };
+    at::Tensor projected;
+    if (draft_len > 1 && x.size(0) > draft_len) {
+      std::vector<at::Tensor> tiles;
+      for (const auto& window : x.split(draft_len)) tiles.push_back(project(window));
+      projected = at::cat(tiles);
+    } else {
+      projected = project(x);
+    }
     auto latent=at::empty({x.size(0),compressor_->norm_weight().numel()},x.options());
     tensor_bridge::DlView pv(projected),lv(latent),nv(compressor_->norm_weight()),fv(freqs_),
         posv(pos),rv(raw),qv(req),cv(pool_->compressed_buffer(layer_));

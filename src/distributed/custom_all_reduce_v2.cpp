@@ -649,7 +649,7 @@ void CustomAllReduceV2::reduce_scatter_two_shot(void* kernel, const at::Tensor& 
     throw std::invalid_argument("reduce-scatter requires a process-rank communicator and packaged kernel");
   const std::int64_t nbytes = input.numel() * static_cast<std::int64_t>(input.element_size());
   if (exact ? two_shot_pull_multicast(nbytes) != std::optional<bool>(multicast)
-            : !multicast || !has_multicast() || nbytes > impl_->layout.max_pull_size)
+            : (multicast && !has_multicast()) || nbytes > impl_->layout.max_pull_size)
     throw std::logic_error("reduce-scatter must follow the all-reduce's 2shot_pull choice");
   impl_->init_communicators();
 #if defined(QVAC_GRID_ENABLE_FLASHINFER_GDN_AOT)

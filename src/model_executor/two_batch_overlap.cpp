@@ -1,5 +1,6 @@
 #include "qvac_grid/model_executor/two_batch_overlap.h"
 #include "qvac_grid/distributed/reduce_scatter_rows.h"
+#include "qvac_grid/distributed/dp_row_transport.h"
 
 #include <c10/cuda/CUDACachingAllocator.h>
 #include <c10/cuda/CUDAGuard.h>
@@ -29,8 +30,8 @@ std::int64_t tbo_split_tokens(std::span<const std::int32_t> lengths, double thre
 }
 
 TwoBatchOverlap::TwoBatchOverlap(NcclGroup& group, const std::vector<std::int64_t>& counts,
-                                 const std::vector<std::int64_t>& first, int device)
-    : group_(group), comm_(c10::cuda::getStreamFromPool(false, device)) {
+                                 const std::vector<std::int64_t>& first, int device, DpRowTransport* transport)
+    : group_(group), transport_(transport), comm_(c10::cuda::getStreamFromPool(false, device)) {
   if (comm_ == c10::cuda::getCurrentCUDAStream(device))
     comm_ = c10::cuda::getStreamFromPool(false, device);
   if (counts.size() != first.size() || static_cast<std::int64_t>(counts.size()) != group.world_size())
@@ -152,8 +153,11 @@ at::Tensor TwoBatchOverlap::forward_deferred(const at::Tensor& local, const Tran
     computed_.block(comm_);
     auto destination = output.narrow(0, child == 0 ? 0 : sizes_[0][rank], sizes_[child][rank]);
     const auto& sizes = sizes_[child];
-    if (!rank_ordered || !reduce_scatter_ordered_rows(group_, destination, send, sizes)) {
-      if (std::all_of(sizes.begin(), sizes.end(), [&](auto n) { return n == sizes.front(); }))
+    const bool equal = std::all_of(sizes.begin(), sizes.end(), [&](auto n) { return n == sizes.front(); });
+    const bool returned = rank_ordered && equal && transport_ &&
+        transport_->reduce_scatter_ordered(destination, send);
+    if (!returned && (!rank_ordered || !reduce_scatter_ordered_rows(group_, destination, send, sizes))) {
+      if (equal)
         group_.reduce_scatter_tensor(destination, send);
       else
         group_.reduce_scatterv(destination, send, sizes);

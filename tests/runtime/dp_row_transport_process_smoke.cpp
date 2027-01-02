@@ -665,6 +665,31 @@ int run_child(int world, const std::string& manifest, const std::string& artifac
     return (at::randn({rows, width}, generator, cpu) *
             at::exp2(at::randint(-6, 7, {rows, width}, generator, cpu))).to(options);
   };
+  // Router metadata carries integer IDs and raw FP32 bits together.
+  {
+    auto values = random(7, 42).narrow(1, 0, 12).to(at::kFloat).contiguous().view(at::kInt);
+    auto expected = at::empty({world * values.size(0), values.size(1)}, values.options());
+    group->all_gather_into_tensor(expected, values);
+    auto gathered = transport->all_gather_metadata(values);
+    TORCH_CHECK(gathered && gathered->equal(expected), "metadata gather changed the payload");
+    TORCH_CHECK(!transport->all_gather_metadata(values.narrow(1, 0, 3).contiguous()));
+  }
+  // The ordered prefill return must perform the same FP32 additions
+  // regardless of the destination, including for non-power-of-two slots.
+  {
+    const auto rows = std::min<std::int64_t>(127, comm->max_pull_size() / (world * width * 2));
+    if (rows > 0) {
+      auto partial = mixed(world * rows, 37);
+      auto gathered = nccl_gather(partial).view({world, world, rows, width});
+      auto expected = gathered[0][rank].to(at::kFloat);
+      for (int peer = 1; peer < world; ++peer)
+        expected.add_(gathered[peer][rank].to(at::kFloat));
+      auto local = at::empty({rows, width}, options);
+      TORCH_CHECK(transport->reduce_scatter_ordered(local, partial) &&
+                      local.view(at::kShort).equal(expected.to(at::kBFloat16).view(at::kShort)),
+                  "prefill return differs from the rank-ordered sum");
+    }
+  }
   const bool ring = transport->ring_order_verified();
   if (rank == 0) std::cout << "ring order " << (ring ? "verified" : "not taken") << '\n';
   int ring_taken = 0;

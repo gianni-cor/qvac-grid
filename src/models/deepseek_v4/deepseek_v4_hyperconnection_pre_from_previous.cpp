@@ -138,7 +138,7 @@ void DeepseekV4Hyperconnection::check_residual(const at::Tensor& x) const {
 }
 DeepseekHcTriplet DeepseekV4Hyperconnection::mix_stats(const at::Tensor& x,
     std::optional<c10::cuda::CUDAStream> stats_stream,std::int64_t parent_rows,
-    bool single_row_sinkhorn) const {
+    bool single_row_sinkhorn, std::int64_t verify_rows) const {
   check_residual(x);
   if(stats_stream) {
     const auto main_stream=c10::cuda::getCurrentCUDAStream(x.get_device());
@@ -149,7 +149,7 @@ DeepseekHcTriplet DeepseekV4Hyperconnection::mix_stats(const at::Tensor& x,
     // recorded use would keep each sublayer's residual alive for the whole
     // graph (about 1.2 GiB per rank in a 512-row V4.1 verify graph).
     c10::cuda::CUDAStreamGuard guard(*stats_stream);
-    auto stats=mix_stats(x,{},parent_rows,single_row_sinkhorn);
+    auto stats=mix_stats(x,{},parent_rows,single_row_sinkhorn,verify_rows);
     for(const auto& tensor:{stats.pre,stats.post,stats.combine})
       c10::cuda::CUDACachingAllocator::recordStream(tensor.storage().data_ptr(),main_stream);
     return stats;
@@ -166,14 +166,18 @@ DeepseekHcTriplet DeepseekV4Hyperconnection::mix_stats(const at::Tensor& x,
 #ifdef QVAC_GRID_NATIVE_MOE_CUDA
   at::Tensor partial, square;
   const auto* policy = native_shapes::projection(k);
-  const auto* range = projection_policy_.select(s);
+  // Keep the standalone K reduction and Sinkhorn policy across all
+  // verification windows, with one batched launch for each operation.
+  const auto reference = verify_rows ? verify_rows : m;
+  const auto selection = verify_rows ? verify_rows : s;
+  const auto* range = projection_policy_.select(selection);
   if (range && range->backend == DeepseekHcProjectionPolicy::Backend::bf16x3 &&
       policy && mix == 24 && parts_[0].defined()) {
     partial = at::empty({range->slices, m, mix}, fn_.options());
     square = at::empty({range->slices, m}, fn_.options());
     native_moe::hc_project(x, parts_[0], parts_[1], parts_[2], partial, square);
-  } else if (policy && m > policy->decode_rows && mix == 24) {
-    const int splits = m > policy->tf32_switch_rows ? policy->large_splits : policy->small_splits;
+  } else if (policy && reference > policy->decode_rows && mix == 24) {
+    const int splits = reference > policy->tf32_switch_rows ? policy->large_splits : policy->small_splits;
     auto& gemm = kernels_->deep_gemm();
     const auto flat = x.view({m, k});
     auto high = gemm.hc_prenorm(flat, tf32_parts_[0], splits);
@@ -181,14 +185,15 @@ DeepseekHcTriplet DeepseekV4Hyperconnection::mix_stats(const at::Tensor& x,
     partial = high.dot.add_(low.dot);
     square = std::move(high.square_sum);
   } else {
-    const int splits = policy && m <= policy->decode_rows ? policy->decode_splits() : (m <= 8 ? 32 : 8);
+    const int splits = policy && reference <= policy->decode_rows ? policy->decode_splits() : (reference <= 8 ? 32 : 8);
     partial = at::empty({splits, m, mix}, fn_.options());
     square = at::empty({splits, m}, fn_.options());
-    native_moe::mhc_dot(x, fn_, partial, square);
+    native_moe::mhc_dot(x, fn_, partial, square, verify_rows);
   }
   native_moe::mhc_stats(partial, square, scale_, base_, result.pre, result.post, result.combine,
                         params_.hidden_size, params_.rms_norm_eps, params_.hc_eps, params_.sinkhorn_iters,
-                        !single_row_sinkhorn && s != 1 && !range && !projection_policy_.plain_fused_sinkhorn);
+                        !single_row_sinkhorn && selection != 1 && !range && !projection_policy_.plain_fused_sinkhorn,
+                        verify_rows);
 #else
   using Backend=DeepseekHcProjectionPolicy::Backend;
   const auto* range=(parts_[0].defined() || tf32_parts_[0].defined()) ? projection_policy_.select(s) : nullptr;

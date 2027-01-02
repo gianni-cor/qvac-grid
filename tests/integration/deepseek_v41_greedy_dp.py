@@ -92,31 +92,35 @@ def main():
     # Move each prompt through different positions in the gathered expert
     # input. An uneven wave also exercises the return on idle ranks.
     workloads = [(512, ranks), (2048, ranks // 2)]
-    # Put several sequences on each shard so the gathered router operand
-    # grows beyond the single-request graph bucket.
-    if not info.get("speculative_algorithm"):
-        per_rank = min(3, (info.get("max_running_requests") or 0) // ranks)
-        if per_rank > 1:
-            workloads.append((64, ranks * per_rank))
-            # One batched HTTP request keeps admission independent of client
-            # thread timing. Include an odd length and the full SWA window.
-            for length in (63, 128):
-                if info["context_length"] < length + sampling["max_new_tokens"]:
-                    continue
-                inputs = [repeated(i, length) for i in range(min(4, len(prompts)))]
-                reference = [generate(prompt, 0) for prompt in inputs]
-                indices = [i % len(inputs) for i in range(ranks * per_rank)]
-                payload = dict(input_ids=[inputs[i] for i in indices], sampling_params=sampling)
-                request = urllib.request.Request(
-                    url + "/generate", data=json.dumps(payload).encode(),
-                    headers={"Content-Type": "application/json"},
-                )
-                with urllib.request.urlopen(request, timeout=120) as response:
-                    results = json.load(response)
-                assert len(results) == len(indices)
-                for i, result in zip(indices, results):
-                    assert result["output_ids"] == reference[i], (length, i, result["output_ids"], reference[i])
-                print(f"Identical greedy tokens for {len(indices)} batched {length}-token inputs")
+    # Grow the router operand and cross the small projection kernels'
+    # row limit when each request contributes a verification window.
+    limit = (info.get("max_running_requests") or 0) // ranks
+    sizes = (3, 8) if info.get("speculative_algorithm") == "DSPARK" else (3,)
+    for per_rank in sorted({min(limit, n) for n in sizes}):
+        if per_rank <= 1:
+            continue
+        workloads.append((64, ranks * per_rank))
+        # One batched HTTP request keeps admission independent of client
+        # thread timing. Mix lengths across KV block boundaries so the
+        # verification windows in a shard need different split counts.
+        for lengths in ((63,), (128,), (1, 64, 65, 257)):
+            if info["context_length"] < max(lengths) + sampling["max_new_tokens"]:
+                continue
+            count = max(len(lengths), min(4, len(prompts)))
+            inputs = [repeated(i, lengths[i % len(lengths)]) for i in range(count)]
+            reference = [generate(prompt, 0) for prompt in inputs]
+            indices = [(i + i // ranks) % len(inputs) for i in range(ranks * per_rank)]
+            payload = dict(input_ids=[inputs[i] for i in indices], sampling_params=sampling)
+            request = urllib.request.Request(
+                url + "/generate", data=json.dumps(payload).encode(),
+                headers={"Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(request, timeout=120) as response:
+                results = json.load(response)
+            assert len(results) == len(indices)
+            for i, result in zip(indices, results):
+                assert result["output_ids"] == reference[i], (lengths, i, result["output_ids"], reference[i])
+            print(f"Identical greedy tokens for {len(indices)} batched inputs of lengths {lengths}")
     # Only a full chunk on every shard exercises two-batch overlap.
     chunk = info.get("chunked_prefill_size")
     if info.get("enable_two_batch_overlap") and chunk and chunk > 0:
