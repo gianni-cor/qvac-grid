@@ -250,7 +250,8 @@ DeepseekHcTriplet DeepseekV4Hyperconnection::mix_stats(const at::Tensor& x,
   return result;
 }
 at::Tensor DeepseekV4Hyperconnection::combine(const DeepseekHcState& state,
-    std::int64_t parent_rows,const at::Tensor& into) const {
+    std::int64_t parent_rows,const at::Tensor& into,
+    std::int64_t prompt_rows) const {
   const auto& x=state.residual; check_residual(x);
   c10::cuda::CUDAGuard guard(x.device());
   const auto m=x.size(0),hc=params_.hc_mult,h=params_.hidden_size;
@@ -273,10 +274,14 @@ at::Tensor DeepseekV4Hyperconnection::combine(const DeepseekHcState& state,
 #ifdef QVAC_GRID_NATIVE_MOE_CUDA
   auto out = into.defined() ? into : at::empty({m,h},x.options());
   const auto* policy = native_shapes::projection(4 * h);
+  // The launch still covers all rows. Select the reduction that each
+  // prompt would use on its own, including the small fused RMSNorm.
+  const auto rows = prompt_rows ? prompt_rows : m;
+  const auto parent = prompt_rows ? prompt_rows : s;
   if (fused_combine_ && policy &&
-      (m <= policy->combine_small_rows || (s >= policy->combine_first && s <= policy->combine_last) ||
+      (rows <= policy->combine_small_rows || (parent >= policy->combine_first && parent <= policy->combine_last) ||
        projection_policy_.fused_combine_all_rows)) {
-    native_moe::hc_combine(x, pre, out, norm_, params_.rms_norm_eps);
+    native_moe::hc_combine(x, pre, out, norm_, params_.rms_norm_eps, rows);
   } else {
     native_moe::hc_combine(x, pre, out);
     native_moe::norm(out, norm_, out, params_.rms_norm_eps);

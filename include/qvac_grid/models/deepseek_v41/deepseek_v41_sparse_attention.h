@@ -99,5 +99,6 @@ at::Tensor deepseek_v41_sparse_decode(FlashMlaAot& flash,
     const RadixAttention& layer, ForwardBatch& batch,
     AttentionHeadPadding* query_padding = nullptr,
     const at::Tensor& padded_sink = {},
-    const DeepseekV41SwapabAttention* swapab = nullptr);
+    const DeepseekV41SwapabAttention* swapab = nullptr,
+    std::int64_t prompt_rows = 0);
 }  // namespace qvac_grid

@@ -95,7 +95,8 @@ class DeepseekV41DecoderLayer {
       const std::function<void(const at::Tensor&)>& capture_attention_input = {},
       ForwardMode mode = ForwardMode::EXTEND,
       const AttentionStages* stages = nullptr,
-      PendingRows* incoming = nullptr, PendingRows* outgoing = nullptr) const;
+      PendingRows* incoming = nullptr, PendingRows* outgoing = nullptr,
+      std::int64_t prompt_rows = 0) const;
   // An empty attention-DP shard: the Engram DP lookup and the MoE transport
   // still enter their collectives, matching the peers that run tokens.
   void forward_idle(const AllReduce& call) const;
@@ -118,9 +119,10 @@ class DeepseekV41DecoderLayer {
   void bind_next_attention(const DeepseekV4Hyperconnection* attention_hc) { next_attention_hc_=attention_hc; }
   [[nodiscard]] const DeepseekV4Hyperconnection* attention_hc() const { return attention_hc_.get(); }
   [[nodiscard]] const at::Tensor& attention_norm_weight() const { return attention_hc_->norm_weight(); }
-  at::Tensor tail_source_input(const DeepseekHcState& state) const {
+  at::Tensor tail_source_input(const DeepseekHcState& state,
+      std::int64_t prompt_rows = 0) const {
     if (has_engram()) throw std::invalid_argument("V4.1 late-layer source cannot carry Engram");
-    return attention_hc_->combine(state);
+    return attention_hc_->combine(state, 0, {}, prompt_rows);
   }
  private:
   // Packed extends route local rows before gathering them. Runners with
@@ -142,7 +144,7 @@ class DeepseekV41DecoderLayer {
   mutable bool prequant_scale_agreed_ = false;
   bool mhc_post_combine_prefill(const at::Tensor& output,const DeepseekHcTriplet& stats,bool two_batch) const;
   std::optional<GatheredMoe> gather_moe(const AllReduce& call, const at::Tensor& local,
-                                          const at::Tensor& input_ids) const;
+      const at::Tensor& input_ids, std::int64_t prompt_rows = 0) const;
   DeepseekV4ModelConfig moe_config_;
   std::unique_ptr<DeepseekV2MoE> moe_;
   std::unique_ptr<DeepseekV4Hyperconnection> attention_hc_, ffn_hc_;

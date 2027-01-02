@@ -93,7 +93,8 @@ __global__ void combine4(const BF* r, const float* pre, BF* output, int width, I
 }
 }  // namespace
 
-void hc_combine(const Tensor& x, const Tensor& pre, const Tensor& out, const Tensor& gain, double eps) {
+void hc_combine(const Tensor& x, const Tensor& pre, const Tensor& out, const Tensor& gain, double eps,
+                std::int64_t reference_rows) {
   const c10::cuda::CUDAGuard guard(x.device());
   TORCH_CHECK(x.size(1) == 4 && x.is_contiguous() && pre.stride(1) == 1 && out.is_contiguous() &&
               out.numel() == x.size(0) * x.size(2) && pre.numel() == x.size(0) * 4);
@@ -102,7 +103,7 @@ void hc_combine(const Tensor& x, const Tensor& pre, const Tensor& out, const Ten
       native_shapes::tensor(x.size(2), [&]<int H>(const auto& policy, bool) {
     same_device(x, {&x, &out, &gain});
     TORCH_CHECK(gain.numel() == H && pre.device() == x.device());
-    if (x.size(0) >= policy.prefill_rows)
+    if ((reference_rows ? reference_rows : x.size(0)) >= policy.prefill_rows)
       combine_prefill<H><<<x.size(0), 128, 0, stream(x)>>>(
           reinterpret_cast<const Values8*>(bf(x)), pre.data_ptr<float>(),
           reinterpret_cast<const Values8*>(bf(gain)), reinterpret_cast<Values8*>(bf(out)), pre.stride(0), eps);

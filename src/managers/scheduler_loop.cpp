@@ -1170,6 +1170,7 @@ public:
                               chunked_prefill_size, loop_config.schedule,
                               cache_config.sliding_window_size, cache_config.swa_kv_slots);
     config.prefill.preserve_prefill_chunks = info_.preserve_prefill_chunks;
+    config.prefill.prefill_group_capacity = info_.prefill_group_capacity;
     // The next decode step's tokens per request: one, or with speculative
     // decoding get_alloc_reserve_per_decode, what each verify step allocates
     // ahead (new_tokens_required_next_decode's spec_v2 estimate, and the

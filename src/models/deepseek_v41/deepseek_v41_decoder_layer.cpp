@@ -200,7 +200,8 @@ DeepseekHcState DeepseekV41DecoderLayer::forward(
     DeepseekHcState state,const at::Tensor& input_ids,const at::Tensor& hash_ids,
     const Attention& attention,const AllReduce& call,
     const std::function<void(const at::Tensor&)>& capture_attention_input,ForwardMode mode,
-    const AttentionStages* stages,PendingRows* incoming,PendingRows* outgoing) const {
+    const AttentionStages* stages,PendingRows* incoming,PendingRows* outgoing,
+    std::int64_t prompt_rows) const {
   if (!attention || !call || state.residual.dim()!=3 ||
       state.residual.size(1)!=hc_mult_ || state.residual.size(2)!=hidden_ ||
       input_ids.dim()!=1 || input_ids.numel()!=state.residual.size(0))
@@ -392,7 +393,7 @@ DeepseekHcState DeepseekV41DecoderLayer::forward(
   // The previous MoE post may have produced this input and its MXFP8 form.
   const bool from_previous=state.normed.defined() && !has_engram() &&
       state.normed.size(0)==state.residual.size(0);
-  auto attn_input=from_previous ? state.normed : attention_hc_->combine(state);
+  auto attn_input=from_previous ? state.normed : attention_hc_->combine(state, 0, {}, prompt_rows);
   struct ClearStaged { ~ClearStaged() { mxfp8_staged()={}; } } clear_staged;
   if(from_previous && state.normed_mxfp8.defined())
     mxfp8_staged()={attn_input.data_ptr(),attn_input.size(0),attn_input.size(1),
@@ -456,10 +457,10 @@ DeepseekHcState DeepseekV41DecoderLayer::forward(
   if (two_batch) {
     output = two_batch_moe(ffn_hc_->combine(state), false);
   } else {
-    const auto moe_local=ffn_input.defined()?ffn_input:ffn_hc_->combine(state);
+    const auto moe_local=ffn_input.defined()?ffn_input:ffn_hc_->combine(state, 0, {}, prompt_rows);
     const bool local_shared=call.dp_rows() && deepseek_v41_local_shared(moe_config_.moe_runner_backend,
         call.dp_rows()->config->topology.attn_tp_size());
-    auto gathered = gather_moe(call, moe_local, input_ids);
+    auto gathered = gather_moe(call, moe_local, input_ids, prompt_rows);
     const auto* prequant = gathered && !gathered->parts.empty() ? &*gathered : nullptr;
     const auto moe=gathered ? std::move(gathered->transport) : call.bind_moe(moe_local,input_ids);
     const auto& x=moe.input;
@@ -576,7 +577,8 @@ DeepseekHcState DeepseekV41DecoderLayer::forward(
   return state;
 }
 std::optional<DeepseekV41DecoderLayer::GatheredMoe> DeepseekV41DecoderLayer::gather_moe(
-    const AllReduce& call, const at::Tensor& local, const at::Tensor& input_ids) const {
+    const AllReduce& call, const at::Tensor& local, const at::Tensor& input_ids,
+    std::int64_t prompt_rows) const {
   const auto* rows = call.dp_rows();
   if (!rows || !call.moe_parts_eligible()) return std::nullopt;
   // A replicated router must see the local row count. Changing the GEMM
@@ -595,7 +597,7 @@ std::optional<DeepseekV41DecoderLayer::GatheredMoe> DeepseekV41DecoderLayer::gat
     // Same routing as the gathered path, image tokens included (vision
     // correction bias, 1e-20 renormalization epsilon).
     const auto routing = moe_->route(local, input_ids, vision_correction_bias_, image_token_id_,
-                                     image_token_id_ ? 1e-20 : 0.0);
+                                     image_token_id_ ? 1e-20 : 0.0, prompt_rows);
     packed = at::cat({routing.ids.to(at::kInt), routing.weights.to(at::kFloat).view(at::kInt)}, 1);
   } else {
     packed = at::empty({0, 2 * k}, local.options().dtype(at::kInt));

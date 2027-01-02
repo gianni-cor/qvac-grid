@@ -367,6 +367,11 @@ int main() {
     };
     require(!admission({}), "V4.1 TP-only keeps packed prefill");
     require(admission({"--attn-dp-size", "8"}) == 1, "V4.1 independent DP prefills");
+    require(!admission({"--attn-dp-size", "8", "--ep-size", "8", "--moe-runner-backend",
+                        "humming_adaptive"}), "V4.1 expert-parallel worker can group compatible prompts");
+    require(admission({"--attn-dp-size", "8", "--ep-size", "8", "--moe-runner-backend",
+                       "humming_adaptive", "--prefill-max-requests", "1"}) == 1,
+            "V4.1 explicit single-prompt admission");
     require(admission({"--attn-dp-size", "8", "--prefill-max-requests", "3"}) == 3,
             "V4.1 explicit prefill limit");
 

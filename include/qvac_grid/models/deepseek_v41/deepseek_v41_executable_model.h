@@ -78,6 +78,8 @@ class DeepseekV41ExecutableModel final : public ExecutableModel {
   void restore_history(std::int64_t slot,const std::vector<std::int64_t>& prefix);
   void end_sequence(std::int64_t slot) override;
   void configure_dspark(std::vector<std::int64_t> target_layers);
+  // Return the same admission rule used to select the per-prompt reductions.
+  std::function<std::int64_t(std::int64_t)> enable_grouped_prefill(std::int64_t window);
   // Attention DP (under an MLP-synchronized batch): the layers' transports
   // carry each forward's DP rows and the LogitsProcessor gathers DP rows (or
   // uses the attention-TP head with --enable-dp-lm-head). Set once after
@@ -109,6 +111,7 @@ class DeepseekV41ExecutableModel final : public ExecutableModel {
   AllGather all_gather_;
   std::optional<LogitsProcessor> logits_;
   std::optional<DeepseekV4DpAttention> dp_;
+  std::function<std::int64_t(std::int64_t)> prefill_group_capacity_;
   std::int64_t hidden_{};
   // Every layer's DP collectives (Engram lookup, MoE transport) and the DP
   // logits gather of a shard with no rows.

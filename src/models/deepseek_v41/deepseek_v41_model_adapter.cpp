@@ -61,12 +61,15 @@ class DeepseekV41ModelAdapter final : public ModelAdapter {
       const ServerArgs& args) const override {
     return deepseek_v4_dspark_draft_dp_rejection(args);
   }
-  // Packing independent prompts on one shard changes both the attention
-  // projections and the expert reduction. Peers still prefill in parallel.
+  // Leave admission to the worker only when it can preserve standalone
+  // reductions for compatible groups. Other DP layouts default to one.
   [[nodiscard]] std::optional<std::int64_t> default_prefill_max_requests(
       const ServerArgs& args) const override {
-    if (args.attn_dp_size > 1 && !speculative_decoding_enabled(args)) return 1;
-    return std::nullopt;
+    if (args.attn_dp_size <= 1 || speculative_decoding_enabled(args)) return std::nullopt;
+    if (args.attn_dp_size == args.tp_size && args.ep_size == args.tp_size &&
+        args.moe_runner_backend == "humming_adaptive" && args.enable_decoder_swa_bounded_replay.value_or(false))
+      return std::nullopt;
+    return 1;
   }
   // The decoder SWA bounded replay resolution. Of its incompatible features
   // only DP attention with an attention-TP group (attn_dp_size != tp_size) is

@@ -260,7 +260,7 @@ at::Tensor deepseek_v41_sparse_decode(FlashMlaAot& flash,const at::Tensor& q,
     const at::Tensor& extra_indices,const at::Tensor& extra_lengths,std::int64_t ratio,
     DeepseekV41DecodeSchedule& schedule,const RadixAttention& layer,ForwardBatch& batch,
     AttentionHeadPadding* query_padding,const at::Tensor& padded_sink,
-    const DeepseekV41SwapabAttention* swapab) {
+    const DeepseekV41SwapabAttention* swapab, std::int64_t prompt_rows) {
   if(q.dim()!=3 || q.size(2)!=512 || q.scalar_type()!=at::kBFloat16 ||
      sink.dim()!=1 || sink.numel()!=q.size(1) || page<=0 ||
      (ratio!=0 && ratio!=1 && ratio!=2) || (ratio && page%ratio))
@@ -303,6 +303,27 @@ at::Tensor deepseek_v41_sparse_decode(FlashMlaAot& flash,const at::Tensor& q,
   args.lengths=swa_lengths;args.sink=sinks;
   args.scheduler=&schedule.metadata;args.splits=&schedule.splits;
   args.extra_cache=ec;args.extra_indices=ei;args.extra_lengths=el;
+  if (prompt_rows > 0) {
+    // FlashMLA assigns KV splits across the query rows. Reuse the standalone
+    // schedule for equal-length prompts, keeping query padding batched.
+    if (query.size(0) % prompt_rows)
+      throw std::invalid_argument("V4.1 paged attention requires complete prompt groups");
+    std::vector<at::Tensor> outputs;
+    outputs.reserve(query.size(0) / prompt_rows);
+    for (std::int64_t offset = 0; offset < query.size(0); offset += prompt_rows) {
+      auto slice = [&](const at::Tensor& t) { return t.narrow(0, offset, prompt_rows); };
+      auto part = args;
+      part.indices = slice(args.indices);
+      part.lengths = slice(args.lengths);
+      if (ratio) {
+        part.extra_indices = slice(args.extra_indices);
+        part.extra_lengths = slice(args.extra_lengths);
+      }
+      outputs.push_back(layer.forward(slice(query).unsqueeze(1), {}, {}, batch, true, &part)
+                            .squeeze(1).narrow(1, 0, heads));
+    }
+    return at::cat(outputs);
+  }
   return layer.forward(query.unsqueeze(1),{}, {},batch,true,&args).squeeze(1).narrow(1,0,heads);
 }
 }  // namespace qvac_grid

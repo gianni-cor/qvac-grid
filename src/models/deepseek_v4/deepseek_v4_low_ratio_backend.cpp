@@ -142,6 +142,26 @@ DeepseekV4AttnBackend::DeepseekV4AttnBackend(DeepseekV41Parameters& p,
         throw std::invalid_argument("V4.1 late layers require compression ratio 0 or 1");
   }
 }
+namespace {
+void write_source(DeepseekV41SourceLayer& source, const at::Tensor& input,
+                  const DSV4LowRatioMetadata& m, std::int64_t ratio) {
+  const auto& locations = m.compressed_locations[ratio];
+  if (!m.prompt_rows) {
+    source.forward(input, m.requests, m.positions, m.raw_locations, locations, m.decode,
+                   m.compress_draft_len, m.compress_extend_start, m.compress_extend_lengths);
+    return;
+  }
+  // Both compressor GEMMs can change accumulation order with the row count.
+  // Each slice starts at zero and has the first prompt's length.
+  const auto start = m.compress_extend_start.narrow(0, 0, 1);
+  const auto length = m.compress_extend_lengths.narrow(0, 0, 1);
+  for (std::int64_t offset = 0; offset < input.size(0); offset += m.prompt_rows) {
+    const auto part = [&](const at::Tensor& t) { return t.narrow(0, offset, m.prompt_rows); };
+    source.forward(part(input), part(m.requests), part(m.positions), part(m.raw_locations),
+                   part(locations), false, 0, start, length);
+  }
+}
+}  // namespace
 void DeepseekV4AttnBackend::write_tail_source(const at::Tensor& input,
     DSV4LowRatioMetadata& m) {
   if(!low_)throw std::logic_error("DeepSeek low-ratio backend is not configured");
@@ -149,8 +169,7 @@ void DeepseekV4AttnBackend::write_tail_source(const at::Tensor& input,
   if(s.last_source_<0 || !s.bounded_replay_ || m.decode || m.late_tail)
     throw std::invalid_argument("V4.1 tail source requires bounded replay and full prefill metadata");
   const auto r=s.ratios_[s.last_source_];
-  s.sources_[s.last_source_]->forward(input,m.requests,m.positions,m.raw_locations,
-      m.compressed_locations[r],false,0,m.compress_extend_start,m.compress_extend_lengths);
+  write_source(*s.sources_[s.last_source_], input, m, r);
 }
 std::pair<at::Tensor,DSV4LowRatioMetadata> DeepseekV4AttnBackend::prepare_tail(
     const DSV4LowRatioMetadata& full,const at::Tensor& slots,
@@ -166,6 +185,7 @@ std::pair<at::Tensor,DSV4LowRatioMetadata> DeepseekV4AttnBackend::prepare_tail(
       full.raw_locations.index_select(0,rows),full.request_table,mapping,
       full.sequence_lengths,layout.lengths,false);
   m.late_tail=true;
+  m.prompt_rows=full.prompt_rows;
   auto floor=host_tensor(layout.floors,at::kLong,full.positions.device());
   m.swa_indices.masked_fill_(m.positions.unsqueeze(1)-
       at::arange(m.swa_indices.size(1),m.positions.options()).unsqueeze(0)<floor.unsqueeze(1),-1);
@@ -492,7 +512,7 @@ at::Tensor DeepseekV4AttnBackend::attend_low_ratio(std::int64_t l,const at::Tens
   else output=deepseek_v41_sparse_decode(*s.flash_,q.q,proj.sink(),s.pool_->swa_buffer(l),m.swa_indices,m.swa_lengths,s.page_,
       ratio?s.pool_->compressed_buffer(l):at::Tensor{},ratio?m.selected[ratio]:at::Tensor{},
       ratio?m.attention_lengths[ratio]:at::Tensor{},ratio,m.schedules[ratio],layer,batch,
-      &m.query_padding,proj.padded_sink(),s.swapab_.get());
+      &m.query_padding,proj.padded_sink(),s.swapab_.get(),m.prompt_rows);
   return output;
 }
 void DeepseekV4AttnBackend::set_low_ratio_stream_policy(
@@ -615,8 +635,7 @@ void DeepseekV4AttnBackend::forward_low_ratio_sources(std::int64_t layer,
   auto& m=*metadata;auto& s=*low_;const auto ratio=s.ratios_.at(layer);
   if(positions.numel()!=m.positions.numel())throw std::invalid_argument("DeepSeek source positions differ from metadata");
   if(run_compressor && s.sources_.at(layer) && !(m.late_tail && layer==s.last_source_))
-    s.sources_[layer]->forward(x,m.requests,m.positions,m.raw_locations,m.compressed_locations[ratio],m.decode,
-        m.compress_draft_len,m.compress_extend_start,m.compress_extend_lengths);
+    write_source(*s.sources_[layer], x, m, ratio);
   if(run_indexer && s.indexers_.at(layer))index(layer,x,q_lora,m);
 }
 std::int64_t DeepseekV4AttnBackend::late_layer_start() const {

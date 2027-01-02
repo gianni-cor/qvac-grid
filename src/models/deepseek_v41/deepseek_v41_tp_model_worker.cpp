@@ -404,6 +404,12 @@ DeepseekV41TpModelWorker::DeepseekV41TpModelWorker(Config args) {
   const bool trtllm_moe=package_->manifest().find_flashinfer_module("trtllm_fused_moe")!=nullptr;
   info_.moe_runner_backend=(args.moe_runner_backend.empty() || args.moe_runner_backend=="auto") &&
       trtllm_moe ? "flashinfer_mxfp4" : args.moe_runner_backend;
+  if (dp_attention_ && !args.dspark && topology.attn_tp_size() == 1 &&
+      args.ep_size == args.world_size && info_.moe_runner_backend == "humming_adaptive" &&
+      args.decoder_swa_bounded_replay) {
+    info_.preserve_prefill_chunks = true;
+    info_.prefill_group_capacity = executable_->enable_grouped_prefill(o.window);
+  }
   info_.prefix_cache_coverage.replay_tail_tokens =
       attention_->prefix_cache_replay_tail_tokens();
   info_.supports_input_logprobs=true;

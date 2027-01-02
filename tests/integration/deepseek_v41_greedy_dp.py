@@ -98,6 +98,25 @@ def main():
         per_rank = min(3, (info.get("max_running_requests") or 0) // ranks)
         if per_rank > 1:
             workloads.append((64, ranks * per_rank))
+            # One batched HTTP request keeps admission independent of client
+            # thread timing. Include an odd length and the full SWA window.
+            for length in (63, 128):
+                if info["context_length"] < length + sampling["max_new_tokens"]:
+                    continue
+                inputs = [repeated(i, length) for i in range(min(4, len(prompts)))]
+                reference = [generate(prompt, 0) for prompt in inputs]
+                indices = [i % len(inputs) for i in range(ranks * per_rank)]
+                payload = dict(input_ids=[inputs[i] for i in indices], sampling_params=sampling)
+                request = urllib.request.Request(
+                    url + "/generate", data=json.dumps(payload).encode(),
+                    headers={"Content-Type": "application/json"},
+                )
+                with urllib.request.urlopen(request, timeout=120) as response:
+                    results = json.load(response)
+                assert len(results) == len(indices)
+                for i, result in zip(indices, results):
+                    assert result["output_ids"] == reference[i], (length, i, result["output_ids"], reference[i])
+                print(f"Identical greedy tokens for {len(indices)} batched {length}-token inputs")
     # Only a full chunk on every shard exercises two-batch overlap.
     chunk = info.get("chunked_prefill_size")
     if info.get("enable_two_batch_overlap") and chunk and chunk > 0:

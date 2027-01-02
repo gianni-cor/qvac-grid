@@ -1085,6 +1085,24 @@ int main(int argc, char** argv) try {
         TORCH_CHECK(staged[i].equal(ref[i].narrow(0, 0, rows)), "mHC residual mismatch");
     }
   }
+  if (deepseek) {
+    // Cross the fused RMSNorm launch threshold while keeping the reduction
+    // of each standalone prompt. Every row must match, even in later slots.
+    constexpr int width = 5120;
+    const auto* policy = shapes::projection(4 * width);
+    const auto rows = (policy->prefill_rows + 1) / 2;
+    auto residual = at::randn({2 * rows, 4, width}, b);
+    auto pre = at::rand({2 * rows, 4}, f);
+    auto gain = at::randn({width}, b);
+    auto packed = at::empty({2 * rows, width}, b);
+    auto serial = at::empty_like(packed);
+    for (int i = 0; i < 2; ++i) {
+      hc_combine(residual.narrow(0, i * rows, rows), pre.narrow(0, i * rows, rows),
+                 serial.narrow(0, i * rows, rows), gain, 1.e-6);
+    }
+    hc_combine(residual, pre, packed, gain, 1.e-6, rows);
+    TORCH_CHECK(packed.equal(serial), "packed HC normalization changed standalone rows");
+  }
   std::cout << "native MoE checks passed\n";
   return 0;
 } catch (const std::exception& e) {

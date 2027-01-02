@@ -746,6 +746,15 @@ AddReqResult PrefillAdder::add_one_req(const ReqPtr &req, bool has_chunked_req) 
   if (candidate <= 0) {
     return AddReqResult::kOther;
   }
+  if (config_.prefill_group_capacity && !can_run_list_.empty()) {
+    // The first request always fits on its own. Only combine complete
+    // prompts, so a peer cannot change a chunk boundary or a cached prefix.
+    const auto& first = *can_run_list_.front();
+    if (prefix || req->needs_host_load_back() || first.sequence_length() != candidate ||
+        reservations_.front().prefill_workspace_tokens != candidate ||
+        static_cast<std::int64_t>(can_run_list_.size()) >= config_.prefill_group_capacity(candidate))
+      return AddReqResult::kOther;
+  }
   const std::int64_t remaining_new =
       std::min(req->remaining_new_tokens(), kClipMaxNewTokens);
   // A strict boundary, and the first gate is not page-rounded.

@@ -95,7 +95,7 @@ void dsa_pooled_metadata(const Tensor& seq, const Tensor& requests, const Tensor
                 const Tensor& cu, const Tensor& pages, const Tensor& expanded, const Tensor& dsa,
                 const Tensor& sum, const Tensor& real, int batch, int n, int pool, int topk, int splits, bool verify);
 void hc_combine(const Tensor& x, const Tensor& pre, const Tensor& out,
-                const Tensor& gain = {}, double eps = 0);
+                const Tensor& gain = {}, double eps = 0, std::int64_t reference_rows = 0);
 
 void kda_prompt(const Tensor& x, const Tensor& w, const Tensor& state, const Tensor& ids,
                 const Tensor& initial, const Tensor& offsets, const Tensor& tiles, const Tensor& out,

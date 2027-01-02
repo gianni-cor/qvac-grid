@@ -1708,12 +1708,20 @@ first and decode second, with idle ranks participating in both collectives.
 Each request advances once. Uniform prefill and decode steps still use one
 forward.
 
-When attention DP is enabled and speculation is off, each shard admits one new
-prompt per prefill step by default. This keeps another prompt's length
-from changing the projection and reduction kernels. Shards still prefill
-in parallel and decode multiple requests together. Setting
-`--prefill-max-requests` above one allows packed prefills on the same
-shard and can change greedy token IDs.
+With attention DP enabled and speculation off, DeepSeek V4.1 normally
+admits one prompt per shard per prefill step. When attention DP, expert
+parallelism and tensor parallelism have the same size, the
+`humming_adaptive` backend with bounded replay can also group complete
+prompts of equal length. Each prompt must fit the sliding window, and
+the combined rows must stay in the same BF16x3 hyperconnection projection
+range as a single prompt. Prefix hits and partial chunks stay separate.
+`--prefill-max-requests` caps the number of prompts admitted per shard.
+
+For grouped prompts the normalization kernel uses the standalone prompt
+length to select its reduction. The router and KV compressors project
+each prompt separately. Late-layer paged attention reuses the split
+schedule of a single prompt. Earlier attention, output projections
+and expert execution still use the combined batch.
 
 The router keeps the reduction schedule used by a single request in the
 selected execution mode, including on idle ranks that run experts.

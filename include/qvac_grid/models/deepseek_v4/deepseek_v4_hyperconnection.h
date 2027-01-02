@@ -93,10 +93,12 @@ class DeepseekV4Hyperconnection final {
       std::optional<c10::cuda::CUDAStream> stats_stream = {},
       std::int64_t parent_rows = 0, bool single_row_sinkhorn = false) const;
   [[nodiscard]] at::Tensor combine(const DeepseekHcState& state,
-      std::int64_t parent_rows = 0, const at::Tensor& out = {}) const;
+      std::int64_t parent_rows = 0, const at::Tensor& out = {},
+      std::int64_t prompt_rows = 0) const;
   [[nodiscard]] DeepseekHcState post(const at::Tensor& output,
       const at::Tensor& residual, const DeepseekHcTriplet& stats,
       std::int64_t parent_rows = 0, const at::Tensor& out = {}) const;
+  const DeepseekHcProjectionPolicy& projection_policy() const { return projection_policy_; }
   const DeepseekHcStreamPolicy& stats_stream_policy() const {return stream_policy_;}
   // The sublayer's input RMSNorm weight.
   [[nodiscard]] const at::Tensor& norm_weight() const noexcept {return norm_;}

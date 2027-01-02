@@ -500,6 +500,8 @@ struct PrefillConfig {
   bool exact_chunk_fill = false;
   // Do not shorten a request's prefill chunks to fill a peer's spare budget.
   bool preserve_prefill_chunks = false;
+  // Optional model limit on how many complete prompts of equal length can share a prefill.
+  std::function<std::int64_t(std::int64_t)> prefill_group_capacity;
   // A hybrid sliding-window model (SWATokenToKVPoolAllocator): the window
   // and the SWA pool's size (size_swa) for PrefillAdder's SWA budget.
   std::optional<std::int64_t> sliding_window_size;

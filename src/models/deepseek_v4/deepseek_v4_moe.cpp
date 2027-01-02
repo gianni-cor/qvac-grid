@@ -296,6 +296,13 @@ DeepseekV2MoE::route(const at::Tensor &hidden_states,
     for (const auto& tile : hidden_states.split(tiny_limit))
       tiles.push_back(ops_->tiny_router_gemm(tile, *gate_weight_, reference_rows));
     result.logits = at::cat(tiles);
+  } else if (reference_rows > tiny_limit && hidden_states.size(0) > reference_rows) {
+    // Match the standalone cuBLAS accumulation order. Top-k and all
+    // expert work still run on the combined rows.
+    std::vector<at::Tensor> tiles;
+    for (const auto& tile : hidden_states.split(reference_rows))
+      tiles.push_back(ops_->linear_bf16_fp32(tile, *gate_weight_));
+    result.logits = at::cat(tiles);
   } else {
     result.logits = ops_->linear_bf16_fp32(hidden_states, *gate_weight_);
   }

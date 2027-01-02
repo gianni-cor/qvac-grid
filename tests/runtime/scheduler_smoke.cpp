@@ -523,6 +523,25 @@ void test_admission_rows_and_empty_no_token_latch() {
          "continuing chunk consumed its held request row twice");
 }
 
+void test_prefill_group_capacity() {
+  SchedulerConfig config;
+  config.prefill.prefill_group_capacity = [](std::int64_t rows) { return rows >= 4 ? 2 : 1; };
+  config.prefill.max_prefill_tokens = 128;
+  config.prefill.preserve_prefill_chunks = true;
+  config.prefill_decode_interval = 0;
+  Scheduler scheduler(config);
+  int id = 0;
+  for (int n : {5, 5, 5, 4, 3, 3})
+    expect(scheduler.submit(make_req("group-" + std::to_string(id++), n, 1)),
+           "group submit");
+  for (const auto& sizes : std::vector<std::vector<std::int64_t>>{{5,5}, {5}, {4}, {3}, {3}}) {
+    auto batch = require_batch(scheduler.get_next_batch_to_run(resources(128)),
+                               ForwardMode::EXTEND, "group admission");
+    expect(batch.extend_lens == sizes, "prefill group capacity or shape");
+    (void)scheduler.complete_prefill(batch, final_results(batch));
+  }
+}
+
 void test_preserve_prefill_chunks() {
   SchedulerConfig config;
   config.prefill_decode_interval = 0;
@@ -2050,6 +2069,7 @@ int main() {
     test_chunk_tokens_and_ownership();
     test_chunked_request_stash_and_admission_gate();
     test_admission_rows_and_empty_no_token_latch();
+    test_prefill_group_capacity();
     test_preserve_prefill_chunks();
     test_mixed_construction_and_results();
     test_priority_preemption_atomicity();

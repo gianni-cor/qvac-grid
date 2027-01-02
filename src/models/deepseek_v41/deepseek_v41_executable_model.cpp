@@ -1,6 +1,7 @@
 #include "qvac_grid/models/deepseek_v41/deepseek_v41_executable_model.h"
 #include "qvac_grid/model_executor/debug_tensor_dump.h"
 #include <algorithm>
+#include <limits>
 #include "qvac_grid/model_executor/forward_context.h"
 #include "qvac_grid/utils/host_tensor.h"
 #include "qvac_grid/models/deepseek_v41/deepseek_v41_multimodal.h"
@@ -200,6 +201,18 @@ DSV4LowRatioMetadata DeepseekV41ExecutableModel::prepare_decode_graph_metadata(F
   metadata.max_sequence_length=table_.size(1);
   return metadata;
 }
+std::function<std::int64_t(std::int64_t)> DeepseekV41ExecutableModel::enable_grouped_prefill(
+    std::int64_t window) {
+  const auto& policy = layers_.at(0)->attention_hc()->projection_policy();
+  prefill_group_capacity_ = [policy, window](std::int64_t length) -> std::int64_t {
+    const auto* range = policy.select(length);
+    if (length <= 0 || length > window || !range ||
+        range->backend != DeepseekHcProjectionPolicy::Backend::bf16x3)
+      return 1;
+    return range->max_rows < 0 ? std::numeric_limits<std::int64_t>::max() : range->max_rows / length;
+  };
+  return prefill_group_capacity_;
+}
 ModelRunnerOutput DeepseekV41ExecutableModel::forward_prepared(ForwardBatch& b,
     std::shared_ptr<DSV4LowRatioMetadata> prepared) {
   if(!prepared)throw std::invalid_argument("DeepSeek attention metadata is missing");
@@ -281,6 +294,14 @@ ModelRunnerOutput DeepseekV41ExecutableModel::forward_prepared(ForwardBatch& b,
     late_dp_counts=deepseek_v41_late_layer_dp_counts(b,attention_->late_layer_tail_rows(b),*dp_);
   std::optional<DeepseekV41LateLayerDpSaved> saved_dp;
   std::optional<DeepseekV4LayerCall> late_call;
+  // Only complete equal-length prompts within the attention window can
+  // share this layout. Their row boundaries survive late-layer selection.
+  const auto prompt_rows = dp && prefill_group_capacity_ && mode == ForwardMode::EXTEND &&
+      extend.size() > 1 && extend == prepared->sequence_lengths &&
+      std::all_of(extend.begin(), extend.end(), [&](auto n) { return n == extend.front(); }) &&
+      static_cast<std::int64_t>(extend.size()) <= prefill_group_capacity_(extend.front())
+      ? extend.front() : 0;
+  prepared->prompt_rows = prompt_rows;
   // A full-row layer may return before its second two-batch child's rows
   // are back; the next full-row layer finishes them (DeepseekV41DecoderLayer).
   DeepseekV41DecoderLayer::PendingRows pending;
@@ -288,7 +309,7 @@ ModelRunnerOutput DeepseekV41ExecutableModel::forward_prepared(ForwardBatch& b,
   for(std::size_t l=0;l<layers_.size();++l) {
     if(mode==ForwardMode::EXTEND && static_cast<std::int64_t>(l)==late_start) {
       finish_pending();
-      attention_->write_tail_source(layers_[l]->tail_source_input(state),*prepared);
+      attention_->write_tail_source(layers_[l]->tail_source_input(state, prompt_rows),*prepared);
       saved_tail=attention_->enter_late_layer_tail(b);
       prepared=std::dynamic_pointer_cast<DSV4LowRatioMetadata>(attention_->forward_metadata);
       const auto& rows=prepared->tail_rows;
@@ -343,7 +364,7 @@ ModelRunnerOutput DeepseekV41ExecutableModel::forward_prepared(ForwardBatch& b,
     state=layers_[l]->forward(std::move(state),input_ids,layer_hash,
         [&](const at::Tensor& x){return attention_->forward_low_ratio_layer(l,x,b);},
         late_call?*late_call:call,capture,mode,
-        full_rows ? &stages : nullptr,&pending,defer ? &outgoing : nullptr);
+        full_rows ? &stages : nullptr,&pending,defer ? &outgoing : nullptr,prompt_rows);
     finish_pending();
     pending=std::move(outgoing);
   }

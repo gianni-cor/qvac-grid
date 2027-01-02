@@ -28,6 +28,8 @@ struct DSV4LowRatioMetadata final : AttentionMetadata, IndexerMetadata {
   at::Tensor request_slots, full_to_swa, tail_rows;
   at::Tensor compress_extend_start, compress_extend_lengths;
   std::int64_t compress_draft_len{};
+  // Nonzero for complete, equal-length prompts grouped by the DP scheduler.
+  std::int64_t prompt_rows{};
   std::vector<bool> whole_extend;
   std::vector<std::int64_t> sequence_lengths, extend_lengths;
   std::array<at::Tensor,3> compressed_locations, lengths, attention_lengths, selected, raw_selected;
