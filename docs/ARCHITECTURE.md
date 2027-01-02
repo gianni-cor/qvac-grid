@@ -497,7 +497,7 @@ and FP32 ATen reductions for prompt logprobs on workers that expose them.
 `SamplingBatchInfo` owns per-row settings and
 penalty state. Ordinary overlap counts the device sample awaiting host
 collection. A speculative block applies penalties at each proposed prefix.
-DFlash normalizes min-p weights after top-k and top-p filtering. Explicitly
+DFlash and DSpark normalize min-p weights after top-k and top-p filtering. Explicitly
 seeded requests compare proposals to target draws keyed by seed, position
 and vocabulary ID, so proposal acceptance cannot advance their random stream.
 For `token_ids_logprob`, the worker appends selected scores in request order
@@ -754,8 +754,12 @@ Each worker publishes it as the `prefix_cache_coverage` field of
 `TpModelWorker::Info`, zero by default; DeepSeek V4.1 publishes its window
 only when late-layer bounded replay (`--enable-decoder-swa-bounded-replay`)
 is active. Admission and prefix-policy
-scoring both apply the coverage before page alignment. It changes lookup
-coverage only, not hashes, KV ownership or arithmetic.
+scoring both apply the coverage before page alignment. Workers that also
+preserve prefill chunks restrict independent hits to complete chunks before
+the replay tail. Admission rechecks partial tree hits so the cache locks
+cover the prefix that the runner actually reuses. The final chunk stays
+private during decode so an existing branch cannot replace its fresh KV.
+Only complete prompt chunks enter the shared tree when the request ends.
 
 ### Hierarchical cache
 
@@ -1118,7 +1122,11 @@ on rank zero. Rank zero broadcasts measured costs before serving.
   width can change greedy outputs.
 - **DSpark** on DeepSeek V4.1 needs [positive draft widths](../configs/speculative/cost-positive-drafts.json).
   Each pending result retains its round width even though the output stride
-  is fixed. Calibration restores the Markov RNG offset.
+  is fixed. Request and decode statistics sum the proposals at each round’s
+  actual width. Calibration restores the Markov RNG offset. Under attention DP
+  the largest shard selects a graph width from its acceptance history and
+  the common cost table. Ties go to the lowest rank. All ranks, including
+  idle ranks, receive this choice before entering the draft collectives.
 
 ### ReplaySSM verify
 

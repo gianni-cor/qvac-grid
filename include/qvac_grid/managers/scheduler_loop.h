@@ -260,8 +260,7 @@ struct SchedulerLoopConfig {
   // multinomial_with_seed from each request's seed and position.
   bool deterministic_inference = false;
   // The speculative algorithm's name in upper case (EAGLE, DFLASH, DSPARK,
-  // NGRAM), empty without speculative decoding. Requests with min_p > 0 are
-  // refused under speculative decoding.
+  // NGRAM), empty without speculative decoding.
   std::string speculative_algorithm;
   std::uint64_t random_seed = 0;
   // The server's scheduling arguments.
@@ -270,6 +269,9 @@ struct SchedulerLoopConfig {
   int tp_rank = 0;
   // Tensor-parallel world size for GPU-memory-tier defaults.
   int tp_size = 1;
+  // Keep the worker pool and graph sizes uniform, but limit admission on
+  // ranks that do not own a remainder slot.
+  std::size_t shard_admission_limit = 0;
 };
 
 class SchedulerLoop final : public RankExecution {

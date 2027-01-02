@@ -29,6 +29,7 @@
 #include <c10/cuda/CUDAStream.h>
 #include <chrono>
 #include <fstream>
+#include <limits>
 #include <algorithm>
 #include <iostream>
 #include "qvac_grid/distributed/collective_topology.h"
@@ -353,7 +354,15 @@ DeepseekV41TpModelWorker::DeepseekV41TpModelWorker(Config args) {
   auto sizing=deepseek_v41_pool_geometry(o);
   sizing.end_layer=n("num_hidden_layers");
   sizing.context_length=args.context;
-  sizing.max_running_requests=args.max_requests;sizing.chunked_prefill_size=args.chunked_prefill_size;
+  // All ranks must capture identical buckets, including a partial final
+  // group of requests. Only admission varies with the shard's share.
+  const auto shards = topology.attn_dp_size();
+  const auto remainder = args.max_requests % shards;
+  const auto padding = remainder ? shards - remainder : 0;
+  if (args.max_requests > std::numeric_limits<std::int64_t>::max() - padding)
+    throw std::invalid_argument("V4.1 request capacity exceeds the supported range");
+  sizing.max_running_requests = args.max_requests + padding;
+  sizing.chunked_prefill_size=args.chunked_prefill_size;
   sizing.attn_dp_size=topology.attn_dp_size();
   sizing.swa_full_tokens_ratio=args.swa_full_tokens_ratio;
   sizing.disable_radix_cache=args.disable_radix_cache;sizing.disable_overlap_schedule=args.disable_overlap_schedule;

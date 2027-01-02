@@ -6,10 +6,12 @@ Otherwise, check the [host requirements](#runtime-requirements) and choose a lau
 Grid uses PyTorch sampling by default. On SM90a, select
 `--sampling-backend flashinfer` for native top-k/top-p and min-p draws.
 Deterministic inference always selects PyTorch. Explicit seeds continue
-to use position-based draws. DSpark rejects min-p filtering.
+to use position-based draws.
 
-Grid supports regex and JSON Schema constraints. Ordinary
-and DFlash decoding support temperature, top-k, top-p and min-p filtering.
+Grid supports regex and JSON Schema constraints. Ordinary,
+DFlash and DSpark decoding support temperature, top-k, top-p and min-p filtering.
+Explicit request seeds work with min-p. The separate server option
+`--enable-deterministic-inference` still rejects positive min-p values.
 When greedy and sampled requests share a batch, greedy requests use the
 same argmax tie-breaking rule as when they run alone.
 Set `sampling_params.sampling_seed` on `/generate` or `seed` on an OpenAI
@@ -26,8 +28,8 @@ trimming enabled, streamed text holds back unfinished literal and regex
 matches until the next tokens resolve them.
 
 For prompt logprobs on GLM-5.3 Flash, DeepSeek V4.1 and Qwen3.8, send
-`return_logprob=true` and `logprob_start_len=0` to `/generate`. For ordinary
-and DFlash requests, add a flat `token_ids_logprob` list at the top level
+`return_logprob=true` and `logprob_start_len=0` to `/generate`. For ordinary,
+DFlash and DSpark requests, add a flat `token_ids_logprob` list at the top level
 to receive `input_token_ids_logprobs` and `output_token_ids_logprobs` in
 request order alongside any top-k logprobs.
 
@@ -388,9 +390,16 @@ FP8 E4M3 KV and adaptive Humming experts.
 | Either format, plain TP8 | 524,288 | 64 | 10,617,088 | 4,096 | 0.874 |
 
 NVFP4 experts use more GPU memory, leaving less room for the KV cache.
-The [DP split](#attention-data-parallelism) rounds down, giving NVFP4
-10 request slots per shard (80 total) and MXFP4 11 (88 total). Long
+NVFP4 gives each shard 10 slots. MXFP4 distributes 90 slots across eight
+shards, with 12 on the first two and 11 on each of the other six. Long
 requests share the shard's KV pool and can queue before all slots fill.
+Inspect `internal_states` on `/server_info` for each shard's admission limit.
+The `max_req_input_len` field is inclusive.
+
+With bounded SWA replay and Humming expert parallelism on DP8, independent
+requests reuse complete prefill chunks before the required replay tail.
+This preserves the original projection shapes for greedy decoding. A
+short prefix or a match inside the first chunk can require full prefill.
 
 - Use `--attn-dp-size 1` for plain TP8 with [adaptive DSpark](#adaptive-dspark-widths),
   breakable prefill graphs and early prefill results.
@@ -433,7 +442,13 @@ times and observed acceptance.
 - An explicit `--speculative-adaptive-config FILE.json` replaces the
   packaged widths.
 - Attention DP, disabled decode graphs, disabled graph padding or a graph
-  maximum below the request capacity omit the adaptive settings.
+  maximum below the request capacity omit the automatic adaptive settings.
+- For DSpark on attention DP, explicitly pass `--speculative-adaptive`,
+  `--speculative-adaptive-policy cost` and `--speculative-adaptive-config FILE.json`.
+  See the [V4.1 DP8 example](../configs/speculative/v41-dp8-drafts.json).
+  Use per-shard batch sizes as keys and positive `candidate_steps` values
+  that include the initial draft count. The busiest shard chooses the
+  width for the whole group. This adds a synchronization per round.
 - `--speculative-algorithm none` gives plain serving.
 
 ## GLM-5.3-Flash
@@ -521,15 +536,14 @@ The server captures graphs for each candidate and sizes pools for the widest.
 | DeepSeek V4.1 | DSpark | Cost only. Requires decode graphs and positive draft widths. |
 
 The [cost policy](ARCHITECTURE.md#adaptive-speculation) combines observed
-acceptance with measured round times. Attention DP or top-k above 1
-selects static steps with a warning. DFLASH rejects adaptive steps.
+acceptance with measured round times. For EAGLE and NEXTN, attention DP
+or top-k above 1 selects static steps with a warning. DFLASH rejects adaptive steps.
 
 ### DSpark
 
 The default verify width is the checkpoint's `dspark_block_size` plus one.
 Override it with `--speculative-num-draft-tokens`. Steps and top-k are fixed
-at 1. See [adaptive widths](#adaptive-dspark-widths) for H100 TP8 without
-attention DP.
+at 1. See [adaptive widths](#adaptive-dspark-widths) for H100 TP8.
 
 ### DFLASH
 
@@ -738,8 +752,9 @@ Under attention DP:
 
 - `--chunked-prefill-size` becomes per shard (divided by N).
 - Explicit `--max-running-requests` and `--max-mamba-cache-size` are
-  server-wide: each shard sizes `max(1, n // N)` requests and `n // N`
-  state slots.
+  server-wide. Each shard normally sizes `max(1, n // N)` requests and
+  `n // N` state slots. V4.1 rounds request storage up and assigns one
+  extra admission slot to each of the first `n % N` shards.
 - `--schedule-conservativeness` is scaled by 0.3, and the memory default
   reserves DP padding.
 - Decode CUDA graph buckets align to the attention-TP size.
@@ -776,8 +791,8 @@ discard row per shard. See [ReplaySSM](#replayssm-verify).
   attention DP has no prefill-graph path) and rejects
   `SGLANG_USE_ATTN_TP_NGRAM`. An idle shard joins every draft, verify and
   draft-extend exchange, and speculative CUDA graphs replay under DP.
-- `--speculative-adaptive` falls back to static steps under DP with a
-  warning.
+- DSpark supports [cost-adaptive widths](#adaptive-dspark-widths) under DP.
+  Other adaptive policies fall back to static steps with a warning.
 - When a catalog speculative algorithm cannot run with the launch's DP
   flags, the catalog drops it and the server serves without speculation;
   see [model and GPU defaults](#model-and-gpu-defaults).
@@ -935,7 +950,7 @@ library; put a TLS proxy in front of it when needed.
   presence penalties, `min_new_tokens`, stop strings and token IDs,
   `ignore_eos`, `logit_bias`, and grammars (JSON schema, regex, EBNF and
   `response_format`, through XGrammar). Speculative algorithms other than
-  DFlash reject positive `min_p` values.
+  DFlash and DSpark reject positive `min_p` values.
 - **Logprobs:** output and prompt logprobs, including top-k.
 - **Chat:** tools and `tool_choice`, `chat_template_kwargs` (for example
   `enable_thinking` or `reasoning_effort`) and `separate_reasoning`.

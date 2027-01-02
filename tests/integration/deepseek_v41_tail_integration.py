@@ -31,6 +31,8 @@ def main():
     def generate(label, prompts, logprobs=False, sampled=False):
         payload = dict(input_ids=prompts, sampling_params=dict(
             temperature=.8 if sampled else 0, max_new_tokens=8, ignore_eos=True))
+        if label.startswith("cache-"):
+            payload["routed_dp_rank"] = 0
         if sampled:
             payload["sampling_params"].update(top_k=20, top_p=.8)
         if logprobs:
@@ -57,8 +59,10 @@ def main():
         print("PASS", label, flush=True)
         return rows
 
-    generate("cache-cold", ids(4 * window + 1))
-    hit = generate("cache-prefix-hit", ids(5 * window + 1))
+    # Leave a complete chunk before the bounded replay window.
+    prefix = max(4 * window, chunk)
+    generate("cache-cold", ids(prefix + 1))
+    hit = generate("cache-prefix-hit", ids(prefix + window + 1))
     assert hit[0]["meta_info"].get("cached_tokens", 0) > 0, hit
     generate("mixed-tail-boundaries", [ids(n, i) for i, n in enumerate(
         [max(1, window // 4 - 1), window - 1, window, window + 1, 2 * window + 1])])

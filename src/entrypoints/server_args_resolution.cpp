@@ -473,14 +473,6 @@ void resolve_server_args(ServerArgs& result) {
         "to preserve greedy tokens across verify widths");
   bool dspark_cost = result.speculative_adaptive &&
       result.speculative_algorithm == "dspark" && result.speculative_adaptive_policy == "cost";
-  if (dspark_cost && result.attn_dp_size > 1) {
-    // Adaptive speculation is disabled under DP: tier decisions are per rank.
-    std::cerr << "speculative_adaptive disabled: attention DP is not supported (adaptive tier "
-                 "decisions are not synchronized across DP ranks). Falling back to static "
-                 "speculative params.\n";
-    result.speculative_adaptive = false;
-    dspark_cost = false;
-  }
   if (dspark_cost) {
     // DSpark's verifier requires an anchor and at least one draft. Do not
     // silently rewrite zero-step candidate slots.

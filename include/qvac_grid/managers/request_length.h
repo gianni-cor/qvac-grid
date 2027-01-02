@@ -6,6 +6,13 @@
 
 namespace qvac_grid {
 
+// The scheduler rejects lengths >= max_req_len - 5, where max_req_len
+// already excludes one token. Publish the last admissible input length.
+[[nodiscard]] inline std::int64_t max_request_input_length(
+    std::int64_t context, std::int64_t capacity) {
+  return std::max<std::int64_t>(0, std::min(context, capacity) - 7);
+}
+
 struct RequestTokenLimits {
   std::uint32_t max_new_tokens;
   std::uint32_t min_new_tokens;

@@ -230,11 +230,13 @@ int main() {
         delayer_layout, "prefill delayer without attention DP");
     require(rejection([&] { (void)resolved(glm, {"--prefill-delayer-max-delay-passes", "0"}); }) ==
         "--prefill-delayer-max-delay-passes must be positive", "prefill delayer pass limit");
-    // Adaptive steps: per-rank tier decisions fall back to static.
+    // A positive-width cost policy is shared by the DP ranks.
+    std::ofstream(root / "dp-cost.json") << R"({"1":{"candidate_steps":[1,3]}})";
     a = dspark(v4, {"--tp-size", "4", "--attn-dp-size", "4", "--enable-dp-lm-head",
-                    "--speculative-adaptive", "--speculative-adaptive-policy", "cost"});
-    require(!a.speculative_adaptive && a.speculative_num_draft_tokens == 4,
-            "DSpark cost adaptive falls back under DP");
+                    "--speculative-adaptive", "--speculative-adaptive-policy", "cost",
+                    "--speculative-adaptive-config", (root / "dp-cost.json").string()});
+    require(a.speculative_adaptive && a.speculative_num_draft_tokens == 4,
+            "DSpark cost policy lost under DP");
     require(rejection([&] { (void)dspark(v4, {"--tp-size", "4", "--attn-dp-size", "4"}); }) ==
         "DSpark with dp attention requires --enable-dp-lm-head.", "DSpark DP without DP LM head");
     const std::string moe_draft = "DSpark + dp attention with a DeepSeek-V4 (MoE) draft requires "

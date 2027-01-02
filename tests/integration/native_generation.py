@@ -60,7 +60,7 @@ def main():
         # Short prefixes can have tied maxima. Compare each greedy row
         # with its own serial output while a neighbor uses a wider top-k
         # or min-p, which take different filter paths during verification.
-        if info.get("speculative_algorithm") in (None, "", "DFLASH"):
+        if info.get("speculative_algorithm") in (None, "", "DFLASH", "DSPARK"):
             prefixes = list(dict.fromkeys(tuple(c["input_ids"][:7]) for c in cases))[:3]
             greedy_params = dict(ignore_eos=True)
             serial = [generate(greedy_params, input_ids=ids, routed_dp_rank=0)["output_ids"]
@@ -171,12 +171,30 @@ def main():
         generate()  # Check progress on the model, not just the HTTP listener.
 
     generate({"repetition_penalty": 1.2})
-    if info.get("speculative_algorithm") in (None, "", "DFLASH"):
+    if info.get("speculative_algorithm") in (None, "", "DFLASH", "DSPARK"):
         for filters in ({}, {"min_p": 0.08, "top_p": 0.9, "top_k": 32}):
             params = dict(temperature=0.95, sampling_seed=321, ignore_eos=True, **filters)
             first = generate(params, routed_dp_rank=0)["output_ids"]
             assert first == generate(params, routed_dp_rank=0)["output_ids"]
         assert len(generate(dict(temperature=0.8, min_p=0.1, ignore_eos=True))["output_ids"]) == 16
+        if info.get("speculative_algorithm") == "DSPARK":
+            # Share a verification round between a position-keyed draw, an
+            # unseeded rejection sample and a greedy prediction.
+            params = [dict(temperature=0.85, sampling_seed=321, min_p=0.08),
+                      dict(temperature=0.85, min_p=0.1, top_k=32), dict(temperature=0)]
+            barrier = Barrier(len(params), timeout=30)
+
+            def draw(i, concurrent=False):
+                if concurrent:
+                    barrier.wait()
+                return generate(dict(params[i], ignore_eos=True, max_new_tokens=48),
+                                routed_dp_rank=0)["output_ids"]
+
+            references = {i: draw(i) for i in (0, 2)}
+            with ThreadPoolExecutor(max_workers=len(params)) as pool:
+                results = list(pool.map(lambda i: draw(i, True), range(len(params))))
+            for i, expected in references.items():
+                assert results[i] == expected, (i, results[i], expected)
         # Choice zero is the single-request draw. Each later choice can
         # also be replayed as an independent request, including across zero.
         params = dict(temperature=1.0, ignore_eos=True)

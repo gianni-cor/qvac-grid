@@ -173,6 +173,12 @@ make_scheduler_loop_config(const SchedulerProcessArguments &process) {
   }
   result.random_seed = process.random_seed;
   result.schedule = schedule_arguments(args);
+  if (args.attn_dp_size > 1 && args.max_running_requests >= args.attn_dp_size) {
+    const ParallelTopology topology(args.tp_size, args.attn_dp_size, args.ep_size);
+    const auto shard = topology.attn_dp_rank(process.rank);
+    result.shard_admission_limit = args.max_running_requests / args.attn_dp_size +
+                                  (shard < args.max_running_requests % args.attn_dp_size);
+  }
   result.tp_rank = process.rank;
   result.tp_size = process.world_size;
   return result;

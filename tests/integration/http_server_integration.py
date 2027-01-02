@@ -617,15 +617,19 @@ def test_scheduler_refusals(args):
             assert status == 400, response
             assert response["error"]["message"] == (
                 "stop_token_ids contains an ID outside the model vocabulary"), response
-            # Within the context length, at or above max_req_input_len
-            # (max_req_len - 5).
+            status, info = json_request(port, "GET", "/server_info")
+            limit = info["max_req_input_len"]
+            assert status == 200 and limit == context - 7, info
+            status, response = generate({"temperature": 0, "max_new_tokens": 1}, tokens=limit)
+            assert status == 200, response
+            # Within the context length, above max_req_input_len
+            # (max_req_len - 6).
             status, response = generate({"temperature": 0, "max_new_tokens": 1},
-                                        tokens=context - 4)
+                                        tokens=limit + 1)
             assert status == 400, response
             assert response["error"]["message"] == (
-                f"Input length ({context - 4} tokens) exceeds the maximum allowed "
-                f"length ({context - 6} tokens). Use a shorter input or enable "
-                "--allow-auto-truncate."), response
+                f"Input length ({limit + 1} tokens) exceeds the maximum allowed "
+                f"length ({context - 7} tokens). Use a shorter input."), response
             status, response = running.result()
             assert status == 200, response
             assert response["meta_info"]["completion_tokens"] == 128, response

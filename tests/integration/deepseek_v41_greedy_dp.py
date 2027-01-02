@@ -16,14 +16,19 @@ def main():
     with urllib.request.urlopen(url + "/get_server_info", timeout=30) as response:
         info = json.load(response)
     ranks = info["attn_dp_size"]
-    if (ranks < 2 or info["ep_size"] != ranks or info["moe_runner_backend"] != "humming_adaptive"
-            or not info["disable_radix_cache"]):
+    if ranks < 2 or info["ep_size"] != ranks or info["moe_runner_backend"] != "humming_adaptive":
         return 77
+
+    slots = [state["effective_max_running_requests_per_dp"] for state in info["internal_states"]]
+    total = info.get("max_running_requests") or 0
+    if total >= ranks:
+        base, extra = divmod(total, ranks)
+        assert slots == [base + (rank < extra) for rank in range(ranks)], (total, slots)
 
     prompts = json.loads(Path(corpus).read_text())
     sampling = dict(temperature=0, max_new_tokens=32, ignore_eos=True)
 
-    def generate(prompt, rank, params=sampling, on_first_token=None):
+    def generate(prompt, rank, params=sampling, on_first_token=None, metadata=None):
         payload = dict(input_ids=prompt, sampling_params=params, routed_dp_rank=rank)
         if on_first_token:
             payload["stream"] = True
@@ -45,6 +50,8 @@ def main():
             else:
                 result = json.load(response)
         assert result["meta_info"]["dp_rank"] == rank, result["meta_info"]
+        if metadata is not None:
+            metadata.update(result["meta_info"])
         tokens = result["output_ids"]
         assert len(tokens) == params["max_new_tokens"], result
         return tokens
@@ -61,6 +68,31 @@ def main():
     def repeated(index, length):
         ids = prompts[index % len(prompts)]["input_ids"]
         return (ids * (length // len(ids) + 1))[:length]
+
+    if expected := os.environ.get("QVAC_GRID_TEST_V41_SOLO_DRAFTS"):
+        # Check proposal accounting when the solo width differs from the
+        # largest graph captured by the worker.
+        assert info.get("speculative_adaptive") and int(expected) > 0
+        meta = {}
+        generate(prompts[0]["input_ids"], 0, metadata=meta)
+        assert meta["spec_verify_ct"] > 0
+        assert meta["spec_num_proposed_drafts"] == int(expected) * meta["spec_verify_ct"], meta
+
+    chunk = info.get("chunked_prefill_size")
+    if not info["disable_radix_cache"] and chunk and chunk > 0:
+        params = dict(sampling, max_new_tokens=96)
+        for i, length in enumerate((chunk + 1, 2 * chunk, 8 * chunk)):
+            if length + params["max_new_tokens"] > info["context_length"]:
+                continue
+            prompt = repeated(i, length)
+            cold = generate(prompt, 0, params)
+            meta = {}
+            assert generate(prompt, 0, params, metadata=meta) == cold, (length, meta)
+            hits = meta["cached_tokens"]
+            assert generate(prompt, 1, params) == cold, length
+            if length >= 2 * chunk and chunk >= 1024:
+                assert hits > 0, (length, hits)
+            print(f"Identical greedy tokens for {length} inputs with {hits} cached tokens")
 
     check(prompts[0]["input_ids"], range(ranks))
     print(f"Identical greedy tokens across {ranks} attention ranks")
@@ -122,7 +154,6 @@ def main():
                 assert result["output_ids"] == reference[i], (lengths, i, result["output_ids"], reference[i])
             print(f"Identical greedy tokens for {len(indices)} batched inputs of lengths {lengths}")
     # Only a full chunk on every shard exercises two-batch overlap.
-    chunk = info.get("chunked_prefill_size")
     if info.get("enable_two_batch_overlap") and chunk and chunk > 0:
         workloads.append((chunk, ranks))
     for length, count in workloads:

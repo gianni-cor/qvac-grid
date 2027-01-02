@@ -1,4 +1,5 @@
 #include "openai/protocol.h"
+#include "qvac_grid/managers/request_length.h"
 #include "openai/serving_responses.h"
 #include "qvac_grid/entrypoints/chat_parser_selection.h"
 #include "qvac_grid/entrypoints/http_auth.h"
@@ -114,8 +115,8 @@ void record_speculative_metrics(HttpMetrics &metrics,
 std::string server_info_json(const HttpMetrics &metrics, const ServerArgs &options,
                              const qvac_grid::GenerationRuntime &runtime,
                              const qvac_grid::HiCacheStorageConfigView &hicache_storage) {
-  // The first scheduler's limits; every attention DP rank resolves the same.
-  const auto load = runtime.get_loads().at(0);
+  const auto loads = runtime.get_loads();
+  const auto& load = loads.at(0);
   ServerArgs published = options;
   runtime.publish_resolved_server_args(published);
   // The tokenizer-side view after runtime HiCache storage attach/detach.
@@ -130,9 +131,14 @@ std::string server_info_json(const HttpMetrics &metrics, const ServerArgs &optio
       {"status", qvac_grid::json::Value(std::string("ready"))},
       {"max_total_num_tokens", qvac_grid::json::Value(load.max_total_num_tokens)},
       {"max_req_input_len", qvac_grid::json::Value(
-          std::min(static_cast<std::int64_t>(options.context_length), load.max_total_num_tokens) - 6)}};
+          qvac_grid::max_request_input_length(options.context_length, load.max_total_num_tokens))}};
+  // Shards can have unequal admission limits when distributing a remainder.
+  qvac_grid::json::Value::Array states;
+  states.emplace_back(std::move(state));
+  for (std::size_t rank = 1; rank < loads.size(); ++rank)
+    states.push_back(qvac_grid::scheduler_internal_state(published, loads[rank]));
   return qvac_grid::server_info_json(published,
-      qvac_grid::json::Value(qvac_grid::json::Value::Array{qvac_grid::json::Value(std::move(state))}),
+      qvac_grid::json::Value(std::move(states)),
       qvac_grid::json::Value(std::move(scheduler)));
 }
 

@@ -2,6 +2,7 @@
 #include "qvac_grid/speculative/row_argmax.h"
 #include "qvac_grid/model_executor/speculative_decoding.h"
 #include "qvac_grid/sampling/sampling_batch_info.h"
+#include "qvac_grid/sampling/logprob_selection.h"
 #include "qvac_grid/model_executor/constrained_decoding.h"
 #include "qvac_grid/kernels/batch_invariant_ops.h"
 #include "qvac_grid/utils/host_tensor.h"
@@ -427,7 +428,8 @@ SpeculativeCostTable DSparkWorker::measure_costs(const std::vector<std::int64_t>
     }
   }
   // All ranks replay the same collectives, then take rank zero's timings.
-  auto values=at::tensor(flat,at::kDouble).to(at::kFloat).to(c.device);synchronize(values);
+  auto values=at::tensor(flat,at::kDouble).to(at::kFloat).to(c.device);
+  hooks_->group()->broadcast(values, 0);
   const auto host=values.to(at::kDouble).cpu();const auto* data=host.const_data_ptr<double>();
   SpeculativeCostTable table;std::size_t i=0;
   for(const auto k:candidates)for(const auto bs:c.graph_batch_sizes)
@@ -485,7 +487,23 @@ std::optional<SpeculativeStep> DSparkWorker::launch_speculative_step(
     ~RoundScope(){slot=nullptr;}
   } round_scope{round_dp_};
   round_dp_=dp_step?&*dp_step:nullptr;
-  if(dp_step && adaptive_)throw std::logic_error("adaptive speculation is off under attention DP");
+  if (dp_step && adaptive_) {
+    // All shards, including idle ones, must enter the same collective
+    // sequence. The busiest shard prices the padded batch using its live
+    // acceptance history. Break ties by rank and share the chosen width.
+    const auto& counts = dp_step->num_tokens;
+    const auto group = hooks_->group();
+    if (counts.size() != static_cast<std::size_t>(group->world_size()))
+      throw std::logic_error("DSpark adaptive DP requires one shard per TP rank");
+    const auto largest = std::max_element(counts.begin(), counts.end());
+    const auto leader = std::distance(counts.begin(), largest);
+    if (group->rank() == leader) adaptive_->activate_step_by_batch(*largest);
+    auto choice = host_tensor(std::vector<std::int32_t>{static_cast<std::int32_t>(active_steps_)},
+                              at::kInt, hooks_->config().device);
+    group->broadcast(choice, leader);
+    const auto selected = choice.item<std::int32_t>();
+    if (selected != active_steps_) apply_runtime_state(selected);
+  }
   if(dp_step && slots.empty()) {
     // Idle ranks participate in draft and verify collectives using sink
     // requests only. No local tokens are committed.
@@ -526,12 +544,13 @@ std::optional<SpeculativeStep> DSparkWorker::launch_speculative_step(
       round.accepted.commit_lens,round.accepted.out_tokens,round.logprobs,round.top_values,round.top_indices);
   pending_steps_[ticket%pending_steps_.size()]=round_steps;
   SpeculativeStep step;step.state_slots.assign(slots.begin(),slots.end());step.buffer=ticket;
+  step.verify_width = round_steps + 1;
   step.replayed_graph_nodes=round_graph_nodes_;
   step.track_slots.assign(tracks.begin(),tracks.end());step.track_interval=interval;
   pending_slots_[ticket%pending_slots_.size()]=step.state_slots;
   for(std::size_t i=0;i<slots.size();++i) {
     ++sessions_[slots[i]].in_flight;step.return_logprobs.push_back(sampling->params[i]->return_logprobs);
-    step.top_logprobs.push_back(sampling->params[i]->top_logprobs);
+    step.top_logprobs.push_back(logprob_columns(*sampling->params[i]));
   }
   return step;
 }
@@ -813,7 +832,7 @@ DSparkWorker::DeviceRound DSparkWorker::compute_round(
     throw std::invalid_argument("invalid DSpark round");
   const auto& config=hooks_->config();
   const auto batch=static_cast<std::int64_t>(rows.size());
-  if(adaptive_)adaptive_->activate_step_by_batch(batch);
+  if(adaptive_ && !round_dp_)adaptive_->activate_step_by_batch(batch);
   const auto gamma=active_steps_,width=gamma+1,vocab=config.vocab_size;
   const auto device=config.device;
   std::vector<std::int64_t> slots,prefixes,anchors,greedy_values;
@@ -894,14 +913,40 @@ DSparkWorker::DeviceRound DSparkWorker::compute_round(
   at::Tensor predictions;
   if(!folded && any_greedy)predictions=speculative_row_argmax(hooks_->kernels(),logits);
   if(folded)accepted=dynamic_cast<DSparkGraphInput&>(hooks_->target_runner().speculative_graph_runner()->input(Phase::Verify,verify_batch_size)).accepted(batch);
-  else if(!any_sampled)accepted=hooks_->ops().greedy(candidates,logits,prefix,sync,predictions);
-  else {
+  // Seeded requests verify against the exact position-keyed target
+  // draws used by ordinary decode. Draft randomness only affects how
+  // many tokens we can commit, never which tokens are returned.
+  bool random_rows = any_sampled;
+  bool predicted_rows = any_greedy;
+  if (any_sampled && sampling.has_explicit_seeds()) {
+    auto scaled = logits / temperatures.repeat_interleave(width).view({-1, 1});
+    auto draws = hooks_->target_runner().sampler().seeded_predictions(scaled, sampling, prefix, width);
+    if (any_greedy)
+      draws = at::where(greedy_mask.repeat_interleave(width), predictions, draws);
+    predictions = std::move(draws);
+    std::vector<std::uint8_t> mask;
+    random_rows = false;
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+      mask.push_back(greedy_values[i] || sampling.params[i]->seed.has_value());
+      random_rows |= !mask.back();
+    }
+    predicted_rows = true;
+    if (random_rows) greedy_mask = host_tensor(mask, at::kByte, device).view(at::kBool);
+  }
+  if (!folded && !random_rows)
+    accepted=hooks_->ops().greedy(candidates,logits,prefix,sync,predictions);
+  else if (random_rows) {
     auto target_probs=build_dflash_verify_target_probs(hooks_->ops(),logits,temperatures,
         host_tensor(top_ks,at::kInt,device),host_tensor(top_ps,at::kFloat,device),width,max_top_k,need_top_k,need_top_p);
+    if (sampling.need_min_p_sampling) {
+      const auto threshold = std::get<0>(target_probs.max(-1, true)) * sampling.min_ps.view({batch, 1, 1});
+      target_probs.masked_fill_(target_probs < threshold, 0);
+      target_probs.div_(target_probs.sum(-1, true));
+    }
     auto draft_probs=hooks_->ops().dspark_softmax_temp(full_step_logits(corrected_logits).view({batch*gamma,vocab}).contiguous(),temperatures,gamma).view({batch,gamma,vocab});
     auto uniforms=hooks_->target_runner().sampler().uniform({batch,gamma});
     auto final_uniforms=hooks_->target_runner().sampler().uniform({batch});
-    accepted=any_greedy ? hooks_->ops().mixed(candidates,logits,target_probs,draft_probs,prefix,
+    accepted=predicted_rows ? hooks_->ops().mixed(candidates,logits,target_probs,draft_probs,prefix,
         greedy_mask,uniforms,final_uniforms,sync,predictions) : hooks_->ops().sampled(candidates,target_probs,draft_probs,prefix,uniforms,final_uniforms,sync);
   }
   auto committed=accepted.commit_lens;
@@ -910,7 +955,7 @@ DSparkWorker::DeviceRound DSparkWorker::compute_round(
   if(!folded)hooks_->inject_draft(verified_target,*used_verify,committed);
   DeviceRound output;output.accepted=accepted;
   std::int64_t top_count=0;bool logprobs=false;
-  for(const auto* p:sampling.params)if(p->return_logprobs){logprobs=true;top_count=std::max<std::int64_t>(top_count,std::min<std::int64_t>(p->top_logprobs,vocab));}
+  for(const auto* p:sampling.params)if(p->return_logprobs){logprobs=true;top_count=std::max<std::int64_t>(top_count,logprob_columns(*p));}
   if(logprobs) {
     output.logprobs=at::zeros({batch,width},logits.options().dtype(at::kFloat));
     output.top_values=at::zeros({batch,width,top_count},output.logprobs.options());
@@ -923,7 +968,14 @@ DSparkWorker::DeviceRound DSparkWorker::compute_round(
       auto probs=batch_invariant::log_softmax(x,1,&hooks_->kernels()).clamp_(std::numeric_limits<float>::lowest());
       auto tokens=accepted.out_tokens[row].clamp(0,vocab-1).to(at::kLong).unsqueeze(1);
       output.logprobs[row].copy_(probs.gather(1,tokens).flatten());
-      const auto k=std::min<std::int64_t>(sampling.params[row]->top_logprobs,vocab);
+      const auto& params = *sampling.params[row];
+      const auto k=std::min<std::int64_t>(params.top_logprobs,vocab);
+      if (!params.token_ids_logprob.empty()) {
+        const auto& ids = params.token_ids_logprob;
+        auto selected = host_tensor(std::vector<std::int64_t>(ids.begin(), ids.end()), at::kLong, device);
+        output.top_indices[row].narrow(1, k, ids.size()).copy_(selected);
+        output.top_values[row].narrow(1, k, ids.size()).copy_(probs.index_select(1, selected));
+      }
       if(k>0){auto top=probs.topk(k,1);output.top_values[row].narrow(1,0,k).copy_(std::get<0>(top));output.top_indices[row].narrow(1,0,k).copy_(std::get<1>(top));}
     }
   }

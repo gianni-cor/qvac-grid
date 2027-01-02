@@ -20,6 +20,10 @@ void check(std::uint32_t requested, std::uint32_t minimum,
 }
 
 void test_boundaries() {
+  if (qvac_grid::max_request_input_length(4096, 8192) != 4089 ||
+      qvac_grid::max_request_input_length(8192, 4096) != 4089 ||
+      qvac_grid::max_request_input_length(6, 1024) != 0)
+    throw std::runtime_error("incorrect inclusive input limit");
   // Normal-document serving regression: the clamp gives 959, not 1000.
   check(1000, 0, 10198, 11200, 11264, 64, 959);
   check(1000, 1000, 10198, 11200, 11264, 64, 959);

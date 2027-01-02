@@ -962,10 +962,10 @@ public:
     std::optional<std::vector<scheduler_ipc::BatchTokenIDOutput::InputTokenLogprob>>
         input_logprobs;
     bool input_logprob_sent = false;
-    // Speculative counters: spec_verify_ct, spec_num_correct_drafts and
-    // spec_correct_drafts_histogram.
+    // The number of proposals can vary across speculative rounds.
     std::int64_t spec_verify_ct = 0;
     std::int64_t spec_num_correct_drafts = 0;
+    std::int64_t spec_num_proposed_drafts = 0;
     std::vector<std::int64_t> spec_correct_drafts_histogram;
     // EAGLE rounds run, and the output length at the end of the last round
     // and of the one before (the penalizers' one-round lag).
@@ -1103,7 +1103,9 @@ public:
       throw std::invalid_argument(
           "this model cannot forward mixed prefill-decode batches; omit "
           "--enable-mixed-chunk");
-    const std::size_t max_running_requests = info_.max_running_requests;
+    admission_limit_ = loop_config.shard_admission_limit
+        ? std::min<std::size_t>(info_.max_running_requests, loop_config.shard_admission_limit)
+        : info_.max_running_requests;
     const bool enable_radix_cache = loop_config.enable_radix_cache;
     hicache_ = std::move(loop_config.hicache);
     hicache_world_size_ = loop_config.tp_size;
@@ -1166,7 +1168,7 @@ public:
               .chunked_prefill_size;
     resolved_chunked_prefill_size_ = chunked_prefill_size;
     SchedulerConfig config =
-        make_scheduler_config(page, max_prefill_tokens_, max_running_requests,
+        make_scheduler_config(page, max_prefill_tokens_, admission_limit_,
                               chunked_prefill_size, loop_config.schedule,
                               cache_config.sliding_window_size, cache_config.swa_kv_slots);
     config.prefill.preserve_prefill_chunks = info_.preserve_prefill_chunks;
@@ -1193,8 +1195,14 @@ public:
       const std::vector<std::int64_t> key = cache_key(req);
       runtime.cache.extra_key = req.extra_key;
       const std::int64_t max_prefix = max_prefix_len(req, runtime, key);
-      req.num_matched_prefix_tokens =
-          cache_->match(runtime.cache, key, max_prefix);
+      req.num_matched_prefix_tokens = cache_->match(runtime.cache, key, max_prefix);
+      // A partial radix hit can stop inside a chunk even when the lookup
+      // key was aligned. Re-match to lock exactly the pages we will use.
+      while (true) {
+        const auto aligned = align_prefix(req, req.num_matched_prefix_tokens);
+        if (aligned == req.num_matched_prefix_tokens) break;
+        req.num_matched_prefix_tokens = cache_->match(runtime.cache, key, aligned);
+      }
       req.host_hit_length = runtime.cache.host_hit_length;
       req.mamba_host_hit_length = runtime.cache.mamba_host_hit_length;
       req.host_loaded_length = 0;
@@ -1316,6 +1324,7 @@ public:
         max_prefix_len = info_.prefix_cache_coverage.key_limit(
             static_cast<std::int64_t>(key.size()), max_prefix_len,
             req.prefix_cache_record_ownership);
+        max_prefix_len = align_prefix(req, max_prefix_len);
         key.resize(static_cast<std::size_t>(max_prefix_len));
       }
       const auto hit = cache_->tree()->match_prefix(key, req.extra_key);
@@ -1363,6 +1372,20 @@ public:
     return *worker;
   }
 
+  // Replaying a suffix from the middle of a prefill chunk changes
+  // projection shapes and can change greedy tokens. Independent requests
+  // may reuse complete chunks preceding the required replay tail.
+  bool reuse_complete_chunks(const Req &req) const {
+    return info_.preserve_prefill_chunks && info_.prefix_cache_coverage.replay_tail_tokens > 0 &&
+           req.prefix_cache_record_ownership == PrefixCacheRecordOwnership::kIndependentRequest;
+  }
+
+  std::int64_t align_prefix(const Req &req, std::int64_t length) const {
+    if (!reuse_complete_chunks(req)) return length;
+    const auto chunk = resolved_chunked_prefill_size_;
+    return chunk > 0 ? length - length % chunk : 0;
+  }
+
   // The radix key: prompt + outputs.
   // Keep one token to compute, and stop at the first prompt logprob.
   std::int64_t max_prefix_len(const Req &req, const Runtime &runtime,
@@ -1371,8 +1394,8 @@ public:
     if (runtime.sampling.return_logprobs && runtime.logprob_start >= 0)
       max_prefix = std::min(max_prefix, runtime.logprob_start);
     max_prefix = runtime.cacheable ? std::max<std::int64_t>(max_prefix, 0) : 0;
-    return info_.prefix_cache_coverage.key_limit(
-        static_cast<std::int64_t>(key.size()), max_prefix, req.prefix_cache_record_ownership);
+    return align_prefix(req, info_.prefix_cache_coverage.key_limit(
+        static_cast<std::int64_t>(key.size()), max_prefix, req.prefix_cache_record_ownership));
   }
 
   // The tree while an L3 backend is attached.
@@ -1459,6 +1482,14 @@ public:
     key.insert(key.end(), req.origin_input_ids.begin(), req.origin_input_ids.end());
     key.insert(key.end(), req.output_ids.begin(), req.output_ids.end());
     return key;
+  }
+
+  // Do not publish a partial chunk or tokens produced by decode as if
+  // they had been computed by a full prefill chunk.
+  std::vector<std::int64_t> checkpoint_key(const Req &req) const {
+    if (!reuse_complete_chunks(req)) return cache_key(req);
+    const auto count = align_prefix(req, req.origin_input_ids.size());
+    return {req.origin_input_ids.begin(), req.origin_input_ids.begin() + count};
   }
 
   ResourceObservation observe_resources() const {
@@ -1636,6 +1667,7 @@ public:
     const std::int64_t total_tokens = info_.kv_page_count * page;
     const std::int64_t max_req_len =
         std::min(max_sequence_length_ - 1, total_tokens - 1);
+    const auto input_limit = max_request_input_length(max_sequence_length_, total_tokens);
     const RequestTokenLimits limits = init_req_max_new_tokens(
         input.sampling.max_new_tokens, sampling.min_new_tokens, input_len,
         max_req_len, total_tokens, page);
@@ -1665,21 +1697,22 @@ public:
     // A request the scheduler cannot serve finishes alone with an abort and
     // HTTP 400; the others keep running.
     std::optional<std::string> refusal;
-    const bool other_spec = !speculative_algorithm_.empty() && speculative_algorithm_ != "DFLASH";
+    const bool other_spec = !speculative_algorithm_.empty() && speculative_algorithm_ != "DFLASH" &&
+                            speculative_algorithm_ != "DSPARK";
     if (std::any_of(runtime.sampling.token_ids_logprob.begin(), runtime.sampling.token_ids_logprob.end(),
                     [&](auto id) { return id >= info_.vocab_size; })) {
       refusal = "token_ids_logprob contains an ID outside the model vocabulary";
     } else if (other_spec && !runtime.sampling.token_ids_logprob.empty()) {
-      refusal = "token_ids_logprob requires ordinary decoding or DFLASH";
+      refusal = "token_ids_logprob requires ordinary decoding, DFLASH or DSPARK";
     } else if (other_spec && runtime.sampling.min_p > 0.0F) {
       refusal = "min_p is not supported with " + speculative_algorithm_ +
                 " speculative decoding; disable min_p or speculative decoding.";
-    } else if (input_len >= max_req_len - 5) {
+    } else if (input_len > input_limit) {
       // validate_input_length against max_req_input_len.
       refusal = "Input length (" + std::to_string(input_len) +
                 " tokens) exceeds the maximum allowed length (" +
-                std::to_string(max_req_len - 5) +
-                " tokens). Use a shorter input or enable --allow-auto-truncate.";
+                std::to_string(input_limit) +
+                " tokens). Use a shorter input.";
     } else if (runtime.logprob_start > input_len) {
       refusal = "req.logprob_start_len=" + std::to_string(runtime.logprob_start) +
                 " is higher than the number of input tokens len(req.origin_input_ids)=" +
@@ -1801,7 +1834,7 @@ public:
         const bool retain_slot = runtime.cache.mamba >= 0 && runtime.kv_active &&
                                  in_pending_step(runtime.req->rid);
         runtime.retained_mamba_slot = cache_->release(
-            runtime.cache, cache_key(*runtime.req), insert && runtime.cacheable, retain_slot);
+            runtime.cache, checkpoint_key(*runtime.req), insert && runtime.cacheable, retain_slot);
       } else {
         cache_->not_admitted(runtime.cache);  // matched, never admitted
       }
@@ -1839,7 +1872,7 @@ public:
       // (release.insert): cache_finished_req with that step's result.
       if (runtime.admitted && (finished_by_forward(*runtime.req) || release.insert)) {
         pending_results_.push_back({release.rid, true, std::move(runtime.cache),
-                                    cache_key(*runtime.req), runtime.cacheable});
+                                    checkpoint_key(*runtime.req), runtime.cacheable});
         runtime.cache = HybridCacheRequest{.extra_key = runtime.req->extra_key};
         runtime.admitted = false;
       } else {
@@ -1891,8 +1924,14 @@ public:
   // cache_unfinished_req, then ModelRunner follows the row onto the tree's
   // KV for the newly cached prefix.
   void cache_unfinished(Runtime &runtime) {
-    if (!runtime.cacheable) {
-      // Radix cache off or a non-cacheable request: nothing is inserted,
+    // A checkpoint can replace freshly computed KV with pages from a
+    // longer prompt sharing this prefix. Keep the final chunk private
+    // through decode, even when its size is an exact chunk multiple.
+    const auto &req = *runtime.req;
+    if (!runtime.cacheable || (reuse_complete_chunks(req) &&
+        (runtime.cache.extend_end >= static_cast<std::int64_t>(req.origin_input_ids.size()) ||
+         align_prefix(req, runtime.cache.extend_end) != runtime.cache.extend_end))) {
+      // Nothing is inserted,
       // but the row's out-of-window SWA slots go back now, as with an insert.
       cache_->free_unfinished_window(
           runtime.cache, static_cast<std::int64_t>(runtime.req->origin_input_ids.size() +
@@ -2517,8 +2556,7 @@ public:
         // reaches the client instead of tripping the wire validation.
         metrics.spec_verify_ct = runtime.spec_verify_ct;
         metrics.spec_num_correct_drafts = runtime.spec_num_correct_drafts;
-        metrics.spec_num_proposed_drafts =
-            runtime.spec_verify_ct * spec_draft_tokens_per_round();
+        metrics.spec_num_proposed_drafts = runtime.spec_num_proposed_drafts;
         metrics.spec_correct_drafts_histogram = runtime.spec_correct_drafts_histogram;
         if (runtime.request_slot >= 0 && runtime.recurrent_state_slot >= 0) {
           metrics.request_slot = runtime.request_slot;
@@ -3004,16 +3042,7 @@ public:
         // process_batch_result_decode: one verify round and its correct
         // drafts, and update_spec_metrics' counts for the decode log.
         const std::int64_t correct_drafts = accepted[row] - 1;
-        ++runtime.spec_verify_ct;
-        runtime.spec_num_correct_drafts += correct_drafts;
-        if (static_cast<std::int64_t>(runtime.spec_correct_drafts_histogram.size()) <=
-            correct_drafts)
-          runtime.spec_correct_drafts_histogram.resize(
-              static_cast<std::size_t>(correct_drafts + 1), 0);
-        ++runtime.spec_correct_drafts_histogram[static_cast<std::size_t>(correct_drafts)];
-        spec_log_accept_tokens_ += accepted[row];
-        spec_log_correct_drafts_ += correct_drafts;
-        ++spec_log_forward_ct_;
+        record_verification(runtime, correct_drafts);
         // Grammar acceptance: the grammar advances over the accepted tokens and
         // stops at the one that terminates it; update_finish_state then ends
         // the chain at its finished_len, a stop's or the length budget's (whose
@@ -3065,11 +3094,29 @@ public:
     return results;
   }
 
+  // The pending step owns its width. With overlap, the next round may
+  // have switched graphs before the previous result is collected.
+  void record_verification(Runtime &runtime, std::int64_t correct_drafts,
+                           std::int64_t verify_width = 0) {
+    const auto proposed = verify_width > 0 ? verify_width - 1 : spec_draft_tokens_per_round();
+    runtime.spec_num_proposed_drafts += proposed;
+    spec_log_proposed_drafts_ += proposed;
+    ++runtime.spec_verify_ct;
+    runtime.spec_num_correct_drafts += correct_drafts;
+    if (static_cast<std::int64_t>(runtime.spec_correct_drafts_histogram.size()) <= correct_drafts)
+      runtime.spec_correct_drafts_histogram.resize(static_cast<std::size_t>(correct_drafts + 1), 0);
+    ++runtime.spec_correct_drafts_histogram[static_cast<std::size_t>(correct_drafts)];
+    spec_log_accept_tokens_ += correct_drafts + 1;
+    spec_log_correct_drafts_ += correct_drafts;
+    ++spec_log_forward_ct_;
+  }
+
   DecodeResult speculative_result(const ReqPtr &req,
                                   const SpeculativeModelOutput &raw_output,
                                   std::size_t batch_size,
                                   EpochMetrics &metrics,
-                                  const GrammarAcceptedTokens *advanced = nullptr) {
+                                  const GrammarAcceptedTokens *advanced = nullptr,
+                                  std::int64_t verify_width = 0) {
     Runtime &runtime = runtimes_.at(req->rid);
     auto output = raw_output;
     GrammarAcceptedTokens grammar = output.grammar_advanced
@@ -3100,14 +3147,7 @@ public:
     const std::int64_t correct_drafts =
         output.committed_tokens > 0 ? output.committed_tokens - 1
                                     : static_cast<std::int64_t>(output.accepted_draft_tokens);
-    ++runtime.spec_verify_ct;
-    runtime.spec_num_correct_drafts += correct_drafts;
-    if (static_cast<std::int64_t>(runtime.spec_correct_drafts_histogram.size()) <= correct_drafts)
-      runtime.spec_correct_drafts_histogram.resize(static_cast<std::size_t>(correct_drafts + 1), 0);
-    ++runtime.spec_correct_drafts_histogram[static_cast<std::size_t>(correct_drafts)];
-    spec_log_accept_tokens_ += correct_drafts + 1;
-    spec_log_correct_drafts_ += correct_drafts;
-    ++spec_log_forward_ct_;
+    record_verification(runtime, correct_drafts, verify_width);
     metrics.model_input_tokens +=
         static_cast<std::int64_t>(output.token_ids.size());
     metrics.timed_decode_tokens += output.token_ids.size();
@@ -3177,7 +3217,8 @@ public:
           req,
           outputs[static_cast<std::size_t>(row - launched.step_reqs.begin())],
           batch.reqs.size(), metrics,
-          launched.grammar_tokens.contains(req->rid) ? &launched.grammar_tokens.at(req->rid) : nullptr));
+          launched.grammar_tokens.contains(req->rid) ? &launched.grammar_tokens.at(req->rid) : nullptr,
+          launched.step.verify_width));
     }
     finish_step(launched.step_stats, batch.reqs.size(), spec_log_accept_tokens_ - accept_before);
     return results;
@@ -5283,6 +5324,7 @@ public:
   // since the previous line, and when it was written.
   static constexpr std::uint64_t kDecodeLogInterval = 40;  // --decode-log-interval
   int tp_rank_ = 0;
+  std::size_t admission_limit_ = 0;
   bool enable_metrics_ = false;
   std::uint64_t forward_ct_decode_ = 0;
   double load_gen_throughput_ = 0.;
@@ -5296,6 +5338,7 @@ public:
   std::uint64_t decode_log_generated_tokens_ = 0;
   std::int64_t spec_log_accept_tokens_ = 0;
   std::int64_t spec_log_correct_drafts_ = 0;
+  std::int64_t spec_log_proposed_drafts_ = 0;
   std::int64_t spec_log_forward_ct_ = 0;
   // Free KV tokens and recurrent slots when the current retraction began.
   std::int64_t retract_kv_before_ = 0, retract_mamba_before_ = 0;
@@ -5448,7 +5491,7 @@ public:
     LoadSnapshot load;
     step_counters_.update_load(load);
     load.max_total_num_tokens = cache_->config().kv_slots;
-    load.max_running_requests = info_.max_running_requests;
+    load.max_running_requests = admission_limit_;
     load.kv_available_tokens = cache_->available_kv();
     load.kv_evictable_tokens = cache_->evictable_kv();
     load.num_used_tokens = load.max_total_num_tokens - load.kv_available_tokens - load.kv_evictable_tokens;
@@ -5611,15 +5654,15 @@ public:
     decode_log_generated_tokens_ = 0;
     const std::int64_t accept_tokens = spec_log_accept_tokens_;
     const std::int64_t correct_drafts = spec_log_correct_drafts_;
+    const std::int64_t proposed = spec_log_proposed_drafts_;
     const std::int64_t forward_ct = spec_log_forward_ct_;
     if (info_.speculative_enabled()) {
       spec_total_num_accept_tokens_ += accept_tokens;
       spec_total_num_forward_ct_ += forward_ct;
       load_spec_accept_length_ = forward_ct > 0 ? static_cast<double>(accept_tokens) / forward_ct : 0.;
-      const auto proposed = forward_ct * spec_draft_tokens_per_round();
       load_spec_accept_rate_ = proposed > 0 ? static_cast<double>(correct_drafts) / proposed : 0.;
     }
-    spec_log_accept_tokens_ = spec_log_correct_drafts_ = spec_log_forward_ct_ = 0;
+    spec_log_accept_tokens_ = spec_log_correct_drafts_ = spec_log_proposed_drafts_ = spec_log_forward_ct_ = 0;
     if (tp_rank_ != 0)
       return;
     // Decode usage message parts for a hybrid SSM pool.
@@ -5638,7 +5681,6 @@ public:
             << (mamba_capacity > 0 ? static_cast<double>(mamba_used) / mamba_capacity : 0.0)
             << ", ";
     if (info_.speculative_enabled()) {
-      const std::int64_t proposed = forward_ct * spec_draft_tokens_per_round();
       message << "accept len: "
               << (forward_ct > 0 ? static_cast<double>(accept_tokens) / forward_ct : 0.0)
               << ", accept rate: "
@@ -5744,7 +5786,7 @@ public:
     // Reset the decode/speculative windows, leaving cumulative Prometheus
     // observations intact.
     forward_ct_decode_ = decode_log_generated_tokens_ = 0;
-    spec_log_accept_tokens_ = spec_log_correct_drafts_ = spec_log_forward_ct_ = 0;
+    spec_log_accept_tokens_ = spec_log_correct_drafts_ = spec_log_proposed_drafts_ = spec_log_forward_ct_ = 0;
     spec_total_num_accept_tokens_ = spec_total_num_forward_ct_ = 0;
     load_spec_accept_length_ = load_spec_accept_rate_ = 0.;
     worker_->clear_cache_pool();
